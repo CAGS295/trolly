@@ -21,7 +21,7 @@ Shipped so far (not the destination): global book CLI; stream-native spot/USDM b
 ## Meta
 
 - owner: Daily workplan orchestrator
-- last_run: 2026-11-27
+- last_run: 2026-12-07
 - max_parallel: 3
 - ship_branch: integrate/orchestrator-branches
 
@@ -2764,7 +2764,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 
 ### WP-200 — Continue Env after twenty-fourth-continued-tape live fills
 
-- status: todo
+- status: done
 - repos: trolly
 - depends_on: [WP-194, WP-199]
 - scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
@@ -2773,6 +2773,45 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - default dry-run, first-tape continue, and earlier continue paths without a twenty-fifth wait stay unchanged
   - offline tests; no live orders; do not train
 - notes: WP-194 continues after twenty-third-continue fills. WP-199 confirms the twenty-fifth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume twenty-fifth-hop inventory.
+- worker/orchestrator (2026-12-07): trainer guidance missing (silent). `--twenty-fifth-continued-depth-json` steps the same Env after twenty-fourth-continued-tape live/mock fills so the next act() sees twenty-fifth-hop `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 299 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-201 — Drain twenty-fifth-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-200]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs
+- acceptance:
+  - Buy/Sell emitted on the post-twenty-fifth-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--twenty-fifth-continued-depth-json` stay unchanged; twenty-fifth-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-200 steps the twenty-fifth-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the twenty-fourth-continue drain. gym←exec→gym→strategy needs the twenty-sixth-hop orders on the same report.
+- worker/orchestrator (2026-12-07): trainer guidance missing (silent). After the twenty-fifth-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0026`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 299 pass.
+
+### WP-202 — Guarded placement of twenty-fifth-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-201]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-twenty-fifth-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records twenty-fifth-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-201 records twenty-sixth-hop `Action::dispatch` on the report but only the twenty-fourth-continue tape is placed. The gym←exec→gym→exec loop still drops the twenty-fifth-continued hop.
+- worker/orchestrator (2026-12-07): trainer guidance missing (silent). After the twenty-fifth-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra25 so extra26 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 299 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-203 — Reconcile twenty-fifth-continued-tape placement receipts
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-059, WP-202]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after twenty-fifth-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that twenty-sixth hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--twenty-fifth-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-202 places the twenty-sixth hop. Twenty-fourth-continue captured/wait reconcile still runs before the twenty-fifth-continued tape, so the gym←exec→gym→exec loop cannot confirm the twenty-fifth-continued receipts.
 
 ## Integration test reference
 
