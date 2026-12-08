@@ -10,6 +10,7 @@ Project journal for shipped work. Active backlog lives in [`WORKPLAN.md`](WORKPL
 - Add more exchange providers beyond Binance spot + USDM (stub scaffold landed; full venues remain).
 
 ## change log
++ Trainer steering + metrics readback: `continue-training-locally.sh` re-execs after its rebase, fills unset knobs from committed `crates/trolly-gym/train.env` (microstructure only, 3600s slice instead of the 120s default that capped every weekday `--once`), rebuilds the release binary from the synced tree, and on exit `publish-train-metrics.sh` pushes a scrubbed bundle (`history.tsv`, `run.json`, `progress.json`, fingerprints, metric log lines) to the `trainer/metrics` branch; `scripts/read-train-metrics.sh` reads it.
 + `execute policy-demo`: `--twenty-fifth-continued-user-data-json` matches twenty-sixth-hop receipts / assigned ids; mock `--wait-for-user-data` and live spot/USDM sockets wait again after twenty-fifth-continued-tape REST place (WP-203–WP-205). Trainer guidance missing (silent).
 + `execute policy-demo`: `--twenty-fifth-continued-depth-json` steps the same Env after twenty-fourth-continued-tape live/mock fills so the next act() sees twenty-fifth-hop `q`; twenty-fifth-continued Buy/Sell drain and place through guarded adapters (WP-200–WP-202). Trainer guidance missing (silent).
 + `continue-training-locally.sh`: wait up to `TROLLY_CLICKHOUSE_WAIT_SECS` (default 180) for ClickHouse `/ping`; compose healthcheck + `docker compose --wait`; emit `docker ps`/`logs` on failure (trolly-gpu-train timer fix).

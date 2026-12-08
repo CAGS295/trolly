@@ -140,9 +140,18 @@ and stay on discrete `{Hold,Buy,Sell}` via
 `git fetch origin` and rebase onto `@{u}` when the tree is clean (fetch +
 warn and skip rebase if uncommitted work would be destroyed), then ignore
 the weekday window, require a reachable ClickHouse, ingest sim ticks into `trolly.ticks`,
-train a `TROLLY_TRAIN_DURATION_SECS` slice (default 120s), and write
-checkpoint fingerprints. Compose file: `clickhouse/docker-compose.yml`
+train a `TROLLY_TRAIN_DURATION_SECS` slice (from [`train.env`](train.env);
+120s if unset), and write checkpoint fingerprints. Compose file: `clickhouse/docker-compose.yml`
 (`TROLLY_CLICKHOUSE_URL`, default `http://127.0.0.1:8123`).
+
+The script re-executes itself when the rebase changed it, fills unset
+`TROLLY_*` knobs from the committed `train.env`, rebuilds the release
+binary from the synced tree (`TROLLY_SKIP_BUILD=1` skips), tees a run log to
+`~/logs/trolly-train/`, and on exit pushes a scrubbed metrics bundle to the
+`trainer/metrics` branch via `scripts/publish-train-metrics.sh`
+(`TROLLY_PUBLISH_METRICS=0` disables). Read it from any checkout with
+`scripts/read-train-metrics.sh`. See
+[`docs/gpu-train-orchestration-flow.md`](../../docs/gpu-train-orchestration-flow.md).
 
 ```bash
 export LIBTORCH_USE_PYTORCH=1
