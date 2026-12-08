@@ -606,6 +606,13 @@ injected depth so the next `act()` sees twenty-fifth-hop `q` / `position_for`
 (WP-201). With `--execute-demo-orders` those twenty-sixth-hop requests go through
 the same guarded adapters; earlier receipts stay first (WP-202). Dry-run
 still records them without placing.
+`--twenty-fifth-continued-user-data-json` then matches those new receipts /
+assigned `newClientOrderId`s and writes extra-symbol `FILLED` rows into
+the same harness Env; earlier hops stay on the report (WP-203). After
+twenty-fifth-continued-tape placement the same mock wait runs a twenty-sixth time so
+those receipts can match without `--twenty-fifth-continued-user-data-json`
+(WP-204). The live spot/USDM sockets wait again after twenty-fifth-continued REST
+place (WP-205).
 After that second wait
 writes continued-tape extra-symbol `FILLED` rows into the same Env,
 `--second-continued-depth-json` steps more injected depth so the next
@@ -928,7 +935,14 @@ injected depth so the next `act()` sees twenty-fifth-hop `q` / `position_for`
 (WP-201). With `--execute-demo-orders` those twenty-sixth-hop requests go through
 the same guarded adapters; earlier receipts stay first (WP-202). Dry-run
 still records them without placing.
-Unset keeps the harness ending after the twenty-fifth wait when a later tape is
+`--twenty-fifth-continued-user-data-json` then matches those new receipts /
+assigned `newClientOrderId`s and writes extra-symbol `FILLED` rows into
+the same harness Env; earlier hops stay on the report (WP-203). Mock
+`--wait-for-user-data` can supply frames after that twenty-fifth-continued place so
+those receipts reconcile without `--twenty-fifth-continued-user-data-json`
+(WP-204). The live spot/USDM sockets wait again after twenty-fifth-continued REST
+place (WP-205). After that twenty-sixth wait writes twenty-fifth-continued extra-symbol
+`FILLED` rows into the same Env, the harness still ends there when a later tape is
 absent. Primary-book fills stay on the policy-step
 inventory path so single-symbol reconcile is unchanged. Gaussian
 `join_ladder_symbols = false` still uses primary `q`. The report lists
@@ -1211,7 +1225,9 @@ extra-symbol `FILLED` rows into the same Env (WP-191). `--twenty-fourth-continue
 then steps the same Env after those twenty-fourth-hop fills (WP-194). `--twenty-fourth-continued-user-data-json`
 (same envelope) then matches twenty-fifth-hop receipts or assigned ids after that place and writes
 extra-symbol `FILLED` rows into the same Env (WP-197). `--twenty-fifth-continued-depth-json`
-then steps the same Env after those twenty-fifth-hop fills (WP-200). Unset keeps first-tape,
+then steps the same Env after those twenty-fifth-hop fills (WP-200). `--twenty-fifth-continued-user-data-json`
+(same envelope) then matches twenty-sixth-hop receipts or assigned ids after that place and writes
+extra-symbol `FILLED` rows into the same Env (WP-203). Unset keeps first-tape,
 first-continue, second-continue, third-continue, fourth-continue, fifth-continue,
 sixth-continue, seventh-continue, eighth-continue, ninth-continue, tenth-continue, eleventh-continue, twelfth-continue, and thirteenth-continue reconcile only. The file may contain one
 JSON frame, a JSON array of frames, or newline-delimited raw frames.
@@ -1274,7 +1290,8 @@ cargo run --bin depth_monitor -- execute policy-demo \
     --twenty-third-continued-user-data-json captured-demo-user-data-after-twenty-third-continue.json \
     --twenty-fourth-continued-depth-json captured-demo-depth-after-twenty-fourth-fill.json \
     --twenty-fourth-continued-user-data-json captured-demo-user-data-after-twenty-fourth-continue.json \
-    --twenty-fifth-continued-depth-json captured-demo-depth-after-twenty-fifth-fill.json
+    --twenty-fifth-continued-depth-json captured-demo-depth-after-twenty-fifth-fill.json \
+    --twenty-fifth-continued-user-data-json captured-demo-user-data-after-twenty-fifth-continue.json
 ```
 
 To feed a captured demo/live book instead of the built-in synthetic depth tape,
@@ -1483,6 +1500,9 @@ live-socket wait after twenty-fourth-continued-tape demo placement (WP-199),
 Env step after twenty-fourth-continued-tape live/mock fills using twenty-fifth-hop `q` (WP-200),
 twenty-fifth-continued-tape `Action::dispatch` drained onto the report (WP-201),
 guarded placement of twenty-fifth-continued-tape orders (WP-202),
+twenty-fifth-continued-tape receipt reconcile via `--twenty-fifth-continued-user-data-json` (WP-203),
+mock wait-for-user-data after twenty-fifth-continued-tape placement (WP-204),
+live-socket wait after twenty-fifth-continued-tape demo placement (WP-205),
 the guard refusal, live wait option guards,
 mock placement receipts, mocked frame-source reconciliation, and captured
 receipt-to-user-stream reconciliation without live network or keys.
