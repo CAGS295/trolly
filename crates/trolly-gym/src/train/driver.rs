@@ -35,6 +35,20 @@ pub struct TrainMetrics {
     pub steps_collected: usize,
 }
 
+impl TrainMetrics {
+    /// Placeholder metrics when training is skipped (e.g. model already complete).
+    pub fn idle() -> Self {
+        Self {
+            policy_loss: 0.0,
+            value_loss: 0.0,
+            entropy: 0.0,
+            nes_distance: None,
+            active_lr: 0.0,
+            steps_collected: 0,
+        }
+    }
+}
+
 /// Training driver configuration.
 #[derive(Debug, Clone)]
 pub struct TrainDriverConfig {
@@ -76,15 +90,24 @@ pub struct WolfPpoTrainDriver {
 impl WolfPpoTrainDriver {
     /// Create a new driver with the given configs.
     pub fn new(driver_config: TrainDriverConfig, wolf_config: WolfPpoConfig) -> Self {
+        Self::new_on_device(driver_config, wolf_config, tch::Device::Cpu)
+    }
+
+    pub fn new_on_device(
+        driver_config: TrainDriverConfig,
+        wolf_config: WolfPpoConfig,
+        device: tch::Device,
+    ) -> Self {
         let collector = RolloutCollector::new(
             driver_config.horizon,
             driver_config.gamma,
             driver_config.gae_lambda,
         );
-        let trainer = WolfPpoTrainer::new(
+        let trainer = WolfPpoTrainer::new_on_device(
             driver_config.obs_dim,
             driver_config.num_actions,
             wolf_config,
+            device,
         );
         Self {
             trainer,
@@ -127,7 +150,9 @@ impl WolfPpoTrainDriver {
         let steps = self.collector.len();
         self.total_steps += steps;
 
-        let batch = self.collector.into_batch(bootstrap_value);
+        let batch = self
+            .collector
+            .into_batch_on(bootstrap_value, self.trainer.device());
 
         // Compute separate diagnostic losses before the gradient update
         let (value_loss, entropy) = compute_diagnostics(&self.trainer.inner.actor_critic, &batch);
@@ -161,7 +186,7 @@ impl WolfPpoTrainDriver {
 /// Extract softmax probabilities from the actor for a zero observation.
 fn policy_probs(ac: &ActorCritic, obs_dim: i64) -> Vec<f64> {
     let _g = tch::no_grad_guard();
-    let obs = Tensor::zeros(&[1, obs_dim], (tch::Kind::Float, tch::Device::Cpu));
+    let obs = Tensor::zeros(&[1, obs_dim], (tch::Kind::Float, ac.device()));
     let (logits, _) = ac.forward(&obs);
     let probs = logits.softmax(-1, Kind::Float).squeeze();
     let n = probs.size()[0] as usize;
@@ -194,9 +219,14 @@ fn compute_diagnostics(ac: &ActorCritic, batch: &RolloutBatch) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ppo::WolfPpoConfig;
+    use crate::ppo::{ActorCriticArchitecture, PpoConfig, WolfPpoConfig};
 
-    fn make_driver(obs_dim: i64, num_actions: i64, horizon: usize) -> WolfPpoTrainDriver {
+    fn make_driver_with_config(
+        obs_dim: i64,
+        num_actions: i64,
+        horizon: usize,
+        wolf_config: WolfPpoConfig,
+    ) -> WolfPpoTrainDriver {
         let driver_cfg = TrainDriverConfig {
             obs_dim,
             num_actions,
@@ -204,7 +234,11 @@ mod tests {
             gamma: 0.99,
             gae_lambda: 0.95,
         };
-        WolfPpoTrainDriver::new(driver_cfg, WolfPpoConfig::default())
+        WolfPpoTrainDriver::new(driver_cfg, wolf_config)
+    }
+
+    fn make_driver(obs_dim: i64, num_actions: i64, horizon: usize) -> WolfPpoTrainDriver {
+        make_driver_with_config(obs_dim, num_actions, horizon, WolfPpoConfig::default())
     }
 
     #[test]
@@ -245,6 +279,42 @@ mod tests {
     }
 
     #[test]
+    fn liquid_train_step_metrics_are_finite() {
+        let obs_dim = 4_i64;
+        let num_actions = 3_i64;
+        let horizon = 12;
+        let wolf_config = WolfPpoConfig {
+            ppo: PpoConfig {
+                architecture: ActorCriticArchitecture::Liquid,
+                ppo_epochs: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut driver = make_driver_with_config(obs_dim, num_actions, horizon, wolf_config);
+
+        let metrics = driver.train_step(
+            vec![0.0_f32; obs_dim as usize],
+            |obs, action| StepOutput {
+                next_observation: obs,
+                reward: if action == 0 { 1.0 } else { -0.25 },
+                done: false,
+            },
+            0.0,
+            Some(&[1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0]),
+        );
+
+        assert!(metrics.policy_loss.is_finite());
+        assert!(metrics.value_loss.is_finite());
+        assert!(metrics.entropy.is_finite());
+        assert_eq!(metrics.steps_collected, horizon);
+        assert!(metrics
+            .nes_distance
+            .expect("liquid driver should report NES distance")
+            .is_finite());
+    }
+
+    #[test]
     fn train_step_with_nes_target_produces_distance() {
         let obs_dim = 4_i64;
         let num_actions = 3_i64;
@@ -263,7 +333,10 @@ mod tests {
         );
 
         let dist = metrics.nes_distance.expect("expected NES distance");
-        assert!(dist.is_finite() && dist >= 0.0, "invalid NES distance: {dist}");
+        assert!(
+            dist.is_finite() && dist >= 0.0,
+            "invalid NES distance: {dist}"
+        );
     }
 
     #[test]
@@ -276,7 +349,11 @@ mod tests {
         // After first step, current == rolling → losing
         let m = driver.train_step(
             vec![0.0_f32; obs_dim as usize],
-            |obs, _a| StepOutput { next_observation: obs, reward: 1.0, done: false },
+            |obs, _a| StepOutput {
+                next_observation: obs,
+                reward: 1.0,
+                done: false,
+            },
             0.0,
             None,
         );

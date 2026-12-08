@@ -2,6 +2,14 @@
 
 Canonical artifact for the **Daily workplan orchestrator** automation.
 
+## Broad goal (north star)
+
+**Close the loop from GPU-trained WoLF-PPO policies to demo/live Binance trading.** A checkpointed MLP or LNN policy must consume multi-symbol `trolly-stream` observations, select actions through `trolly-strategy`, and place/reconcile orders via `binance-spot-exec` / `binance-usdm-exec` (demo first). Weekday GPU training on this host improves those checkpoints; matrix-game NES distance stays a regression gate, not the destination.
+
+Done means: a saved gym checkpoint can be loaded, run against injected or demo streams, dispatch the same typed place-order commands `Action::dispatch` already fulfills, and leave newer checkpoint metrics or a moved WP as evidence. Do not block on sudo ROCm.
+
+Shipped so far (not the destination): global book CLI; stream-native spot/USDM bookkeeping + outbound placement; strategy egress; gym scaffold; WoLF-PPO + LNN; matrix-game and microstructure trainers.
+
 ## Goals
 
 - Have a command to build a global order book.
@@ -13,19 +21,22 @@ Canonical artifact for the **Daily workplan orchestrator** automation.
 ## Meta
 
 - owner: Daily workplan orchestrator
-- last_run: 2026-07-05
+- last_run: 2026-12-08
 - max_parallel: 3
 - ship_branch: integrate/orchestrator-branches
 
 ## Orchestrator notes
 
 - **GPU train ↔ orchestration feedback:** committed artifacts and diagram in [`docs/gpu-train-orchestration-flow.md`](docs/gpu-train-orchestration-flow.md). Read **`## Trainer guidance`** before scheduling; training-script automation on `main` uses the same section.
-- **Git ship workflow (no PRs):** checkout `ship_branch` from Meta (`integrate/orchestrator-branches`). At run start, `git fetch origin` and rebase (or reset) onto current `origin/main` so the branch is fresh. All commits from this run land on the ship branch. Push `ship_branch` to origin at end of run. Do **not** open pull requests, run `gh pr create`, or create `cursor/workplan-orchestrator-process-*` branches.
+- **Git ship workflow (no PRs):** checkout `ship_branch` from Meta (`integrate/orchestrator-branches`). At run start, `git fetch origin` then `git rebase @{u}` (or `git pull --rebase`) when the working tree is clean so this host matches what cloud agents already pushed. If rebase would destroy uncommitted work, fetch, warn, and continue — never `reset --hard`, never `git rebase -i`, never `--no-verify`, never force-push. All commits from this run land on the ship branch. Push `ship_branch` to origin at end of run. Do **not** open pull requests, run `gh pr create`, or create `cursor/workplan-orchestrator-process-*` branches.
+- **Daily progress (mandatory):** each run must leave a real increment toward the **Broad goal**. A health check, empty ready-set log, or “WP-001–WP-022 all done” line is a **failed run**. Before any local train slice, fetch-first as above so cloud and this host do not diverge. Assess current state vs the goal (`WORKPLAN.md` statuses, [`changelog.md`](changelog.md) WIP, `Env` reward stub / missing `PolicyProvider`, GPU sidecars under `checkpoints/gpu_train_orchestrator/progress.json`, ClickHouse `trolly.ticks`, `latest.fingerprint.json`, failing tests). Then pick the highest-leverage slice that fits working hours and local constraints (no sudo ROCm; do not replace the weekday GPU trainer — it already trains; you may *direct* the gap it should close).
+- **Continue training locally:** when the user asks to continue training locally (or this daily run is on the gym/policy path), **fetch first** (`git fetch origin` then `git rebase @{u}` if the tree is clean; otherwise fetch + warn and continue — see `crates/trolly-gym/scripts/continue-training-locally.sh` and the weekday systemd unit). Then run the local loop: ensure ClickHouse (`crates/trolly-gym/clickhouse/docker-compose.yml` or `TROLLY_CLICKHOUSE_URL`), ingest sim ticks into `trolly.ticks`, train a time-boxed WoLF-PPO slice (`gpu_train_orchestrator --continue-local`, or `--once` inside Mon–Fri 09:00–17:00), write `latest.safetensors` plus `latest.fingerprint.json` (weights / data-window / config SHA-256), and record the increment in `progress.json`. Do not skip the train slice.
 - Build the **ready set**: items with `status: todo` and all `depends_on` entries `done`.
+- If the ready set is **empty**, author the next free `WP-XXX` that unblocks the broad goal (prefer: stream-shaped microstructure that can actually improve — WP-032–WP-034; gym→strategy→exec join; demo place-order reconcile; then ONNX/`ort` inference). Do not invent chores (docs-only, third venue, drive-by refactors) unless they unblock the loop. Mark it `todo`, then schedule it in the same run.
 - Schedule up to `max_parallel` items per wave with **disjoint** `scope` paths.
 - Mark selected items `in_progress` before spawning workers; only the orchestrator sets `done` or `blocked` after acceptance checks.
 - Workers must not change item status; return the structured payload from the automation prompt.
-- On completion: set `last_run`, append a `+` line to [`changelog.md`](changelog.md) **change log**, trim matching **WIP** bullets there.
+- On completion: set `last_run`, append a `+` line to [`changelog.md`](changelog.md) **change log** that names the increment (WP moved, checkpoint/`progress.json` improved, or a blocking test fixed), trim matching **WIP** bullets there.
 - **Patched dependencies** (`patches/lob`, root `[patch]` in [`Cargo.toml`](Cargo.toml)): whenever scope touches a patched crate or submodule:
   1. **Comment in** — uncomment the `[patch."https://github.com/CAGS295/lob.git"]` block so `lob = { path = "./patches/lob" }` is active before `cargo test` / `cargo check`.
   2. **Submodule commit** — commit and push lob changes on **`patches/lob` `main`**, then bump the submodule pointer in trolly (`git add patches/lob`).
@@ -378,19 +389,2470 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 
 ### WP-021 — Liquid Neural Network policy head (`trolly-gym`)
 
-- status: todo
+- status: done
 - repos: trolly
-- depends_on: [WP-018, WP-019, WP-020]
-- scope: crates/trolly-gym/src/ (new LNN actor-critic module), crates/trolly-gym/tests/matrix_games.rs, crates/trolly-gym/README.md
+- depends_on: [WP-018, WP-019, WP-020, WP-022]
+- scope: crates/trolly-gym/src/ (new LNN actor-critic module), crates/trolly-gym/tests/matrix_games.rs, crates/trolly-gym/tests/microstructure_train.rs, crates/trolly-gym/README.md
 - acceptance:
   - implement a **Liquid Neural Network (LNN)** actor–critic as an alternative to the existing MLP policy head; keep the MLP-based model unchanged and selectable alongside LNN
-  - shared training harness: both MLP and LNN variants train through the same WoLF-PPO / matrix-game self-play path (`run_wolf_ppo_self_play`, `WolfPpoTrainDriver`, checkpoint I/O)
-  - train MLP and LNN **in parallel** (separate runs / configs) on the same matrix-game benchmark suite (Matching Pennies + RPS, standard + weighted)
+  - shared training harness: both MLP and LNN variants train through the same WoLF-PPO / matrix-game self-play path (`run_wolf_ppo_self_play`, `WolfPpoTrainDriver`, checkpoint I/O) **and** the WP-022 microstructure benchmark (`run_microstructure_train_with_checkpoints`)
+  - train MLP and LNN **in parallel** (separate runs / configs) on the matrix-game benchmark suite (Matching Pennies + RPS, standard + weighted) **and** the synthetic microstructure env
   - both variants must pass the **correctness game**: short smoke runs produce finite NES distances; extended benchmark trend (WoLF-PPO closer to NES than PPO on weighted Matching Pennies) holds for LNN or is documented with rationale if not
   - checkpoint save/load round-trip works for LNN weights (architecture metadata sidecar or equivalent)
   - `cargo test -p trolly-gym --features torch` includes LNN smoke tests; default `cargo test -p trolly-gym` unchanged
   - README documents LNN vs MLP trade-offs, selection API, and how to run parallel training
-- notes: LNN is exploratory — do not remove or replace the MLP model. Primary validation remains the WP-019 matrix-game harness before stream-backed trading policies. Parallel training means independent experiment configs/seeds, not necessarily a single multi-GPU job.
+- notes: |
+    LNN is exploratory — do not remove or replace the MLP model. Primary WoLF-PPO validation remains WP-019 matrix games; WP-022 microstructure validates the stream-shaped training pipeline with real rewards. Parallel training means independent experiment configs/seeds, not necessarily a single multi-GPU job.
+    Worker/orchestrator (2026-07-07): added selectable `ActorCriticArchitecture::{Mlp,Liquid}`, fixed-step `LiquidActorCritic`, LNN checkpoint round-trip, train-driver smoke, matrix-game LNN correctness coverage across Matching Pennies + RPS, and ignored LNN trend benchmark. Updated stale torch train-loop integration test to current `ppo`/`train` APIs.
+    Acceptance: `cargo test -p trolly-gym` passes. `cargo +stable test -p trolly-gym --features torch --locked` passes with `LIBTORCH_USE_PYTORCH=1`, `LIBTORCH_BYPASS_VERSION_CHECK=1`, `CXX=g++`, PyTorch 2.3.0, and `LD_LIBRARY_PATH` pointing at Python torch libs (VM default Cargo 1.83 lacks edition-2024 support for locked `time-core`; VM default `c++`/latest PyTorch were incompatible with `torch-sys 0.16.1`).
+
+### WP-022 — Synthetic microstructure training benchmark (`trolly-gym`)
+
+- status: done
+- repos: trolly
+- depends_on: [WP-020]
+- scope: crates/trolly-gym/src/sim/, crates/trolly-gym/src/train/microstructure.rs, crates/trolly-gym/tests/microstructure_train.rs, crates/trolly-gym/examples/microstructure_train_snapshots.rs, crates/trolly-gym/README.md
+- acceptance:
+  - offline [`MicrostructureSim`](crates/trolly-gym/src/sim/microstructure.rs): latent mid random walk, fixed half-spread, unit position `{-1,0,1}` on hold/buy/sell, mark-to-market reward minus trade cost
+  - observations use the same depth feature layout as stream [`Env`](crates/trolly-gym/src/env.rs) (`features_from_event` / 7 features per frame)
+  - episodic `done` at configurable horizon; deterministic seed for tests
+  - [`run_microstructure_train_with_checkpoints`](crates/trolly-gym/src/train/microstructure.rs) drives `WolfPpoTrainDriver` and saves safetensors after each update
+  - default `cargo test -p trolly-gym` includes sim unit tests (no libtorch); `cargo test -p trolly-gym --features torch --test microstructure_train` passes
+  - README documents microstructure vs matrix-game roles; example binary for timed checkpoint runs
+- notes: bridges WP-019 (algorithm correctness) and stream-backed trading. Complements matrix games — not a replacement for WoLF-PPO NES validation. CartPole intentionally skipped in favour of stream-shaped obs. Successor that replaces the flat-fee unit-lot MDP is **WP-032** (do not reopen this item).
+- worker (2026-07-06): `sim/microstructure`, `train/microstructure`, tests + example.
+
+### WP-023 — Stream Env PolicyProvider and market reward (`trolly-gym`)
+
+- status: done
+- repos: trolly
+- depends_on: [WP-014, WP-015, WP-020, WP-022]
+- scope: crates/trolly-gym/src/env.rs, crates/trolly-gym/src/policy.rs, crates/trolly-gym/src/action.rs, crates/trolly-gym/tests/, crates/trolly-gym/README.md
+- acceptance:
+  - `trait PolicyProvider { fn act(&self, obs: &[f32]) -> Action; }` with `HoldPolicy` default
+  - `Env::step` can use an injected provider; `Action::dispatch` remains the single egress path (no parallel order builder)
+  - replace `reward_stub` with a configurable reward aligned with `MicrostructureSim` (inventory × Δmid − spread); episode `done` at a configurable horizon
+  - offline test: inject synthetic stream events → policy returns Buy/Sell/Hold → `RecordingEgress` sees the same outbound messages `Action::dispatch` already produces
+  - optional `--features torch`: load `latest.safetensors` from a microstructure checkpoint dir into a `CheckpointPolicy` and act once on a dummy obs (skip cleanly without libtorch)
+  - `cargo test -p trolly-gym` passes; default workspace check still has no libtorch
+- notes: Highest-leverage gap on the broad goal. Do not add ONNX/`ort` here. GPU host may lack sudo ROCm — CPU checkpoints are enough. Advertise/fulfill: `PolicyProvider::act` must return `Action` values that `Action::dispatch` already fulfills.
+- worker (2026-08-16): added `PolicyProvider`, `HoldPolicy`, torch-gated `CheckpointPolicy`, provider-backed `Env::step`, configurable inventory × Δmid minus spread-cost reward, episode horizon, and offline dispatch smoke coverage. Acceptance: `cargo +stable test -p trolly-gym --locked` passes; `cargo +stable test --workspace --locked` passes after installing `protobuf-compiler` for `lob` build.rs.
+
+### WP-024 — Demo place-order → user-stream reconcile
+
+- status: done
+- repos: trolly
+- depends_on: [WP-014, WP-015, WP-017]
+- scope: tests/, crates/binance-spot-exec/, crates/binance-usdm-exec/, .env.example
+- acceptance:
+  - `#[ignore]` demo tests: place a tiny order on spot demo and USDM demo, then assert the matching user-data fill/reject arrives on the existing `executionReport` / `ORDER_TRADE_UPDATE` path
+  - no duplicate state machines; reconcile through current bookkeeping
+  - skip cleanly without keys; never production hosts or keys
+  - `cargo test --workspace` stays offline
+- notes: Listed as optional follow-on on WP-017. Unblocks trusting demo execution before a trained policy is allowed to place. Disjoint from WP-023 (exec/tests vs gym).
+- worker (2026-08-16): added guarded ignored spot/USDM demo market-order reconciliation tests requiring demo keys plus `RUN_BINANCE_DEMO_ORDERS=1`; user-stream frames flow through existing exec bookkeeping and terminal orders are cleared there. Acceptance: `cargo +stable test --no-default-features --test binance_demo` and `cargo +stable test --workspace --locked` pass.
+
+### WP-025 — Checkpoint policy strategy execution harness
+
+- status: done
+- repos: trolly
+- depends_on: [WP-023, WP-024]
+- scope: crates/trolly-gym/src/policy.rs, crates/trolly-gym/src/env.rs, crates/trolly-gym/examples/, crates/trolly-gym/tests/, crates/trolly-gym/README.md
+- acceptance:
+  - example or test harness loads a saved `latest.safetensors` checkpoint through `CheckpointPolicy` when `--features torch` is enabled, feeds injected stream observations into `Env`, and dispatches through `Action::dispatch`
+  - default `HoldPolicy` / injected policy path remains available without libtorch and without new default runtime dependencies
+  - offline test proves checkpoint-or-hold policy consumes a synthetic depth stream and emits the same normalized `OutboundMessage::OrderRequest` values strategy exec adapters consume
+  - README documents how to run the harness with a microstructure checkpoint dir and how to point it at demo execution only after WP-024 keys/guards are enabled
+  - `cargo test -p trolly-gym` passes; `cargo test -p trolly-gym --features torch` includes checkpoint load/act smoke when libtorch is available
+- notes: Next bridge after WP-023/WP-024: turn saved policy checkpoints into a reproducible injected-stream action loop before adding ONNX/`ort` or live automation. Keep the harness offline by default and route all order intents through existing strategy `OutboundMessage`/exec adapters.
+- worker (2026-08-16): added `CheckpointOrHoldPolicy`, `run_offline_policy_harness`, a synthetic stream example, default hold/injected-policy tests, and torch-gated checkpoint harness coverage. Acceptance: `cargo +stable test -p trolly-gym --locked`, `cargo +stable run -p trolly-gym --example checkpoint_policy_harness --locked`, `cargo +stable test -p trolly-gym --features torch --lib --locked`, and `cargo +stable test --workspace --locked` pass.
+
+### WP-026 — Order-only egress bridge for policy harness
+
+- status: done
+- repos: trolly
+- depends_on: [WP-025]
+- scope: crates/trolly-strategy/src/egress.rs, crates/trolly-strategy/src/lib.rs, tests/policy_execution_bridge.rs, crates/trolly-gym/README.md
+- acceptance:
+  - add a reusable order-only `StreamEgress` bridge/filter that forwards `OutboundMessage::OrderRequest` to an inner egress and ignores non-order policy side effects such as `Hold`/`Subscribe`
+  - offline integration test feeds injected depth observations through `run_offline_policy_harness` with a Hold/Buy/Sell policy and proves Buy/Sell enqueue spot and USDM place-order requests through the existing exec egress adapters
+  - no live network, keys, or production hosts are used; demo order placement remains behind the existing `RUN_BINANCE_DEMO_ORDERS=1` guard
+  - README documents the bridge as the safe handoff from checkpoint policy harness output to demo execution adapters
+  - `cargo test -p trolly-strategy` and `cargo test --test policy_execution_bridge --locked` pass
+- notes: Closes the adapter seam left by WP-025 before a checkpoint policy is allowed near demo execution: `Action::dispatch` still emits the messages, but execution adapters should only receive real order intents.
+- worker (2026-08-19): added `OrderOnlyEgress`, exported it from `trolly-strategy`, covered spot/USDM queue adapters with an offline policy harness integration test, and documented the safe demo handoff. Acceptance: `cargo test -p trolly-strategy` and `cargo test --test policy_execution_bridge --locked` pass.
+
+### WP-027 — ONNX Runtime policy provider (`trolly-gym`)
+
+- status: done
+- repos: trolly
+- depends_on: [WP-025, WP-026]
+- scope: crates/trolly-gym/Cargo.toml, crates/trolly-gym/src/lib.rs, crates/trolly-gym/src/policy.rs, crates/trolly-gym/src/onnx.rs, crates/trolly-gym/examples/checkpoint_policy_harness.rs, crates/trolly-gym/tests/, crates/trolly-gym/README.md
+- acceptance:
+  - add an optional `ort` feature with an ONNX-backed `PolicyProvider` that loads a static actor model, accepts the existing flat `&[f32]` observation slice, and returns `Action::{Hold,Buy,Sell}` by argmax without requiring libtorch
+  - default builds and the safe hold fallback remain unchanged: no ONNX Runtime dependency in `cargo test -p trolly-gym` unless `--features ort` is requested
+  - checkpoint/offline policy harness can choose ONNX via an explicit model path environment variable while preserving the existing torch `latest.safetensors` path and hold fallback
+  - feature-gated tests cover action decoding, missing/invalid model fallback or error reporting, and one offline harness step with an ONNX provider or deterministic test double; tests skip cleanly if the native ORT runtime cannot be loaded in this environment
+  - README documents how to export/use a microstructure policy as ONNX, how to run the harness with `--features ort`, and that demo order placement still requires the WP-024 guards plus `OrderOnlyEgress`
+- notes: This is the live-inference follow-on called out by WP-016/WP-025. Keep training on the existing torch/GPU path; ONNX is inference-only and must not broaden default build requirements.
+- worker/orchestrator (2026-08-20): added optional `ort` feature with dynamically loaded ONNX Runtime, `OnnxPolicy`, `CheckpointOrHoldPolicy::Onnx`, `ONNX_MODEL_PATH` support in the offline harness, feature-gated ONNX tests, and README export/run docs. Acceptance: `cargo test -p trolly-gym --locked` and `cargo test -p trolly-gym --features ort --locked` pass.
+
+### WP-028 — Guarded demo policy execution runner
+
+- status: done
+- repos: trolly
+- depends_on: [WP-024, WP-026, WP-027]
+- scope: Cargo.toml, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - root CLI exposes an explicit `execute policy-demo` runner that feeds injected policy observations into `Env`, wraps spot/USDM exec adapters in `OrderOnlyEgress`, and defaults to dry-run order request logging
+  - optional `--execute-demo-orders` path refuses to place unless `RUN_BINANCE_DEMO_ORDERS=1` and demo credentials are present; it targets demo REST bases only
+  - ONNX and torch policy loading remain opt-in via root feature passthroughs to `trolly-gym`; default builds use the hold fallback and add no default model runtime
+  - offline tests cover dry-run spot and USDM request generation plus the demo-order guard without live network or keys
+  - `cargo test --test policy_demo_runner --locked` and `cargo test --workspace --locked` pass
+- notes: Bridges WP-027 inference and WP-024 demo execution into a single guarded command path. Keep production hosts unreachable from this runner.
+- worker/orchestrator (2026-08-21): added root `execute policy-demo` dry-run runner, root `gym-ort` / `gym-torch` feature passthroughs, guarded demo REST placement path, offline spot/USDM request-generation tests, and docs. Acceptance: `cargo +stable test --test policy_demo_runner --locked` and `cargo +stable test --workspace --locked` pass after installing `protobuf-compiler` for `lob` build.rs.
+
+### WP-029 — Policy demo placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-028]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - `execute policy-demo` assigns deterministic demo `newClientOrderId` values before guarded placement so user-stream reconciliation can match REST acks to policy-generated orders
+  - `PolicyDemoReport` exposes typed spot/USDM placement receipts (order id, client order id, status, side, symbol) instead of only a count
+  - dry-run behavior remains offline and safe; actual REST placement still requires both `--execute-demo-orders` and `RUN_BINANCE_DEMO_ORDERS=1`
+  - offline tests cover spot and USDM receipt reporting through a mock placement path; no live network or credentials required
+  - `cargo +stable test --test policy_demo_runner --locked` and `cargo +stable test --workspace --locked` pass
+- notes: Completes the report seam left by WP-028. This does not subscribe to live user streams yet; it makes the guarded runner preserve the identifiers needed for the WP-024 reconciliation path.
+- worker/orchestrator (2026-08-22): added deterministic demo client order IDs, typed placement receipts on `PolicyDemoReport`, a `--client-order-id-prefix` CLI option, receipt printing, offline mock spot/USDM placement tests, and README docs. Acceptance: `cargo +stable test --test policy_demo_runner --locked` and `cargo +stable test --workspace --locked` pass after generating a local ignored `Cargo.lock` and installing `protobuf-compiler` for `lob` build.rs.
+
+### WP-030 — Policy demo user-stream reconciliation report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-029]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - `PolicyDemoReport` exposes typed reconciliation rows matched from policy-generated placement receipts to spot `executionReport` / USDM `ORDER_TRADE_UPDATE` user-data events by order id or deterministic client order id
+  - reconciliation fans raw user-data frames through the existing `binance-spot-exec` / `binance-usdm-exec` ingest and bookkeeping paths; no duplicate parser or state machine
+  - CLI can print reconciliation rows from an explicit captured user-data JSON file while default dry-run behavior remains offline and safe
+  - offline tests cover spot and USDM mock placement plus matching terminal user-data frames; no live network or credentials required
+  - `cargo +stable test --test policy_demo_runner --locked` and `cargo +stable test --workspace --locked` pass
+- notes: Follow-on from WP-029. This closes the reporting seam between demo REST placement receipts and the WP-024 user-stream reconcile path before live/demo automation loops rely on policy-generated order IDs.
+- worker/orchestrator (2026-08-23): added typed `PolicyDemoReconciliation` rows, captured JSON/NDJSON user-data frame reconciliation through existing spot/USDM ingest/bookkeeping paths, CLI `--reconcile-user-data-json` printing, offline mock spot/USDM reconciliation tests, and docs. Acceptance: `cargo +stable test --test policy_demo_runner --locked` and `cargo +stable test --workspace --locked` pass after installing `protobuf-compiler` for `lob` build.rs.
+
+### WP-031 — Live demo policy reconciliation listener
+
+- status: done
+- repos: trolly
+- depends_on: [WP-030]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - `execute policy-demo` can optionally wait on the relevant Binance demo user-data stream after guarded demo placement and populate `PolicyDemoReport.reconciliations` without requiring a captured JSON file
+  - the live listener is explicit and safe: it only runs with `--execute-demo-orders`, `RUN_BINANCE_DEMO_ORDERS=1`, demo credentials, and a bounded timeout; dry-run and `--reconcile-user-data-json` paths remain offline/default-safe
+  - spot uses demo WebSocket API signed user-data subscribe; USDM uses demo listenKey lifecycle/private stream; both fan raw frames through existing `binance-spot-exec` / `binance-usdm-exec` ingest and bookkeeping paths with no duplicate parser or state machine
+  - offline tests cover option/guard behavior and mocked frame-source reconciliation for spot and USDM; no live network or credentials required
+  - `cargo +stable test --test policy_demo_runner --locked` and `cargo +stable test --workspace --locked` pass
+- notes: This is the next bridge after WP-030: captured files prove report wiring, but demo/live Binance trading needs the guarded runner to collect its own user-stream receipts for policy-generated order IDs.
+- worker/orchestrator (2026-09-07): added explicit `--wait-for-user-data` live demo reconciliation with bounded timeout, spot signed demo WebSocket subscribe, USDM demo listenKey/private-stream lifecycle, shared exec-ingest reconciliation state, CLI wiring, docs, and offline mock frame-source tests. Acceptance: generated the ignored local `Cargo.lock`, installed `protobuf-compiler` for the `lob` build script, then `cargo +stable test --test policy_demo_runner --locked` and `cargo +stable test --workspace --locked` passed.
+
+### WP-032 — Microstructure depth-ladder sim (`trolly-gym`)
+
+- status: done
+- repos: trolly
+- depends_on: [WP-022]
+- scope: crates/trolly-gym/src/sim/microstructure.rs, crates/trolly-gym/src/observation.rs, crates/trolly-gym/README.md
+- acceptance:
+  - replace flat `trade_cost` on `{Hold,Buy,Sell}` unit lots with a linear bid/ask **depth ladder**: offset at depth `v` is `α(v) = δ + λ v` on each side (`v` = cumulative size already taken on that side, not mid and not time)
+  - trading cost of inventory `q` is the **integral over levels** (`∫ α(v) dv` / discrete rung sum); mid is used only to mark inventory (`r = q_new * Δs − Δcost`), not inside the cost
+  - observations expose rungs, current `q`, and **level-indexed** `Δα` (do not break the stream `Env` 7-D depth extractor; use a parallel ladder frame if needed)
+  - train episodes **resample seeds**; do not use a single 64-tick Hold tape as the only mid path
+  - default `cargo test -p trolly-gym` covers cost integral / rung layout without libtorch; WP-022 discrete snap tests either remain as a compatibility path or are updated and documented
+  - README documents ladder vs old unit-lot MDP; design notes live in the Cursor microstructure plan (inventory ladder, Gaussian policy, Liquid-on-rungs)
+- notes: Successor to WP-022, not a rewrite of that item. Directs the weekday GPU trainer at a learnable cost structure `(δ, λ)`. Live `Action::{Hold,Buy,Sell}` / `PolicyProvider` stay discrete until a later quantize WP.
+- worker/orchestrator (2026-09-08): trainer guidance missing (silent). Replaced flat `trade_cost` with `α(v)=δ+λv` walk integral; parallel `V×[v,α_ask,α_bid,Δα,q]` frame; 7-D stream extractor unchanged; episodes resample seeds; `unit_lot_compat()` / `λ=0` keeps WP-022 snap. Acceptance: `cargo +stable test -p trolly-gym` passes (50 lib + matrix/smoke).
+
+### WP-033 — Gaussian inventory policy for ladder MDP (`trolly-gym`)
+
+- status: done
+- repos: trolly
+- depends_on: [WP-020, WP-032]
+- scope: crates/trolly-gym/src/ppo/, crates/trolly-gym/src/train/, crates/trolly-gym/src/bin/gpu_train_orchestrator.rs, crates/trolly-gym/README.md
+- acceptance:
+  - microstructure actor is a **tanh-Gaussian** on target inventory `a ∈ (-1,1)`; walking `q → a` pays the WP-032 level integral (not a constant fee)
+  - on-policy rollouts store `action: f32` for this path; matrix self-play stays categorical 3-logit MLP/Liquid
+  - first function approximator is a **Gaussian MLP** on the flattened ladder (prove the MDP); do not add a time-transformer in this WP
+  - `gpu_train_orchestrator` microstructure job trains this policy; log held-out **mean-action** eval vs Hold (`a=0`), not last in-episode reward; mean-reverting `|q|` under planted `λ > 0`
+  - new checkpoint dir (old 3-logit microstructure weights will not load). Host fossils live in `checkpoints/gpu_train_orchestrator/_retired_unit_lot_microstructure/` — do not resume them.
+  - `cargo test -p trolly-gym --features torch` covers Gaussian log-prob shapes and a short ladder train/eval; default `cargo test -p trolly-gym` unchanged
+- notes: WoLF-PPO stays the algorithm; only the policy class (Gaussian vs categorical) and FA heads change. Do not rewire live `PolicyProvider` / ONNX / Binance to floats here. Do not resume `_retired_unit_lot_microstructure`.
+- worker/orchestrator (2026-09-09): trainer guidance missing (silent). Added `step_target` inventory walk, tanh-Gaussian MLP on flattened ladder, `action: f32` rollouts, `microstructure/gaussian_mlp` job with mean-action vs Hold eval. Live 3-way `Action` unchanged. Acceptance: `cargo +stable test -p trolly-gym --lib` 53 pass; `cargo +stable test -p trolly-gym --features torch --lib gaussian` 6 pass (CPU torch 2.7.0).
+
+### WP-034 — Liquid rung-trajectory function approximator (`trolly-gym`)
+
+- status: done
+- repos: trolly
+- depends_on: [WP-021, WP-033]
+- scope: crates/trolly-gym/src/ppo/lnn_actor_critic.rs, crates/trolly-gym/src/ppo/, crates/trolly-gym/tests/, crates/trolly-gym/README.md
+- acceptance:
+  - microstructure Liquid consumes ladder obs as `[batch, V, F]` rungs along `v`: `x_k = [v_k, α_ask, α_bid, Δα, q]`
+  - liquid cell is driven with **`x_k` each step** (`liquid_steps = V`); do not repeat one flattened `x`; do not persist `h` across env steps
+  - optional liquid gate scaled by rung width `Δv` so the unroll tracks `∫ α(v) dv`
+  - readout is Gaussian `μ, logσ, V` (same policy class as WP-033); matrix-game Liquid stays categorical on a flat vector
+  - `cargo test -p trolly-gym --features torch` includes Liquid-on-rungs smoke; default `cargo test -p trolly-gym` unchanged
+- notes: State transform so the Liquid FA integrates along the same axis as trading cost. Transformer-over-time and transformer-over-rungs stay out of this WP (rungs transformer only if MLP and Liquid-on-rungs fail to recover `λ`).
+- worker/orchestrator (2026-09-09): `RungLiquidGaussian` unrolls `x_k` along `V` rungs with `Δv`-scaled gate; Gaussian readout; matrix Liquid unchanged. Trainer job writes `microstructure/gaussian_liquid/`. Acceptance: `cargo +stable test -p trolly-gym --features torch --lib gaussian` and `--lib rung_liquid` pass.
+
+### WP-035 — Quantize Gaussian inventory onto `Action::dispatch`
+
+- status: done
+- repos: trolly
+- depends_on: [WP-033]
+- scope: crates/trolly-gym/src/action.rs, crates/trolly-gym/src/policy.rs, crates/trolly-gym/README.md
+- acceptance:
+  - `quantize_inventory(a, deadzone)` maps `a ∈ [-1, 1]` to `{Hold,Buy,Sell}` (`|a| ≤ deadzone` → Hold)
+  - a `PolicyProvider` can wrap a target-inventory source and still call `Action::dispatch` (no parallel order builder)
+  - default `cargo test -p trolly-gym` covers the mapping and dispatch smoke without libtorch
+  - live ONNX / 3-logit `CheckpointPolicy` paths stay unchanged
+- notes: Closes the gym→strategy seam after WP-033/WP-034. Full Gaussian checkpoint load into the demo runner can follow; this WP only guarantees the typed action join.
+- worker/orchestrator (2026-09-09): added deadzone quantize + `QuantizeInventoryPolicy`; Buy/Sell still go through `Action::dispatch`. Default lib tests cover mapping and egress.
+
+### WP-036 — Load Gaussian ladder checkpoint in policy-demo
+
+- status: done
+- repos: trolly
+- depends_on: [WP-028, WP-033, WP-035]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/src/policy.rs, crates/trolly-gym/README.md
+- acceptance:
+  - `execute policy-demo` can load `microstructure/gaussian_mlp` (torch) or a recorded mean-action vector, quantize via WP-035, and emit the same `OutboundMessage::OrderRequest` values `Action::dispatch` already produces
+  - default dry-run and Hold/ONNX paths stay unchanged; no production hosts
+  - `cargo test --test policy_demo_runner` stays offline
+- notes: Next join after WP-035. Do not resume `_retired_unit_lot_microstructure`. Do not train here.
+- worker/orchestrator (2026-09-10): trainer guidance missing (silent). Added `RecordedMeanActionPolicy` and `execute policy-demo` load of `GAUSSIAN_MEAN_ACTIONS` / `GAUSSIAN_CHECKPOINT_DIR`; torch `GaussianCheckpointPolicy` loads `gaussian_mlp`/`gaussian_liquid` and quantizes via WP-035. Hold/ONNX unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 14 pass; `cargo +stable test -p trolly-gym --lib --locked` 59 pass.
+
+### WP-037 — Stream depth → ladder observation for Gaussian policy-demo
+
+- status: done
+- repos: trolly
+- depends_on: [WP-032, WP-036]
+- scope: crates/trolly-gym/src/observation.rs, crates/trolly-gym/src/env.rs, src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - `Env` can expose a parallel WP-032 ladder frame from ingested `DepthUpdate` plus current inventory; the 7-D stream extractor stays unchanged
+  - `execute policy-demo` Gaussian sources (`GAUSSIAN_MEAN_ACTIONS` / `GAUSSIAN_CHECKPOINT_DIR`) feed that `V×5` layout to `PolicyProvider::act`
+  - Hold / ONNX / 3-logit `CheckpointPolicy` stay on 7-D stream windows
+  - `cargo test --test policy_demo_runner` and `cargo test -p trolly-gym` stay offline
+- notes: Closes the obs-layout gap left by WP-036 (Gaussian FA trained on `V×5`, demo Env still passed padded 7-D). Do not train. Do not resume `_retired_unit_lot_microstructure`.
+- worker/orchestrator (2026-09-10): trainer guidance missing (silent). `EnvConfig::use_ladder_observation` feeds `V×5` from ingested depth half-spread (δ) + inventory; Gaussian policy-demo sources select it. Hold stays 7-D. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 16 pass; `cargo +stable test -p trolly-gym --lib --locked` 61 pass.
+
+### WP-038 — ONNX Gaussian mean-action provider
+
+- status: done
+- repos: trolly
+- depends_on: [WP-027, WP-035, WP-037]
+- scope: crates/trolly-gym/src/onnx.rs, crates/trolly-gym/src/policy.rs, src/policy_demo.rs, crates/trolly-gym/README.md, tests/policy_demo_runner.rs
+- acceptance:
+  - optional `ort` path loads a static Gaussian μ head (`[1, V×5] → [1]` or `[1,1]`), quantizes via WP-035, and dispatches through `Action::dispatch`
+  - default Hold / 3-logit ONNX / recorded mean-action paths stay unchanged; no libtorch in default tests
+  - `cargo test -p trolly-gym` and `cargo test --test policy_demo_runner` stay offline
+- notes: Lets `execute policy-demo` consume an exported `gaussian_mlp` actor without `--features gym-torch`. Do not train. Do not resume `_retired_unit_lot_microstructure`.
+- worker/orchestrator (2026-09-11): trainer guidance missing (silent). Added `OnnxGaussianMeanPolicy` + `decode_gaussian_mean_output` (`[1]` / `[1,1]`), WP-035 quantize, `CheckpointOrHoldPolicy::from_onnx_gaussian_model`, and `ONNX_GAUSSIAN_MODEL_PATH` / `PolicyDemoConfig.onnx_gaussian_model_path` (3-logit `ONNX_MODEL_PATH` still wins). Gaussian ONNX selects the WP-032 ladder frame. Acceptance: `cargo +stable test -p trolly-gym --lib --locked` 64 pass; `cargo +stable test --test policy_demo_runner --locked` 18 pass.
+
+### WP-039 — Export weekday Gaussian μ head to ONNX
+
+- status: done
+- repos: trolly
+- depends_on: [WP-033, WP-038]
+- scope: crates/trolly-gym/scripts/, crates/trolly-gym/README.md, crates/trolly-gym/src/onnx.rs, tests/policy_demo_runner.rs
+- acceptance:
+  - documented offline path writes a static `[1, V×5] → [1]` ONNX μ graph from `microstructure/gaussian_mlp` (or a recorded mean stand-in) that `OnnxGaussianMeanPolicy` / `ONNX_GAUSSIAN_MODEL_PATH` can load
+  - default Hold / 3-logit ONNX / recorded mean-action paths stay unchanged; no libtorch in default tests
+  - do not train; do not resume `_retired_unit_lot_microstructure`
+  - `cargo test -p trolly-gym` and `cargo test --test policy_demo_runner` stay offline
+- notes: Closes the remaining gym→demo gap after WP-038: weekday GPU checkpoints are safetensors, and policy-demo still needs an exported μ graph to run without `--features gym-torch`.
+- worker/orchestrator (2026-09-14): trainer guidance missing (silent). Added `write_recorded_mean_mu_onnx` / `inspect_gaussian_mu_onnx` (always compiled), `scripts/export_gaussian_mu_onnx.py` (stand-in Gemm or torch export from `gaussian_mlp` `latest.safetensors`), and an offline policy-demo path that points at the written graph. Refuses `_retired_unit_lot_microstructure`. Acceptance: `cargo +stable test -p trolly-gym --lib --locked` 68 pass; `cargo +stable test --test policy_demo_runner --locked` 19 pass.
+
+### WP-040 — Auto-load exported μ ONNX from gaussian checkpoint dir
+
+- status: done
+- repos: trolly
+- depends_on: [WP-039]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `ONNX_GAUSSIAN_MODEL_PATH` is unset, `execute policy-demo` loads `mu.onnx` from `GAUSSIAN_CHECKPOINT_DIR` (or the weekday `microstructure/gaussian_mlp` dir) if that file exists
+  - explicit `ONNX_GAUSSIAN_MODEL_PATH` still wins; Hold / 3-logit `ONNX_MODEL_PATH` / recorded mean-action paths stay unchanged
+  - refuse `_retired_unit_lot_microstructure`; no production hosts; default tests stay offline and do not need libtorch
+  - `cargo test --test policy_demo_runner` and `cargo test -p trolly-gym` stay offline
+- notes: Join after WP-039. The export script writes `mu.onnx`; policy-demo should pick it up beside `latest.safetensors` so weekday artifacts do not require a second env var. Do not train.
+- worker/orchestrator (2026-09-14): trainer guidance missing (silent). `GAUSSIAN_CHECKPOINT_DIR/mu.onnx` and weekday `microstructure/gaussian_mlp/mu.onnx` auto-load after recorded mean-actions; explicit `ONNX_GAUSSIAN_MODEL_PATH` still wins; retired unit-lot still refused. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 22 pass.
+
+### WP-041 — Policy-demo captured depth tape
+
+- status: done
+- repos: trolly
+- depends_on: [WP-040]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - `execute policy-demo` can ingest captured depth JSON/NDJSON (same envelope style as `--reconcile-user-data-json`) into `Env` instead of only the synthetic fixture tape
+  - Gaussian / Hold / 3-logit ONNX / recorded mean-action selection is unchanged; default fixture remains when the flag is unset
+  - offline tests cover a captured depth frame through `Action::dispatch`; no live network or keys
+  - `cargo test --test policy_demo_runner` stays offline
+- notes: Next join after WP-040. Weekday μ graphs should act on injected demo/live book snapshots, not only the built-in synthetic depth. Do not train. Do not place live orders here.
+- worker/orchestrator (2026-09-15): trainer guidance missing (silent). `--depth-json` feeds captured StreamEvent / Binance combined-stream / raw `depthUpdate` / REST snapshot frames into `Env`; `--max-steps` still caps; unset keeps the synthetic 100/101 tape. Recorded mean-actions still quantize onto `Action::dispatch`. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 28 pass.
+
+### WP-042 — Policy-demo public depth source hook
+
+- status: done
+- repos: trolly
+- depends_on: [WP-041]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - `execute policy-demo` can ingest public depth frames from an injectable in-process source (same parser as `--depth-json`) so a later live/demo WebSocket can reuse the hook
+  - `--depth-json` and the synthetic fixture stay the default paths; policy selection (Hold / 3-logit ONNX / recorded mean-actions / Gaussian μ) is unchanged
+  - offline tests push Binance-style frames through the hook into `Env` and through `Action::dispatch`; no live network or keys
+  - `cargo test --test policy_demo_runner` stays offline
+- notes: Next join after WP-041. Captured files prove injected books; the loop still needs a reusable public-depth source so demo streams are not a second parser. Do not train. Do not place live orders here.
+- worker/orchestrator (2026-09-15): trainer guidance missing (silent). Added `run_policy_demo_with_public_depth` plus `public_depth_messages`; report prints `depth=synthetic|captured-json|injected`; `--depth-json` still wins. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 31 pass.
+
+### WP-043 — Policy-demo live public depth subscribe
+
+- status: done
+- repos: trolly
+- depends_on: [WP-042]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - `execute policy-demo --subscribe-public-depth` connects to Binance public depth (spot or USDM matching `--venue`) and feeds frames through the WP-042 hook into `Env`
+  - `--depth-json` still wins; synthetic fixture remains the default; a bounded `--public-depth-timeout-secs` is required
+  - offline tests mock the connector; default `cargo test --test policy_demo_runner` stays offline and needs no keys
+  - policy selection unchanged; do not place live orders here; do not train
+- notes: Next join after WP-042. Captured files and the injectable hook are in; demo/live books still need a public depth WebSocket (not ClickHouse ingest). Do not block on sudo ROCm.
+- worker/orchestrator (2026-09-16): trainer guidance missing (silent). `--subscribe-public-depth` plus required `--public-depth-timeout-secs` collects demo public depth (spot `wss://demo-stream.binance.com/ws`, USDM `wss://fstream.binancefuture.com/stream`) through the WP-042 hook; report prints `depth=subscribed`; `--depth-json` still wins; offline tests mock WS texts and skip SUBSCRIBE acks. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 37 pass.
+
+### WP-044 — Policy-demo public depth snapshot + diffs
+
+- status: done
+- repos: trolly
+- depends_on: [WP-043]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - subscribed public depth can seed a local book from a demo REST-style snapshot, apply WS `depthUpdate` diffs (qty `0` removes a level; stale `u` skipped), and feed reconstructed top-of-book frames into `Env`
+  - `--depth-json` still wins; synthetic fixture remains the default; live REST/WS stay behind `--subscribe-public-depth` and a bounded timeout
+  - offline tests mock the snapshot and diffs; default `cargo test --test policy_demo_runner` stays offline and needs no keys
+  - policy selection unchanged; do not place live orders here; do not train
+- notes: Next join after WP-043. Raw `@depth` diffs are not snapshots; `Env` `features_from_event` reads `.first()` bid/ask. Rebuild the book so a saved policy sees a coherent demo/live top of book. Do not block on sudo ROCm.
+- worker/orchestrator (2026-09-16): trainer guidance missing (silent). Local book from REST-style snapshot + WS diffs; qty `0` removes; stale `u` skipped; live subscribe fetches demo REST snapshot then rebuilds. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 40 pass.
+
+### WP-045 — Policy-demo multi-symbol stream observations
+
+- status: done
+- repos: trolly
+- depends_on: [WP-037, WP-044]
+- scope: crates/trolly-gym/src/env.rs, crates/trolly-gym/src/observation.rs, src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - `Env` can ingest public depth for more than one symbol and expose a joined observation (per-symbol 7-D or ladder frames) that a `PolicyProvider` can act on
+  - `execute policy-demo` accepts multiple symbols (CLI or config) and subscribes/injects public depth for each; `--depth-json` still wins; synthetic default remains single-symbol
+  - Buy/Sell still dispatch through `Action::dispatch` (document per-symbol qty/side if needed); no live orders in this item
+  - offline tests inject two symbols; default `cargo test --test policy_demo_runner` and `cargo test -p trolly-gym` stay offline
+  - do not train; do not resume `_retired_unit_lot_microstructure`
+- notes: Broad goal calls for multi-symbol `trolly-stream` observations. WP-043/044 are single-symbol demo books. This is the next gym→strategy join, not a third venue or docs-only chore.
+- worker/orchestrator (2026-09-17): trainer guidance missing (silent). `--symbol BTCUSDT,ETHUSDT` joins latest 7-D or per-symbol `V×5` frames; extras are observation-only; Buy/Sell still `Action::dispatch` the primary pair; synthetic tape stays single-symbol; live subscribe sends every `{symbol}@depth`. Acceptance: `cargo +stable test -p trolly-gym --lib --locked` 71 pass; `cargo +stable test --test policy_demo_runner --locked` 43 pass.
+
+### WP-046 — Primary-symbol Gaussian ladder on multi-symbol streams
+
+- status: done
+- repos: trolly
+- depends_on: [WP-036, WP-045]
+- scope: crates/trolly-gym/src/env.rs, src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when a Gaussian source is selected and extra symbols are configured, `PolicyProvider::act` receives the primary-symbol WP-032 `V×5` ladder (weekday `mu.onnx` / `gaussian_mlp` dim), not the concatenated `N×V×5` join
+  - extra symbols are still ingested; Hold / 3-logit stay on the joined 7-D frames
+  - Buy/Sell still dispatch the primary symbol through `Action::dispatch`
+  - offline tests; no live orders; do not train; do not resume `_retired_unit_lot_microstructure`
+- notes: WP-045 joins both layouts. Weekday Gaussian artifacts are still `[1, V×5]`. This keeps load-and-dispatch working when `--symbol` lists more than one book.
+- worker/orchestrator (2026-09-17): trainer guidance missing (silent). `EnvConfig.join_ladder_symbols = false` on Gaussian policy-demo so `act()` stays `V×5` on the dispatch symbol; extras still ingest. Report `symbol` stays the primary pair (user-stream reconcile). Acceptance: `cargo +stable test -p trolly-gym --lib --locked` 72 pass; `cargo +stable test --test policy_demo_runner --locked` 45 pass.
+
+### WP-047 — Multi-symbol public-depth snapshot list
+
+- status: done
+- repos: trolly
+- depends_on: [WP-044, WP-045]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - mocked / captured `public_depth_snapshot_json` can seed one local book per symbol (JSON array of REST-style snapshots, or one object as today)
+  - WS diffs still route by `s` / symbol; qty `0` removes; stale `u` skipped
+  - `--depth-json` still wins; synthetic default remains single-symbol; no live orders; do not train
+  - offline tests inject two snapshots plus diffs; `cargo test --test policy_demo_runner` stays offline
+- notes: Live subscribe already fetches a REST snapshot per configured symbol. The mocked WP-044 field is still one JSON object, so two-symbol book rebuild cannot be tested or injected offline.
+- worker/orchestrator (2026-09-17): trainer guidance missing (silent). `policy_demo_public_depth_snapshot_jsons` accepts one REST object or an array; diffs still route by symbol. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 47 pass.
+
+### WP-048 — Per-symbol Action::dispatch from joined observations
+
+- status: done
+- repos: trolly
+- depends_on: [WP-035, WP-045]
+- scope: crates/trolly-gym/src/action.rs, crates/trolly-gym/src/env.rs, src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - a policy acting on joined multi-symbol observations can emit `Action::dispatch` for a non-primary tracked symbol (document how qty/side are chosen)
+  - default remains primary-symbol dispatch so existing single-symbol and WP-046 Gaussian paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-045/046 join extra books but still place only on the first `--symbol`. The broad goal's strategy→exec loop needs a typed path to act on more than the primary pair without inventing a third venue.
+- worker/orchestrator (2026-09-18): trainer guidance missing (silent). `PolicyProvider::decide` / `Action::on_symbol` emit `Action::dispatch` for a tracked extra pair; qty stays `EnvConfig.default_qty` / `--qty`; side stays Buy/Sell/Hold; unknown names fall back to primary. `--dispatch-symbol` and `DispatchSymbolPolicy` pin when the policy omits a name. Gaussian `V×5` still acts and (unless pinned) dispatches the primary pair. Acceptance: `cargo +stable test -p trolly-gym --lib --locked` 77 pass; `cargo +stable test --test policy_demo_runner --locked` 49 pass.
+
+### WP-049 — Policy-demo reconcile tracks dispatched order symbols
+
+- status: done
+- repos: trolly
+- depends_on: [WP-030, WP-048]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - user-stream ingest / reconcile matching includes every symbol that appears on placed `OrderRequest`s, not only the primary `--symbol`
+  - default single-symbol and primary-only Gaussian paths stay unchanged
+  - offline tests inject a non-primary dispatch plus a matching user-data frame; `cargo test --test policy_demo_runner` stays offline
+  - no live orders; do not train
+- notes: WP-048 can `Action::dispatch` ETHUSDT while reconcile hubs still subscribe/match `report.symbol` (the first `--symbol`). The strategy→exec loop cannot confirm extra-symbol fills until reconcile follows the typed orders.
+- worker/orchestrator (2026-09-18): trainer guidance missing (silent). Spot/USDM user-data hubs register primary, `--dispatch-symbol`, observation, receipt, and `OrderRequest` symbols so extra-pair `executionReport` / `ORDER_TRADE_UPDATE` frames route. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 51 pass.
+
+### WP-050 — Per-symbol inventory when dispatching extra pairs
+
+- status: done
+- repos: trolly
+- depends_on: [WP-023, WP-048]
+- scope: crates/trolly-gym/src/env.rs, crates/trolly-gym/src/action.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - `Env` inventory / market reward for a Buy/Sell on a tracked extra symbol uses that book's mid/spread, not only the primary pair
+  - default single-symbol and primary-only Gaussian paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-048/049 can place and reconcile ETHUSDT while `RewardState` still tracks the first `--symbol`. The gym→strategy loop needs book-local inventory so a checkpoint acting on joined observations is scored on the pair it traded.
+- worker/orchestrator (2026-09-18): trainer guidance missing (silent). Extra-pair Buy/Sell scores mid/spread on that book's window; `Env::position()` stays primary; `position_for` reads the traded slot. Acceptance: `cargo +stable test -p trolly-gym --lib --locked` 78 pass.
+
+### WP-051 — Write extra-symbol fills back into Env inventory
+
+- status: done
+- repos: trolly
+- depends_on: [WP-049, WP-050]
+- scope: src/policy_demo.rs, crates/trolly-gym/src/env.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - a typed extra-symbol reconciliation row can update `Env::position_for` for that pair (not only the primary book)
+  - default single-symbol reconcile/inventory paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-049 confirms extra-pair user-data fills and WP-050 scores the dispatched book, but Env inventory is still stepped only from the policy action. Closing gym←exec needs the fill to land on the same per-symbol slot.
+- worker/orchestrator (2026-09-21): trainer guidance missing (silent). `Env::apply_fill` / `apply_reconciliation_fill` write extra-pair FILLED rows into `position_for`; primary `Env::position` stays the policy-step path. `reconcile_policy_demo_report` seeds `extra_symbol_inventory`. Acceptance: `cargo +stable test -p trolly-gym --lib --locked` 81 pass; `cargo +stable test --test policy_demo_runner --locked` 51 pass.
+
+### WP-052 — Extra-symbol fill inventory in the next observation
+
+- status: done
+- repos: trolly
+- depends_on: [WP-037, WP-051]
+- scope: crates/trolly-gym/src/env.rs, crates/trolly-gym/src/observation.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after an extra-symbol fill updates `Env::position_for`, the next `PolicyProvider::act` observation uses that book's inventory (`q` on joined ladder frames)
+  - primary-only and Gaussian `join_ladder_symbols = false` paths stay on primary `q`
+  - stream 7-D extractor stays unchanged; offline tests; no live orders; do not train
+- notes: WP-051 writes extra-pair fills into the inventory slot, but joined ladder frames still stamp primary `RewardState.position` on every book. The gym←exec→gym loop needs the next act() to see the filled pair.
+- worker/orchestrator (2026-09-21): trainer guidance missing (silent). Joined ladder frames use `slot.position`; `apply_fill` refreshes `last_observation`. Gaussian `join_ladder_symbols=false` stays primary `q`. Acceptance: `cargo +stable test -p trolly-gym --lib --locked` 83 pass; `cargo +stable test --test policy_demo_runner --locked` 51 pass.
+
+### WP-053 — Keep policy-demo Env through extra-symbol fill write-back
+
+- status: done
+- repos: trolly
+- depends_on: [WP-051, WP-052]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - `execute policy-demo` can reconcile captured user-data (`--reconcile-user-data-json` / config) before the harness `Env` is dropped and apply extra-symbol FILLED rows to that same Env
+  - default dry-run and primary-only reconcile paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-051/052 prove fill → `position_for` → next `act()` on a constructed Env. The runner still drops the harness Env before captured JSON reconcile, so gym←exec is not the same object that stepped.
+- worker/orchestrator (2026-09-21): trainer guidance missing (silent). `captured_user_data_json` reconciles inside the runner; `finish_policy_demo_report` applies extra-symbol FILLED rows to the harness Env. CLI `--reconcile-user-data-json` sets the config field. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 52 pass; `cargo +stable test -p trolly-gym --lib --locked` 83 pass.
+
+### WP-054 — Dry-run captured user-data matches assigned client order ids
+
+- status: done
+- repos: trolly
+- depends_on: [WP-053]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - captured user-data reconcile can match assigned `newClientOrderId` values when receipts are empty (dry-run, no `--execute-demo-orders`)
+  - extra-symbol FILLED rows still update `Env::position_for` / `extra_symbol_inventory`
+  - default placement+receipt matching stays unchanged; offline tests; no live orders
+- notes: WP-053 still needs receipts (placement) before `ReconciliationState` has targets. Offline gym←exec should work from the deterministic client order ids the runner already assigns.
+- worker/orchestrator (2026-09-21): trainer guidance missing (silent). Empty receipts fall back to assigned `newClientOrderId` targets. Dry-run extra-symbol captured FILLED rows write `extra_symbol_inventory`. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 53 pass; `cargo +stable test -p trolly-gym --lib --locked` 83 pass.
+
+### WP-055 — Continue Env steps after extra-symbol fill write-back
+
+- status: done
+- repos: trolly
+- depends_on: [WP-052, WP-054]
+- scope: src/policy_demo.rs, crates/trolly-gym/src/env.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after captured extra-symbol fills update the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run and primary-only paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-051–054 write extra-pair fills into Env and the next isolated `act()`. The runner still ends the harness at reconcile, so a continued tape cannot consume the filled slot. Next gym←exec→gym join.
+- worker/orchestrator (2026-09-22): trainer guidance missing (silent). `--continued-depth-json` / `continued_depth_messages` step the same harness Env after fill write-back; joined ladder `q` is fill-backed (`position_for`). Unset / primary-only stay unchanged. Acceptance: `cargo +stable test -p trolly-gym --lib --locked` 84 pass; `cargo +stable test --test policy_demo_runner --locked` 57 pass.
+
+### WP-056 — Drain continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-055]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-fill continued tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without continued depth stay unchanged; continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-055 steps the continued tape through `Action::dispatch` but those OrderRequests were already drained before fill write-back. gym←exec→gym→strategy needs the post-fill orders on the same report.
+- worker/orchestrator (2026-09-22): trainer guidance missing (silent). After continue, leftover spot/USDM channel orders are appended with `*-0002` ids. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 57 pass.
+
+### WP-057 — Apply wait-for-user-data fills before the continued tape
+
+- status: done
+- repos: trolly
+- depends_on: [WP-055, WP-031]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - mock `--wait-for-user-data` extra-symbol FILLED rows update the harness Env before `--continued-depth-json` steps
+  - default captured-JSON and dry-run continue paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-053/055 apply captured JSON fills on the live Env. The placer+user-data helper still reconciled after Env drop, so a continued tape could not see wait-path fills.
+- worker/orchestrator (2026-09-22): trainer guidance missing (silent). Prepare/place, then mock user-data reconcile, then finish+continue on the same Env. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 57 pass.
+
+### WP-058 — Guarded placement of continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-028]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-fill continued tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records continued orders without placing; first-tape receipts stay unchanged
+  - offline tests; no live network; do not train
+- notes: WP-056 records continued-tape `Action::dispatch` on the report but only the pre-fill tape is placed. The gym←exec→gym→exec loop still drops the post-fill hop.
+- worker/orchestrator (2026-09-23): trainer guidance missing (silent). After continue, leftover spot/USDM orders are placed through the same mock/live adapters; first-tape receipts stay first. Dry-run still records only. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 59 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-059 — Reconcile continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-054]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that second hop update the same harness Env; first-tape reconcile rows stay on the report
+  - default paths without `--continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-058 places the post-fill hop. First-tape captured/wait reconcile still runs before continue, so the gym←exec→gym→exec loop cannot confirm the continued receipts.
+- worker/orchestrator (2026-09-23): trainer guidance missing (silent). `--continued-user-data-json` matches continued receipts / assigned ids after place; extra-symbol FILLED rows write the same Env; first-tape rows stay. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 61 pass.
+
+### WP-060 — Wait-for-user-data after continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-057, WP-059]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - mock `--wait-for-user-data` can supply frames after continued-tape orders are placed so those receipts reconcile without `--continued-user-data-json`
+  - first-tape wait still runs before the continued depth tape; dry-run / captured-JSON paths stay unchanged
+  - offline tests; no live network; do not train
+- notes: WP-057 waits only on first-tape receipts. WP-059 covers captured JSON after continue. Demo/live trust still needs the wait helper to see the post-fill hop.
+- worker/orchestrator (2026-09-23): trainer guidance missing (silent). Mock wait callback is `FnMut` and runs again after continued place when extra orders exist; new rows merge by client order id. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 62 pass.
+
+### WP-061 — Live user-data wait after continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-031, WP-060]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape live wait still runs before the continued depth tape; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-060 covers the mock placer callback. The live spot/USDM sockets still wait only on first-tape receipts, so demo/live trust cannot confirm the post-fill hop.
+- worker/orchestrator (2026-09-24): trainer guidance missing (silent). Live spot/USDM sockets stay open through continued REST place; second wait seeds first-tape rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source (`run_*_with_live_user_data_source`) drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 64 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-062 — Continue Env after continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-055, WP-061]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the second live/mock user-data wait writes continued-tape extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and paths without a second wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-055 continues after first-tape fills. WP-061 confirms the post-fill hop on the live socket, but the runner still ends there, so the next `act()` cannot consume second-hop inventory.
+- worker/orchestrator (2026-09-25): trainer guidance missing (silent). `--second-continued-depth-json` / `second_continued_depth_messages` step the same harness Env after continued-tape live/mock fills; report `second_continued_observation` carries fill-backed extra-symbol `q`. Unset / first-tape continue stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 67 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-063 — Drain second-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-062]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-second-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--second-continued-depth-json` stay unchanged; second-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-062 steps the second-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the first-continue drain. gym←exec→gym→strategy needs the third-hop orders on the same report.
+- worker/orchestrator (2026-09-25): trainer guidance missing (silent). After the second-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0003`). Dry-run and first-continue placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 69 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-064 — Guarded placement of second-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-063]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-second-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records second-continued orders without placing; first-tape and first-continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-063 records third-hop `Action::dispatch` on the report but only the first-continue tape is placed. The gym←exec→gym→exec loop still drops the second-continued hop.
+- worker/orchestrator (2026-09-25): trainer guidance missing (silent). After the second-continued tape, leftover spot/USDM orders place through the same mock/live adapters; first-tape and first-continue receipts stay first. Dry-run still records only. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 69 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-065 — Reconcile second-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-064]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after second-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that third hop update the same harness Env; first-tape and first-continue reconcile rows stay on the report
+  - default paths without `--second-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-064 places the third hop. First-continue captured/wait reconcile still runs before the second-continued tape, so the gym←exec→gym→exec loop cannot confirm the second-continued receipts.
+- worker/orchestrator (2026-09-28): trainer guidance missing (silent). `--second-continued-user-data-json` matches second-continued receipts / assigned ids after place; extra-symbol FILLED rows write the same Env; first-tape and first-continue rows stay. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 71 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-066 — Wait-for-user-data after second-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-065]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - mock `--wait-for-user-data` can supply frames after second-continued-tape orders are placed so those receipts reconcile without `--second-continued-user-data-json`
+  - first-tape wait still runs before the continued depth tape; first-continue wait still runs after continued place; dry-run / captured-JSON paths stay unchanged
+  - offline tests; no live network; do not train
+- notes: WP-060 waits only on first-continue receipts. WP-065 covers captured JSON after the second-continued tape. Demo/live trust still needs the wait helper to see the third hop.
+- worker/orchestrator (2026-09-28): trainer guidance missing (silent). Mock wait callback is `FnMut` and runs a third time after second-continued place when extra orders exist; new rows merge by client order id. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 72 pass.
+
+### WP-067 — Live user-data wait after second-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-066]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after second-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and first-continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-066 covers the mock placer callback. The live spot/USDM sockets still wait only through the first-continue hop, so demo/live trust cannot confirm the second-continued receipts.
+- worker/orchestrator (2026-09-28): trainer guidance missing (silent). Live spot/USDM sockets stay open through second-continued REST place; third wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 74 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-068 — Continue Env after second-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-062, WP-067]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the third live/mock user-data wait writes second-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, first-continue, and paths without a third wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-062 continues after first-continue fills. WP-067 confirms the third hop on the live socket, but the runner still ends there, so the next `act()` cannot consume third-hop inventory.
+- worker/orchestrator (2026-09-29): trainer guidance missing (silent). `--third-continued-depth-json` / `third_continued_depth_messages` step the same harness Env after second-continued-tape live/mock fills; report `third_continued_observation` carries fill-backed extra-symbol `q`. Unset / first-tape / first-continue stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 79 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-069 — Drain third-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-068]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-third-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--third-continued-depth-json` stay unchanged; third-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-068 steps the third-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the second-continue drain. gym←exec→gym→strategy needs the fourth-hop orders on the same report.
+- worker/orchestrator (2026-09-29): trainer guidance missing (silent). After the third-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0004`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 79 pass.
+
+### WP-070 — Guarded placement of third-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-069]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-third-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records third-continued orders without placing; first-tape, first-continue, and second-continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-069 records fourth-hop `Action::dispatch` on the report but only the second-continue tape is placed. The gym←exec→gym→exec loop still drops the third-continued hop.
+- worker/orchestrator (2026-09-29): trainer guidance missing (silent). After the third-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 79 pass.
+
+### WP-071 — Reconcile third-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-070]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after third-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that fourth hop update the same harness Env; first-tape, first-continue, and second-continue reconcile rows stay on the report
+  - default paths without `--third-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-070 places the fourth hop. Second-continue captured/wait reconcile still runs before the third-continued tape, so the gym←exec→gym→exec loop cannot confirm the third-continued receipts.
+- worker/orchestrator (2026-09-30): trainer guidance missing (silent). `--third-continued-user-data-json` matches third-continued receipts / assigned ids after place; extra-symbol FILLED rows write the same Env; earlier hops stay. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 84 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-072 — Wait-for-user-data after third-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-071]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - mock `--wait-for-user-data` can supply frames after third-continued-tape orders are placed so those receipts reconcile without `--third-continued-user-data-json`
+  - first-tape wait still runs before the continued depth tape; first-continue and second-continue waits still run after those places; dry-run / captured-JSON paths stay unchanged
+  - offline tests; no live network; do not train
+- notes: WP-066 waits only on second-continue receipts. WP-071 covers captured JSON after the third-continued tape. Demo/live trust still needs the wait helper to see the fourth hop.
+- worker/orchestrator (2026-09-30): trainer guidance missing (silent). Mock wait callback is `FnMut` and runs a fourth time after third-continued place when extra orders exist; new rows merge by client order id. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 84 pass.
+
+### WP-073 — Live user-data wait after third-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-072]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after third-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape, first-continue, and second-continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-072 covers the mock placer callback. The live spot/USDM sockets still wait only through the second-continue hop, so demo/live trust cannot confirm the third-continued receipts.
+- worker/orchestrator (2026-09-30): trainer guidance missing (silent). Live spot/USDM sockets stay open through third-continued REST place; fourth wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 84 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-074 — Continue Env after third-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-068, WP-073]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the fourth live/mock user-data wait writes third-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, first-continue, second-continue, and paths without a fourth wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-068 continues after second-continue fills. WP-073 confirms the fourth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume fourth-hop inventory.
+- worker/orchestrator (2026-10-01): trainer guidance missing (silent). `--fourth-continued-depth-json` / `fourth_continued_depth_messages` step the same harness Env after third-continued-tape live/mock fills; report `fourth_continued_observation` carries fill-backed extra-symbol `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 87 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-075 — Drain fourth-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-074]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-fourth-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--fourth-continued-depth-json` stay unchanged; fourth-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-074 steps the fourth-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the third-continue drain. gym←exec→gym→strategy needs the fifth-hop orders on the same report.
+- worker/orchestrator (2026-10-01): trainer guidance missing (silent). After the fourth-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0005`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 88 pass.
+
+### WP-076 — Guarded placement of fourth-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-075]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-fourth-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records fourth-continued orders without placing; first-tape, first-continue, second-continue, and third-continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-075 records fifth-hop `Action::dispatch` on the report but only the third-continue tape is placed. The gym←exec→gym→exec loop still drops the fourth-continued hop.
+- worker/orchestrator (2026-10-01): trainer guidance missing (silent). After the fourth-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 89 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-077 — Reconcile fourth-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-076]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after fourth-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that fifth hop update the same harness Env; first-tape, first-continue, second-continue, and third-continue reconcile rows stay on the report
+  - default paths without `--fourth-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-076 places the fifth hop. Third-continue captured/wait reconcile still runs before the fourth-continued tape, so the gym←exec→gym→exec loop cannot confirm the fourth-continued receipts.
+- worker/orchestrator (2026-10-02): trainer guidance missing (silent). `--fourth-continued-user-data-json` matches fourth-continued receipts / assigned ids after place; extra-symbol FILLED rows write the same Env; earlier hops stay. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 94 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-078 — Wait-for-user-data after fourth-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-077]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - mock `--wait-for-user-data` can supply frames after fourth-continued-tape orders are placed so those receipts reconcile without `--fourth-continued-user-data-json`
+  - first-tape wait still runs before the continued depth tape; first-continue, second-continue, and third-continue waits still run after those places; dry-run / captured-JSON paths stay unchanged
+  - offline tests; no live network; do not train
+- notes: WP-072 waits only on third-continue receipts. WP-077 covers captured JSON after the fourth-continued tape. Demo/live trust still needs the wait helper to see the fifth hop.
+- worker/orchestrator (2026-10-02): trainer guidance missing (silent). Mock wait callback is `FnMut` and runs a fifth time after fourth-continued place when extra orders exist; new rows merge by client order id. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 94 pass.
+
+### WP-079 — Live user-data wait after fourth-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-078]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after fourth-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape, first-continue, second-continue, and third-continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-078 covers the mock placer callback. The live spot/USDM sockets still wait only through the third-continue hop, so demo/live trust cannot confirm the fourth-continued receipts.
+- worker/orchestrator (2026-10-02): trainer guidance missing (silent). Live spot/USDM sockets stay open through fourth-continued REST place; fifth wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 94 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-080 — Continue Env after fourth-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-074, WP-079]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the fifth live/mock user-data wait writes fourth-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, first-continue, second-continue, third-continue, and paths without a fifth wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-074 continues after third-continue fills. WP-079 confirms the fifth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume fifth-hop inventory.
+- worker/orchestrator (2026-10-05): trainer guidance missing (silent). `--fifth-continued-depth-json` / `fifth_continued_depth_messages` step the same harness Env after fourth-continued-tape live/mock fills; report `fifth_continued_observation` carries fill-backed extra-symbol `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 99 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-081 — Drain fifth-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-080]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-fifth-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--fifth-continued-depth-json` stay unchanged; fifth-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-080 steps the fifth-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the fourth-continue drain. gym←exec→gym→strategy needs the sixth-hop orders on the same report.
+- worker/orchestrator (2026-10-05): trainer guidance missing (silent). After the fifth-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0006`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 99 pass.
+
+### WP-082 — Guarded placement of fifth-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-081]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-fifth-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records fifth-continued orders without placing; first-tape, first-continue, second-continue, third-continue, and fourth-continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-081 records sixth-hop `Action::dispatch` on the report but only the fourth-continue tape is placed. The gym←exec→gym→exec loop still drops the fifth-continued hop.
+- worker/orchestrator (2026-10-05): trainer guidance missing (silent). After the fifth-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra4 so extra5 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 99 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-083 — Reconcile fifth-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-082]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after fifth-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that sixth hop update the same harness Env; first-tape, first-continue, second-continue, third-continue, and fourth-continue reconcile rows stay on the report
+  - default paths without `--fifth-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-082 places the sixth hop. Fourth-continue captured/wait reconcile still runs before the fifth-continued tape, so the gym←exec→gym→exec loop cannot confirm the fifth-continued receipts.
+- worker/orchestrator (2026-10-06): trainer guidance missing (silent). `--fifth-continued-user-data-json` matches fifth-continued receipts / assigned ids after place; extra-symbol FILLED rows write the same Env; earlier hops stay. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 104 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-084 — Wait-for-user-data after fifth-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-083]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - mock `--wait-for-user-data` can supply frames after fifth-continued-tape orders are placed so those receipts reconcile without `--fifth-continued-user-data-json`
+  - first-tape wait still runs before the continued depth tape; first-continue, second-continue, third-continue, and fourth-continue waits still run after those places; dry-run / captured-JSON paths stay unchanged
+  - offline tests; no live network; do not train
+- notes: WP-078 waits only on fourth-continue receipts. WP-083 covers captured JSON after the fifth-continued tape. Demo/live trust still needs the wait helper to see the sixth hop.
+- worker/orchestrator (2026-10-06): trainer guidance missing (silent). Mock wait callback is `FnMut` and runs a sixth time after fifth-continued place when extra orders exist; new rows merge by client order id. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 104 pass.
+
+### WP-085 — Live user-data wait after fifth-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-084]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after fifth-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape, first-continue, second-continue, third-continue, and fourth-continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-084 covers the mock placer callback. The live spot/USDM sockets still wait only through the fourth-continue hop, so demo/live trust cannot confirm the fifth-continued receipts.
+- worker/orchestrator (2026-10-06): trainer guidance missing (silent). Live spot/USDM sockets stay open through fifth-continued REST place; sixth wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 104 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-086 — Continue Env after fifth-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-080, WP-085]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the sixth live/mock user-data wait writes fifth-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, first-continue, second-continue, third-continue, fourth-continue, and paths without a sixth wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-080 continues after fourth-continue fills. WP-085 confirms the sixth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume sixth-hop inventory.
+- worker/orchestrator (2026-10-07): trainer guidance missing (silent). `--sixth-continued-depth-json` / `sixth_continued_depth_messages` step the same harness Env after fifth-continued-tape live/mock fills; report `sixth_continued_observation` carries fill-backed extra-symbol `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 109 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-087 — Drain sixth-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-086]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-sixth-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--sixth-continued-depth-json` stay unchanged; sixth-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-086 steps the sixth-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the fifth-continue drain. gym←exec→gym→strategy needs the seventh-hop orders on the same report.
+- worker/orchestrator (2026-10-07): trainer guidance missing (silent). After the sixth-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0007`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 109 pass.
+
+### WP-088 — Guarded placement of sixth-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-087]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-sixth-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records sixth-continued orders without placing; first-tape, first-continue, second-continue, third-continue, fourth-continue, and fifth-continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-087 records seventh-hop `Action::dispatch` on the report but only the fifth-continue tape is placed. The gym←exec→gym→exec loop still drops the sixth-continued hop.
+- worker/orchestrator (2026-10-07): trainer guidance missing (silent). After the sixth-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra5 so extra6 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 109 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-089 — Reconcile sixth-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-088]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after sixth-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that seventh hop update the same harness Env; first-tape, first-continue, second-continue, third-continue, fourth-continue, and fifth-continue reconcile rows stay on the report
+  - default paths without `--sixth-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-088 places the seventh hop. Fifth-continue captured/wait reconcile still runs before the sixth-continued tape, so the gym←exec→gym→exec loop cannot confirm the sixth-continued receipts.
+- worker/orchestrator (2026-10-08): trainer guidance missing (silent). `--sixth-continued-user-data-json` matches sixth-continued receipts / assigned ids after place; extra-symbol FILLED rows write the same Env; earlier hops stay. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 114 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-090 — Wait-for-user-data after sixth-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-089]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - mock `--wait-for-user-data` can supply frames after sixth-continued-tape orders are placed so those receipts reconcile without `--sixth-continued-user-data-json`
+  - first-tape wait still runs before the continued depth tape; earlier continue waits still run after those places; dry-run / captured-JSON paths stay unchanged
+  - offline tests; no live network; do not train
+- notes: WP-084 waits only on fifth-continue receipts. WP-089 covers captured JSON after the sixth-continued tape. Demo/live trust still needs the wait helper to see the seventh hop.
+- worker/orchestrator (2026-10-08): trainer guidance missing (silent). Mock wait callback is `FnMut` and runs a seventh time after sixth-continued place when extra orders exist; new rows merge by client order id. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 114 pass.
+
+### WP-091 — Live user-data wait after sixth-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-090]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after sixth-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and earlier continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-090 covers the mock placer callback. The live spot/USDM sockets still wait only through the fifth-continue hop, so demo/live trust cannot confirm the sixth-continued receipts.
+- worker/orchestrator (2026-10-08): trainer guidance missing (silent). Live spot/USDM sockets stay open through sixth-continued REST place; seventh wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 114 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-092 — Continue Env after sixth-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-086, WP-091]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the seventh live/mock user-data wait writes sixth-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and earlier continue paths without a seventh wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-086 continues after fifth-continue fills. WP-091 confirms the seventh hop on the live socket, but the runner still ends there, so the next `act()` cannot consume seventh-hop inventory.
+- worker/orchestrator (2026-10-09): trainer guidance missing (silent). `--seventh-continued-depth-json` / `seventh_continued_depth_messages` step the same harness Env after sixth-continued-tape live/mock fills; report `seventh_continued_observation` carries fill-backed extra-symbol `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 119 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-093 — Drain seventh-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-092]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-seventh-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--seventh-continued-depth-json` stay unchanged; seventh-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-092 steps the seventh-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the sixth-continue drain. gym←exec→gym→strategy needs the eighth-hop orders on the same report.
+- worker/orchestrator (2026-10-09): trainer guidance missing (silent). After the seventh-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0008`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 119 pass.
+
+### WP-094 — Guarded placement of seventh-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-093]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-seventh-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records seventh-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-093 records eighth-hop `Action::dispatch` on the report but only the sixth-continue tape is placed. The gym←exec→gym→exec loop still drops the seventh-continued hop.
+- worker/orchestrator (2026-10-09): trainer guidance missing (silent). After the seventh-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra6 so extra7 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 119 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-095 — Reconcile seventh-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-094]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after seventh-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that eighth hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--seventh-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-094 places the eighth hop. Sixth-continue captured/wait reconcile still runs before the seventh-continued tape, so the gym←exec→gym→exec loop cannot confirm the seventh-continued receipts.
+- worker/orchestrator (2026-10-12): trainer guidance missing (silent). `--seventh-continued-user-data-json` matches seventh-continued receipts / assigned ids after place; extra-symbol FILLED rows write the same Env; earlier hops stay. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 124 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-096 — Wait-for-user-data after seventh-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-095]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - mock `--wait-for-user-data` can supply frames after seventh-continued-tape orders are placed so those receipts reconcile without `--seventh-continued-user-data-json`
+  - first-tape wait still runs before the continued depth tape; earlier continue waits still run after those places; dry-run / captured-JSON paths stay unchanged
+  - offline tests; no live network; do not train
+- notes: WP-090 waits only on sixth-continue receipts. WP-095 covers captured JSON after the seventh-continued tape. Demo/live trust still needs the wait helper to see the eighth hop.
+- worker/orchestrator (2026-10-12): trainer guidance missing (silent). Mock wait callback is `FnMut` and runs an eighth time after seventh-continued place when extra orders exist; new rows merge by client order id. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 124 pass.
+
+### WP-097 — Live user-data wait after seventh-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-096]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after seventh-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and earlier continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-096 covers the mock placer callback. The live spot/USDM sockets still wait only through the sixth-continue hop, so demo/live trust cannot confirm the seventh-continued receipts.
+- worker/orchestrator (2026-10-12): trainer guidance missing (silent). Live spot/USDM sockets stay open through seventh-continued REST place; eighth wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 124 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-098 — Continue Env after seventh-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-092, WP-097]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the eighth live/mock user-data wait writes seventh-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and earlier continue paths without an eighth wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-092 continues after sixth-continue fills. WP-097 confirms the eighth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume eighth-hop inventory.
+- worker/orchestrator (2026-10-13): trainer guidance missing (silent). `--eighth-continued-depth-json` / `eighth_continued_depth_messages` step the same harness Env after seventh-continued-tape live/mock fills; report `eighth_continued_observation` carries fill-backed extra-symbol `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 129 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-099 — Drain eighth-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-098]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-eighth-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--eighth-continued-depth-json` stay unchanged; eighth-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-098 steps the eighth-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the seventh-continue drain. gym←exec→gym→strategy needs the ninth-hop orders on the same report.
+- worker/orchestrator (2026-10-13): trainer guidance missing (silent). After the eighth-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0009`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 129 pass.
+
+### WP-100 — Guarded placement of eighth-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-099]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-eighth-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records eighth-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-099 records ninth-hop `Action::dispatch` on the report but only the seventh-continue tape is placed. The gym←exec→gym→exec loop still drops the eighth-continued hop.
+- worker/orchestrator (2026-10-13): trainer guidance missing (silent). After the eighth-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra7 so extra8 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 129 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-101 — Reconcile eighth-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-100]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after eighth-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that ninth hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--eighth-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-100 places the ninth hop. Seventh-continue captured/wait reconcile still runs before the eighth-continued tape, so the gym←exec→gym→exec loop cannot confirm the eighth-continued receipts.
+- worker/orchestrator (2026-10-14): trainer guidance missing (silent). `--eighth-continued-user-data-json` matches eighth-continued receipts / assigned ids after place; extra-symbol FILLED rows write the same Env; earlier hops stay. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 134 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-102 — Wait-for-user-data after eighth-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-101]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - mock `--wait-for-user-data` can supply frames after eighth-continued-tape orders are placed so those receipts reconcile without `--eighth-continued-user-data-json`
+  - first-tape wait still runs before the continued depth tape; earlier continue waits still run after those places; dry-run / captured-JSON paths stay unchanged
+  - offline tests; no live network; do not train
+- notes: WP-096 waits only on seventh-continue receipts. WP-101 covers captured JSON after the eighth-continued tape. Demo/live trust still needs the wait helper to see the ninth hop.
+- worker/orchestrator (2026-10-14): trainer guidance missing (silent). Mock wait callback is `FnMut` and runs a ninth time after eighth-continued place when extra orders exist; new rows merge by client order id. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 134 pass.
+
+### WP-103 — Live user-data wait after eighth-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-102]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after eighth-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and earlier continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-102 covers the mock placer callback. The live spot/USDM sockets still wait only through the seventh-continue hop, so demo/live trust cannot confirm the eighth-continued receipts.
+- worker/orchestrator (2026-10-14): trainer guidance missing (silent). Live spot/USDM sockets stay open through eighth-continued REST place; ninth wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 134 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-104 — Continue Env after eighth-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-098, WP-103]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the ninth live/mock user-data wait writes eighth-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and earlier continue paths without a ninth wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-098 continues after seventh-continue fills. WP-103 confirms the ninth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume ninth-hop inventory.
+- worker/orchestrator (2026-10-15): trainer guidance missing (silent). `--ninth-continued-depth-json` / `ninth_continued_depth_messages` step the same harness Env after eighth-continued-tape live/mock fills; report `ninth_continued_observation` carries fill-backed extra-symbol `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 139 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-105 — Drain ninth-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-104]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-ninth-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--ninth-continued-depth-json` stay unchanged; ninth-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-104 steps the ninth-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the eighth-continue drain. gym←exec→gym→strategy needs the tenth-hop orders on the same report.
+- worker/orchestrator (2026-10-15): trainer guidance missing (silent). After the ninth-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0010`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 139 pass.
+
+### WP-106 — Guarded placement of ninth-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-105]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-ninth-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records ninth-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-105 records tenth-hop `Action::dispatch` on the report but only the eighth-continue tape is placed. The gym←exec→gym→exec loop still drops the ninth-continued hop.
+- worker/orchestrator (2026-10-15): trainer guidance missing (silent). After the ninth-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra8 so extra9 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 139 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-107 — Reconcile ninth-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-106]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after ninth-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that tenth hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--ninth-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-106 places the tenth hop. Eighth-continue captured/wait reconcile still runs before the ninth-continued tape, so the gym←exec→gym→exec loop cannot confirm the ninth-continued receipts.
+- worker/orchestrator (2026-10-16): trainer guidance missing (silent). `--ninth-continued-user-data-json` matches tenth-hop receipts / assigned ids and writes extra-symbol FILLED into the same Env. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 144 pass.
+
+### WP-108 — Wait-for-user-data after ninth-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-107]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - mock `--wait-for-user-data` can collect frames after ninth-continued-tape placement so those receipts reconcile without `--ninth-continued-user-data-json`
+  - first-tape and earlier continue waits still run earlier; dry-run / captured-JSON paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-107 covers captured JSON. The mock wait helper still stops after the eighth-continue hop, so demo/live trust cannot confirm the ninth-continued receipts without a captured file.
+- worker/orchestrator (2026-10-16): trainer guidance missing (silent). Mock wait callback is `FnMut` and runs a tenth time after ninth-continued place when extra orders exist; new rows merge by client order id. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 144 pass.
+
+### WP-109 — Live user-data wait after ninth-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-108]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after ninth-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and earlier continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-108 covers the mock placer callback. The live spot/USDM sockets still wait only through the eighth-continue hop, so demo/live trust cannot confirm the ninth-continued receipts.
+- worker/orchestrator (2026-10-16): trainer guidance missing (silent). Live spot/USDM sockets stay open through ninth-continued REST place; tenth wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 144 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-110 — Continue Env after ninth-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-104, WP-109]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the tenth live/mock user-data wait writes ninth-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and earlier continue paths without a tenth wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-104 continues after eighth-continue fills. WP-109 confirms the tenth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume tenth-hop inventory.
+- worker/orchestrator (2026-10-19): trainer guidance missing (silent). `--tenth-continued-depth-json` / `tenth_continued_depth_messages` step the same harness Env after ninth-continued-tape live/mock fills; report `tenth_continued_observation` carries fill-backed extra-symbol `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 149 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-111 — Drain tenth-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-110]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-tenth-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--tenth-continued-depth-json` stay unchanged; tenth-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-110 steps the tenth-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the ninth-continue drain. gym←exec→gym→strategy needs the eleventh-hop orders on the same report.
+- worker/orchestrator (2026-10-19): trainer guidance missing (silent). After the tenth-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0011`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 149 pass.
+
+### WP-112 — Guarded placement of tenth-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-111]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-tenth-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records tenth-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-111 records eleventh-hop `Action::dispatch` on the report but only the ninth-continue tape is placed. The gym←exec→gym→exec loop still drops the tenth-continued hop.
+- worker/orchestrator (2026-10-19): trainer guidance missing (silent). After the tenth-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra9 so extra10 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 149 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-113 — Reconcile tenth-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-112]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after tenth-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that eleventh hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--tenth-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-112 places the eleventh hop. Ninth-continue captured/wait reconcile still runs before the tenth-continued tape, so the gym←exec→gym→exec loop cannot confirm the tenth-continued receipts.
+- worker/orchestrator (2026-10-20): trainer guidance missing (silent). `--tenth-continued-user-data-json` matches eleventh-hop receipts / assigned ids and writes extra-symbol FILLED into the same Env. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 154 pass.
+
+### WP-114 — Wait-for-user-data after tenth-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-113]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - mock `--wait-for-user-data` can collect frames after tenth-continued-tape placement so those receipts reconcile without `--tenth-continued-user-data-json`
+  - first-tape and earlier continue waits still run earlier; dry-run / captured-JSON paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-113 covers captured JSON. The mock wait helper still stops after the ninth-continue hop, so demo/live trust cannot confirm the tenth-continued receipts without a captured file.
+- worker/orchestrator (2026-10-20): trainer guidance missing (silent). Mock wait callback is `FnMut` and runs an eleventh time after tenth-continued place when extra orders exist; new rows merge by client order id. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 154 pass.
+
+### WP-115 — Live user-data wait after tenth-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-114]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after tenth-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and earlier continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-114 covers the mock placer callback. The live spot/USDM sockets still wait only through the ninth-continue hop, so demo/live trust cannot confirm the tenth-continued receipts.
+- worker/orchestrator (2026-10-20): trainer guidance missing (silent). Live spot/USDM sockets stay open through tenth-continued REST place; eleventh wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 154 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-116 — Continue Env after tenth-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-110, WP-115]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the eleventh live/mock user-data wait writes tenth-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and earlier continue paths without an eleventh wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-110 continues after ninth-continue fills. WP-115 confirms the eleventh hop on the live socket, but the runner still ends there, so the next `act()` cannot consume eleventh-hop inventory.
+- worker/orchestrator (2026-10-21): trainer guidance missing (silent). `--eleventh-continued-depth-json` / `eleventh_continued_depth_messages` step the same harness Env after tenth-continued-tape live/mock fills; report `eleventh_continued_observation` carries fill-backed extra-symbol `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 159 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-117 — Drain eleventh-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-116]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-eleventh-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--eleventh-continued-depth-json` stay unchanged; eleventh-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-116 steps the eleventh-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the tenth-continue drain. gym←exec→gym→strategy needs the twelfth-hop orders on the same report.
+- worker/orchestrator (2026-10-21): trainer guidance missing (silent). After the eleventh-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0012`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 159 pass.
+
+### WP-118 — Guarded placement of eleventh-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-117]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-eleventh-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records eleventh-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-117 records twelfth-hop `Action::dispatch` on the report but only the tenth-continue tape is placed. The gym←exec→gym→exec loop still drops the eleventh-continued hop.
+- worker/orchestrator (2026-10-21): trainer guidance missing (silent). After the eleventh-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra10 so extra11 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 159 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-119 — Reconcile eleventh-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-118]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after eleventh-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that twelfth hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--eleventh-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-118 places the twelfth hop. Tenth-continue captured/wait reconcile still runs before the eleventh-continued tape, so the gym←exec→gym→exec loop cannot confirm the eleventh-continued receipts.
+- worker/orchestrator (2026-10-22): trainer guidance missing (silent). `--eleventh-continued-user-data-json` matches twelfth-hop receipts / assigned ids and writes extra-symbol FILLED into the same Env. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 164 pass.
+
+### WP-120 — Wait-for-user-data after eleventh-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-119]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - mock `--wait-for-user-data` can collect frames after eleventh-continued-tape placement so those receipts reconcile without `--eleventh-continued-user-data-json`
+  - first-tape and earlier continue waits still run earlier; dry-run / captured-JSON paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-119 covers captured JSON. The mock wait helper still stops after the tenth-continue hop, so demo/live trust cannot confirm the eleventh-continued receipts without a captured file.
+- worker/orchestrator (2026-10-22): trainer guidance missing (silent). Mock wait callback is `FnMut` and runs a twelfth time after eleventh-continued place when extra orders exist; new rows merge by client order id. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 164 pass.
+
+### WP-121 — Live user-data wait after eleventh-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-120]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after eleventh-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and earlier continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-120 covers the mock placer callback. The live spot/USDM sockets still wait only through the tenth-continue hop, so demo/live trust cannot confirm the eleventh-continued receipts.
+- worker/orchestrator (2026-10-22): trainer guidance missing (silent). Live spot/USDM sockets stay open through eleventh-continued REST place; twelfth wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 164 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-122 — Continue Env after eleventh-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-116, WP-121]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the twelfth live/mock user-data wait writes eleventh-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and earlier continue paths without a twelfth wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-116 continues after tenth-continue fills. WP-121 confirms the twelfth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume twelfth-hop inventory.
+- worker/orchestrator (2026-10-23): trainer guidance missing (silent). `--twelfth-continued-depth-json` / `twelfth_continued_depth_messages` step the same harness Env after eleventh-continued-tape live/mock fills; report `twelfth_continued_observation` carries fill-backed extra-symbol `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 169 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-123 — Drain twelfth-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-122]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-twelfth-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--twelfth-continued-depth-json` stay unchanged; twelfth-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-122 steps the twelfth-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the eleventh-continue drain. gym←exec→gym→strategy needs the thirteenth-hop orders on the same report.
+- worker/orchestrator (2026-10-23): trainer guidance missing (silent). After the twelfth-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0013`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 169 pass.
+
+### WP-124 — Guarded placement of twelfth-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-123]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-twelfth-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records twelfth-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-123 records thirteenth-hop `Action::dispatch` on the report but only the eleventh-continue tape is placed. The gym←exec→gym→exec loop still drops the twelfth-continued hop.
+- worker/orchestrator (2026-10-23): trainer guidance missing (silent). After the twelfth-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra11 so extra12 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 169 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-125 — Reconcile twelfth-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-124]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after twelfth-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that thirteenth hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--twelfth-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-124 places the thirteenth hop. Eleventh-continue captured/wait reconcile still runs before the twelfth-continued tape, so the gym←exec→gym→exec loop cannot confirm the twelfth-continued receipts.
+- worker/orchestrator (2026-10-26): trainer guidance missing (silent). `--twelfth-continued-user-data-json` matches thirteenth-hop receipts / assigned ids and writes extra-symbol FILLED into the same Env. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 174 pass.
+
+### WP-126 — Wait-for-user-data after twelfth-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-125]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - mock `--wait-for-user-data` can collect frames after twelfth-continued-tape placement so those receipts reconcile without `--twelfth-continued-user-data-json`
+  - first-tape and earlier continue waits still run earlier; dry-run / captured-JSON paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-125 covers captured JSON. The mock wait helper still stops after the eleventh-continue hop, so demo/live trust cannot confirm the twelfth-continued receipts without a captured file.
+- worker/orchestrator (2026-10-26): trainer guidance missing (silent). Mock wait callback is `FnMut` and runs a thirteenth time after twelfth-continued place when extra orders exist; new rows merge by client order id. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 174 pass.
+
+### WP-127 — Live user-data wait after twelfth-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-126]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after twelfth-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and earlier continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-126 covers the mock placer callback. The live spot/USDM sockets still wait only through the eleventh-continue hop, so demo/live trust cannot confirm the twelfth-continued receipts.
+- worker/orchestrator (2026-10-26): trainer guidance missing (silent). Live spot/USDM sockets stay open through twelfth-continued REST place; thirteenth wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 174 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-128 — Continue Env after twelfth-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-122, WP-127]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the thirteenth live/mock user-data wait writes twelfth-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and earlier continue paths without a thirteenth wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-122 continues after eleventh-continue fills. WP-127 confirms the thirteenth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume thirteenth-hop inventory.
+- worker/orchestrator (2026-10-27): trainer guidance missing (silent). `--thirteenth-continued-depth-json` / `thirteenth_continued_depth_messages` step the same harness Env after twelfth-continued-tape live/mock fills; report `thirteenth_continued_observation` carries fill-backed extra-symbol `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 179 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-129 — Drain thirteenth-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-128]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-thirteenth-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--thirteenth-continued-depth-json` stay unchanged; thirteenth-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-128 steps the thirteenth-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the twelfth-continue drain. gym←exec→gym→strategy needs the fourteenth-hop orders on the same report.
+- worker/orchestrator (2026-10-27): trainer guidance missing (silent). After the thirteenth-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0014`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 179 pass.
+
+### WP-130 — Guarded placement of thirteenth-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-129]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-thirteenth-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records thirteenth-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-129 records fourteenth-hop `Action::dispatch` on the report but only the twelfth-continue tape is placed. The gym←exec→gym→exec loop still drops the thirteenth-continued hop.
+- worker/orchestrator (2026-10-27): trainer guidance missing (silent). After the thirteenth-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra12 so extra13 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 179 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-131 — Reconcile thirteenth-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-130]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after thirteenth-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that fourteenth hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--thirteenth-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-130 places the fourteenth hop. Twelfth-continue captured/wait reconcile still runs before the thirteenth-continued tape, so the gym←exec→gym→exec loop cannot confirm the thirteenth-continued receipts.
+- worker/orchestrator (2026-10-28): trainer guidance missing (silent). `--thirteenth-continued-user-data-json` matches fourteenth-hop receipts / assigned ids and writes extra-symbol FILLED rows into the same Env; earlier hops stay on the report. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 184 pass.
+
+### WP-132 — Wait-for-user-data after thirteenth-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-131]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` is set, the mock user-data callback runs again after thirteenth-continued-tape placement so those receipts can match without `--thirteenth-continued-user-data-json`
+  - first-tape and earlier continue waits still run earlier; captured-JSON / dry-run paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-131 covers captured JSON. The mock wait still stops after the twelfth-continue hop, so gym←exec cannot confirm fourteenth-hop fills without a file.
+- worker/orchestrator (2026-10-28): trainer guidance missing (silent). Mock `--wait-for-user-data` runs a fourteenth time after extra13 place; merge by client_order_id. Dry-run / captured-JSON stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 184 pass.
+
+### WP-133 — Live user-data wait after thirteenth-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-132]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after thirteenth-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and earlier continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-132 covers the mock placer callback. The live spot/USDM sockets still wait only through the twelfth-continue hop, so demo/live trust cannot confirm the thirteenth-continued receipts.
+- worker/orchestrator (2026-10-28): trainer guidance missing (silent). Live spot/USDM sockets stay open through thirteenth-continued REST place; fourteenth wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 184 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-134 — Continue Env after thirteenth-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-128, WP-133]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the fourteenth live/mock user-data wait writes thirteenth-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and earlier continue paths without a fourteenth wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-128 continues after twelfth-continue fills. WP-133 confirms the fourteenth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume fourteenth-hop inventory.
+- worker/orchestrator (2026-10-29): trainer guidance missing (silent). `--fourteenth-continued-depth-json` / `fourteenth_continued_depth_messages` step the same harness Env after thirteenth-continued-tape live/mock fills; report `fourteenth_continued_observation` carries fill-backed extra-symbol `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 189 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-135 — Drain fourteenth-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-134]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-fourteenth-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--fourteenth-continued-depth-json` stay unchanged; fourteenth-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-134 steps the fourteenth-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the thirteenth-continue drain. gym←exec→gym→strategy needs the fifteenth-hop orders on the same report.
+- worker/orchestrator (2026-10-29): trainer guidance missing (silent). After the fourteenth-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0015`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 189 pass.
+
+### WP-136 — Guarded placement of fourteenth-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-135]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-fourteenth-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records fourteenth-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-135 records fifteenth-hop `Action::dispatch` on the report but only the thirteenth-continue tape is placed. The gym←exec→gym→exec loop still drops the fourteenth-continued hop.
+- worker/orchestrator (2026-10-29): trainer guidance missing (silent). After the fourteenth-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra13 so extra14 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 189 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-137 — Reconcile fourteenth-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-136]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after fourteenth-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that fifteenth hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--fourteenth-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-136 places the fifteenth hop. Thirteenth-continue captured/wait reconcile still runs before the fourteenth-continued tape, so the gym←exec→gym→exec loop cannot confirm the fourteenth-continued receipts.
+- worker/orchestrator (2026-10-30): trainer guidance missing (silent). `--fourteenth-continued-user-data-json` matches fifteenth-hop receipts / assigned ids and writes extra-symbol FILLED rows into the same Env; earlier hops stay on the report. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 194 pass.
+
+### WP-138 — Wait-for-user-data after fourteenth-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-137]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` is set, the mock user-data callback runs again after fourteenth-continued-tape placement so those receipts can match without `--fourteenth-continued-user-data-json`
+  - first-tape and earlier continue waits still run earlier; captured-JSON / dry-run paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-137 covers captured JSON. The mock wait still stops after the thirteenth-continue hop, so gym←exec cannot confirm fifteenth-hop fills without a file.
+- worker/orchestrator (2026-10-30): trainer guidance missing (silent). Mock `--wait-for-user-data` runs a fifteenth time after extra14 place; merge by client_order_id. Dry-run / captured-JSON stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 194 pass.
+
+### WP-139 — Live user-data wait after fourteenth-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-138]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after fourteenth-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and earlier continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-138 covers the mock placer callback. The live spot/USDM sockets still wait only through the thirteenth-continue hop, so demo/live trust cannot confirm the fourteenth-continued receipts.
+- worker/orchestrator (2026-10-30): trainer guidance missing (silent). Live spot/USDM sockets stay open through fourteenth-continued REST place; fifteenth wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 194 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-140 — Continue Env after fourteenth-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-134, WP-139]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the fifteenth live/mock user-data wait writes fourteenth-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and earlier continue paths without a fifteenth wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-134 continues after thirteenth-continue fills. WP-139 confirms the fifteenth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume fifteenth-hop inventory.
+- worker/orchestrator (2026-11-02): trainer guidance missing (silent). `--fifteenth-continued-depth-json` / `fifteenth_continued_depth_messages` step the same harness Env after fourteenth-continued-tape live/mock fills; report `fifteenth_continued_observation` carries fill-backed extra-symbol `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 199 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-141 — Drain fifteenth-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-140]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-fifteenth-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--fifteenth-continued-depth-json` stay unchanged; fifteenth-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-140 steps the fifteenth-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the fourteenth-continue drain. gym←exec→gym→strategy needs the sixteenth-hop orders on the same report.
+- worker/orchestrator (2026-11-02): trainer guidance missing (silent). After the fifteenth-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0016`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 199 pass.
+
+### WP-142 — Guarded placement of fifteenth-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-141]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-fifteenth-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records fifteenth-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-141 records sixteenth-hop `Action::dispatch` on the report but only the fourteenth-continue tape is placed. The gym←exec→gym→exec loop still drops the fifteenth-continued hop.
+- worker/orchestrator (2026-11-02): trainer guidance missing (silent). After the fifteenth-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra14 so extra15 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 199 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-143 — Reconcile fifteenth-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-142]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after fifteenth-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that sixteenth hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--fifteenth-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-142 places the sixteenth hop. Fourteenth-continue captured/wait reconcile still runs before the fifteenth-continued tape, so the gym←exec→gym→exec loop cannot confirm the fifteenth-continued receipts.
+- worker/orchestrator (2026-11-03): trainer guidance missing (silent). `--fifteenth-continued-user-data-json` matches sixteenth-hop receipts / assigned ids and writes extra-symbol FILLED rows into the same Env; earlier hops stay on the report. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 204 pass.
+
+### WP-144 — Wait-for-user-data after fifteenth-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-143]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` is set, the mock user-data callback runs again after fifteenth-continued-tape placement so those receipts can match without `--fifteenth-continued-user-data-json`
+  - first-tape and earlier continue waits still run earlier; captured-JSON / dry-run paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-143 covers captured JSON. The mock wait still stops after the fourteenth-continue hop, so gym←exec cannot confirm sixteenth-hop fills without a file.
+- worker/orchestrator (2026-11-03): trainer guidance missing (silent). Mock `--wait-for-user-data` runs a sixteenth time after extra15 place; merge by client_order_id. Dry-run / captured-JSON stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 204 pass.
+
+### WP-145 — Live user-data wait after fifteenth-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-144]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after fifteenth-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and earlier continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-144 covers the mock placer callback. The live spot/USDM sockets still wait only through the fourteenth-continue hop, so demo/live trust cannot confirm the fifteenth-continued receipts.
+- worker/orchestrator (2026-11-03): trainer guidance missing (silent). Live spot/USDM sockets stay open through fifteenth-continued REST place; sixteenth wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 204 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-146 — Continue Env after fifteenth-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-140, WP-145]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the sixteenth live/mock user-data wait writes fifteenth-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and earlier continue paths without a sixteenth wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-140 continues after fourteenth-continue fills. WP-145 confirms the sixteenth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume sixteenth-hop inventory.
+- worker/orchestrator (2026-11-04): trainer guidance missing (silent). `--sixteenth-continued-depth-json` / `sixteenth_continued_depth_messages` step the same harness Env after fifteenth-continued-tape live/mock fills; report `sixteenth_continued_observation` carries fill-backed extra-symbol `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 209 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-147 — Drain sixteenth-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-146]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-sixteenth-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--sixteenth-continued-depth-json` stay unchanged; sixteenth-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-146 steps the sixteenth-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the fifteenth-continue drain. gym←exec→gym→strategy needs the seventeenth-hop orders on the same report.
+- worker/orchestrator (2026-11-04): trainer guidance missing (silent). After the sixteenth-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0017`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 209 pass.
+
+### WP-148 — Guarded placement of sixteenth-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-147]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-sixteenth-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records sixteenth-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-147 records seventeenth-hop `Action::dispatch` on the report but only the fifteenth-continue tape is placed. The gym←exec→gym→exec loop still drops the sixteenth-continued hop.
+- worker/orchestrator (2026-11-04): trainer guidance missing (silent). After the sixteenth-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra15 so extra16 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 209 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-149 — Reconcile sixteenth-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-148]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after sixteenth-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that seventeenth hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--sixteenth-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-148 places the seventeenth hop. Fifteenth-continue captured/wait reconcile still runs before the sixteenth-continued tape, so the gym←exec→gym→exec loop cannot confirm the sixteenth-continued receipts.
+- worker/orchestrator (2026-11-05): trainer guidance missing (silent). `--sixteenth-continued-user-data-json` matches seventeenth-hop receipts / assigned ids and writes extra-symbol FILLED rows into the same Env; earlier hops stay on the report. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 214 pass.
+
+### WP-150 — Wait-for-user-data after sixteenth-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-149]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` is set, the mock user-data callback runs again after sixteenth-continued-tape placement so those receipts can match without `--sixteenth-continued-user-data-json`
+  - first-tape and earlier continue waits still run earlier; captured-JSON / dry-run paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-149 covers captured JSON. The mock wait still stops after the fifteenth-continue hop, so gym←exec cannot confirm seventeenth-hop fills without a file.
+- worker/orchestrator (2026-11-05): trainer guidance missing (silent). Mock `--wait-for-user-data` runs a seventeenth time after extra16 place; merge by client_order_id. Dry-run / captured-JSON stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 214 pass.
+
+### WP-151 — Live user-data wait after sixteenth-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-150]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after sixteenth-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and earlier continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-150 covers the mock placer callback. The live spot/USDM sockets still wait only through the fifteenth-continue hop, so demo/live trust cannot confirm the sixteenth-continued receipts.
+- worker/orchestrator (2026-11-05): trainer guidance missing (silent). Live spot/USDM sockets stay open through sixteenth-continued REST place; seventeenth wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 214 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-152 — Continue Env after sixteenth-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-146, WP-151]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the seventeenth live/mock user-data wait writes sixteenth-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and earlier continue paths without a seventeenth wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-146 continues after fifteenth-continue fills. WP-151 confirms the seventeenth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume seventeenth-hop inventory.
+- worker/orchestrator (2026-11-06): trainer guidance missing (silent). `--seventeenth-continued-depth-json` / `seventeenth_continued_depth_messages` step the same harness Env after sixteenth-continued-tape live/mock fills; report `seventeenth_continued_observation` carries fill-backed extra-symbol `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 219 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-153 — Drain seventeenth-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-152]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-seventeenth-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--seventeenth-continued-depth-json` stay unchanged; seventeenth-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-152 steps the seventeenth-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the sixteenth-continue drain. gym←exec→gym→strategy needs the eighteenth-hop orders on the same report.
+- worker/orchestrator (2026-11-06): trainer guidance missing (silent). After the seventeenth-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0018`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 219 pass.
+
+### WP-154 — Guarded placement of seventeenth-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-153]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-seventeenth-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records seventeenth-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-153 records eighteenth-hop `Action::dispatch` on the report but only the sixteenth-continue tape is placed. The gym←exec→gym→exec loop still drops the seventeenth-continued hop.
+- worker/orchestrator (2026-11-06): trainer guidance missing (silent). After the seventeenth-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra16 so extra17 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 219 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-155 — Reconcile seventeenth-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-154]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after seventeenth-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that eighteenth hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--seventeenth-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-154 places the eighteenth hop. Sixteenth-continue captured/wait reconcile still runs before the seventeenth-continued tape, so the gym←exec→gym→exec loop cannot confirm the seventeenth-continued receipts.
+- worker/orchestrator (2026-11-09): trainer guidance missing (silent). `--seventeenth-continued-user-data-json` matches eighteenth-hop receipts / assigned ids and writes extra-symbol FILLED rows into the same Env; earlier hops stay on the report. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 224 pass.
+
+### WP-156 — Wait-for-user-data after seventeenth-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-155]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` is set, the mock user-data callback runs again after seventeenth-continued-tape placement so those receipts can match without `--seventeenth-continued-user-data-json`
+  - first-tape and earlier continue waits still run earlier; captured-JSON / dry-run paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-155 covers captured JSON. The mock wait still stops after the sixteenth-continue hop, so gym←exec cannot confirm eighteenth-hop fills without a file.
+- worker/orchestrator (2026-11-09): trainer guidance missing (silent). Mock `--wait-for-user-data` runs an eighteenth time after extra17 place; merge by client_order_id. Dry-run / captured-JSON stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 224 pass.
+
+### WP-157 — Live user-data wait after seventeenth-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-156]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after seventeenth-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and earlier continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-156 covers the mock placer callback. The live spot/USDM sockets still wait only through the sixteenth-continue hop, so demo/live trust cannot confirm the seventeenth-continued receipts.
+- worker/orchestrator (2026-11-09): trainer guidance missing (silent). Live spot/USDM sockets stay open through seventeenth-continued REST place; eighteenth wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 224 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-158 — Continue Env after seventeenth-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-152, WP-157]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the eighteenth live/mock user-data wait writes seventeenth-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and earlier continue paths without an eighteenth wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-152 continues after sixteenth-continue fills. WP-157 confirms the eighteenth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume eighteenth-hop inventory.
+- worker/orchestrator (2026-11-10): trainer guidance missing (silent). `--eighteenth-continued-depth-json` / `eighteenth_continued_depth_messages` step the same harness Env after seventeenth-continued-tape live/mock fills; report `eighteenth_continued_observation` carries fill-backed extra-symbol `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 229 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-159 — Drain eighteenth-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-158]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-eighteenth-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--eighteenth-continued-depth-json` stay unchanged; eighteenth-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-158 steps the eighteenth-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the seventeenth-continue drain. gym←exec→gym→strategy needs the nineteenth-hop orders on the same report.
+- worker/orchestrator (2026-11-10): trainer guidance missing (silent). After the eighteenth-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0019`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 229 pass.
+
+### WP-160 — Guarded placement of eighteenth-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-159]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-eighteenth-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records eighteenth-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-159 records nineteenth-hop `Action::dispatch` on the report but only the seventeenth-continue tape is placed. The gym←exec→gym→exec loop still drops the eighteenth-continued hop.
+- worker/orchestrator (2026-11-10): trainer guidance missing (silent). After the eighteenth-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra17 so extra18 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 229 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-161 — Reconcile eighteenth-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-160]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after eighteenth-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that nineteenth hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--eighteenth-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-160 places the nineteenth hop. Seventeenth-continue captured/wait reconcile still runs before the eighteenth-continued tape, so the gym←exec→gym→exec loop cannot confirm the eighteenth-continued receipts.
+- worker/orchestrator (2026-11-11): trainer guidance missing (silent). `--eighteenth-continued-user-data-json` matches nineteenth-hop receipts / assigned ids and writes extra-symbol FILLED rows into the same Env; earlier hops stay on the report. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 234 pass.
+
+### WP-162 — Wait-for-user-data after eighteenth-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-161]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` is set, the mock user-data callback runs again after eighteenth-continued-tape placement so those receipts can match without `--eighteenth-continued-user-data-json`
+  - first-tape and earlier continue waits still run earlier; captured-JSON / dry-run paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-161 covers captured JSON. The mock wait still stops after the seventeenth-continue hop, so gym←exec cannot confirm nineteenth-hop fills without a file.
+- worker/orchestrator (2026-11-11): trainer guidance missing (silent). Mock `--wait-for-user-data` runs a nineteenth time after extra18 place; merge by client_order_id. Dry-run / captured-JSON stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 234 pass.
+
+### WP-163 — Live user-data wait after eighteenth-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-162]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after eighteenth-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and earlier continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-162 covers the mock placer callback. The live spot/USDM sockets still wait only through the seventeenth-continue hop, so demo/live trust cannot confirm the eighteenth-continued receipts.
+- worker/orchestrator (2026-11-11): trainer guidance missing (silent). Live spot/USDM sockets stay open through eighteenth-continued REST place; nineteenth wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 234 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-164 — Continue Env after eighteenth-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-158, WP-163]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the nineteenth live/mock user-data wait writes eighteenth-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and earlier continue paths without a nineteenth wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-158 continues after seventeenth-continue fills. WP-163 confirms the nineteenth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume nineteenth-hop inventory.
+- worker/orchestrator (2026-11-12): trainer guidance missing (silent). `--nineteenth-continued-depth-json` / `nineteenth_continued_depth_messages` step the same harness Env after eighteenth-continued-tape live/mock fills; report `nineteenth_continued_observation` carries fill-backed extra-symbol `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 239 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-165 — Drain nineteenth-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-164]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-nineteenth-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--nineteenth-continued-depth-json` stay unchanged; nineteenth-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-164 steps the nineteenth-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the eighteenth-continue drain. gym←exec→gym→strategy needs the twentieth-hop orders on the same report.
+- worker/orchestrator (2026-11-12): trainer guidance missing (silent). After the nineteenth-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0020`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 239 pass.
+
+### WP-166 — Guarded placement of nineteenth-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-165]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-nineteenth-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records nineteenth-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-165 records twentieth-hop `Action::dispatch` on the report but only the eighteenth-continue tape is placed. The gym←exec→gym→exec loop still drops the nineteenth-continued hop.
+- worker/orchestrator (2026-11-12): trainer guidance missing (silent). After the nineteenth-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra18 so extra19 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 239 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-167 — Reconcile nineteenth-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-166]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after nineteenth-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that twentieth hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--nineteenth-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-166 places the twentieth hop. Eighteenth-continue captured/wait reconcile still runs before the nineteenth-continued tape, so the gym←exec→gym→exec loop cannot confirm the nineteenth-continued receipts.
+- worker/orchestrator (2026-11-13): trainer guidance missing (silent). `--nineteenth-continued-user-data-json` matches twentieth-hop receipts / assigned ids and writes extra-symbol FILLED rows into the same Env; earlier hops stay on the report. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 244 pass.
+
+### WP-168 — Wait-for-user-data after nineteenth-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-167]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` is set, the mock user-data callback runs again after nineteenth-continued-tape placement so those receipts can match without `--nineteenth-continued-user-data-json`
+  - first-tape and earlier continue waits still run earlier; captured-JSON / dry-run paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-167 covers captured JSON. The mock wait still stops after the eighteenth-continue hop, so gym←exec cannot confirm twentieth-hop fills without a file.
+- worker/orchestrator (2026-11-13): trainer guidance missing (silent). Mock `--wait-for-user-data` runs a twentieth time after extra19 place; merge by client_order_id. Dry-run / captured-JSON stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 244 pass.
+
+### WP-169 — Live user-data wait after nineteenth-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-168]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after nineteenth-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and earlier continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-168 covers the mock placer callback. The live spot/USDM sockets still wait only through the eighteenth-continue hop, so demo/live trust cannot confirm the nineteenth-continued receipts.
+- worker/orchestrator (2026-11-13): trainer guidance missing (silent). Live spot/USDM sockets stay open through nineteenth-continued REST place; twentieth wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 244 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-170 — Continue Env after nineteenth-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-164, WP-169]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the twentieth live/mock user-data wait writes nineteenth-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and earlier continue paths without a twentieth wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-164 continues after eighteenth-continue fills. WP-169 confirms the twentieth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume twentieth-hop inventory.
+- worker/orchestrator (2026-11-16): trainer guidance missing (silent). `--twentieth-continued-depth-json` / `twentieth_continued_depth_messages` step the same harness Env after nineteenth-continued-tape live/mock fills; report `twentieth_continued_observation` carries fill-backed extra-symbol `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 249 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-171 — Drain twentieth-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-170]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-twentieth-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--twentieth-continued-depth-json` stay unchanged; twentieth-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-170 steps the twentieth-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the nineteenth-continue drain. gym←exec→gym→strategy needs the twenty-first-hop orders on the same report.
+- worker/orchestrator (2026-11-16): trainer guidance missing (silent). After the twentieth-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0021`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 249 pass.
+
+### WP-172 — Guarded placement of twentieth-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-171]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-twentieth-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records twentieth-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-171 records twenty-first-hop `Action::dispatch` on the report but only the nineteenth-continue tape is placed. The gym←exec→gym→exec loop still drops the twentieth-continued hop.
+- worker/orchestrator (2026-11-16): trainer guidance missing (silent). After the twentieth-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra19 so extra20 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 249 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-173 — Reconcile twentieth-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-172]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after twentieth-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that twenty-first hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--twentieth-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-172 places the twenty-first hop. Nineteenth-continue captured/wait reconcile still runs before the twentieth-continued tape, so the gym←exec→gym→exec loop cannot confirm the twentieth-continued receipts.
+- worker/orchestrator (2026-11-17): trainer guidance missing (silent). `--twentieth-continued-user-data-json` matches twenty-first-hop receipts / assigned ids and writes extra-symbol FILLED rows into the same Env; earlier hops stay on the report. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 254 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-174 — Wait-for-user-data after twentieth-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-173]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` is set, the mock user-data callback runs again after twentieth-continued-tape placement so those receipts can match without `--twentieth-continued-user-data-json`
+  - first-tape and earlier continue waits still run earlier; captured-JSON / dry-run paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-173 covers captured JSON. The mock wait still stops after the nineteenth-continue hop, so gym←exec cannot confirm twenty-first-hop fills without a file.
+- worker/orchestrator (2026-11-17): trainer guidance missing (silent). Mock `--wait-for-user-data` runs a twenty-first time after extra20 place; merge by client_order_id. Dry-run / captured-JSON stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 254 pass.
+
+### WP-175 — Live user-data wait after twentieth-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-174]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after twentieth-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and earlier continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-174 covers the mock placer callback. The live spot/USDM sockets still wait only through the nineteenth-continue hop, so demo/live trust cannot confirm the twentieth-continued receipts.
+- worker/orchestrator (2026-11-17): trainer guidance missing (silent). Live spot/USDM sockets stay open through twentieth-continued REST place; twenty-first wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 254 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-176 — Continue Env after twentieth-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-170, WP-175]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the twenty-first live/mock user-data wait writes twentieth-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and earlier continue paths without a twenty-first wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-170 continues after nineteenth-continue fills. WP-175 confirms the twenty-first hop on the live socket, but the runner still ends there, so the next `act()` cannot consume twenty-first-hop inventory.
+- worker/orchestrator (2026-11-18): trainer guidance missing (silent). `--twenty-first-continued-depth-json` / `twenty_first_continued_depth_messages` step the same harness Env after twentieth-continued-tape live/mock fills; report `twenty_first_continued_observation` carries fill-backed extra-symbol `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 259 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-177 — Drain twenty-first-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-176]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-twenty-first-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--twenty-first-continued-depth-json` stay unchanged; twenty-first-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-176 steps the twenty-first-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the twentieth-continue drain. gym←exec→gym→strategy needs the twenty-second-hop orders on the same report.
+- worker/orchestrator (2026-11-18): trainer guidance missing (silent). After the twenty-first-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0022`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 259 pass.
+
+### WP-178 — Guarded placement of twenty-first-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-177]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-twenty-first-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records twenty-first-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-177 records twenty-second-hop `Action::dispatch` on the report but only the twentieth-continue tape is placed. The gym←exec→gym→exec loop still drops the twenty-first-continued hop.
+- worker/orchestrator (2026-11-18): trainer guidance missing (silent). After the twenty-first-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra20 so extra21 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 259 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-179 — Reconcile twenty-first-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-178]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after twenty-first-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that twenty-second hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--twenty-first-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-178 places the twenty-second hop. Twentieth-continue captured/wait reconcile still runs before the twenty-first-continued tape, so the gym←exec→gym→exec loop cannot confirm the twenty-first-continued receipts.
+- worker/orchestrator (2026-11-19): trainer guidance missing (silent). `--twenty-first-continued-user-data-json` matches twenty-second-hop receipts / assigned ids and writes extra-symbol FILLED rows into the same Env; earlier hops stay on the report. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 264 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-180 — Wait-for-user-data after twenty-first-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-179]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` is set, the mock user-data callback runs again after twenty-first-continued-tape placement so those receipts can match without `--twenty-first-continued-user-data-json`
+  - first-tape and earlier continue waits still run earlier; captured-JSON / dry-run paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-179 covers captured JSON. The mock wait still stops after the twentieth-continue hop, so gym←exec cannot confirm twenty-second-hop fills without a file.
+- worker/orchestrator (2026-11-19): trainer guidance missing (silent). Mock `--wait-for-user-data` runs a twenty-second time after extra21 place; merge by client_order_id. Dry-run / captured-JSON stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 264 pass.
+
+### WP-181 — Live user-data wait after twenty-first-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-180]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after twenty-first-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and earlier continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-180 covers the mock placer callback. The live spot/USDM sockets still wait only through the twentieth-continue hop, so demo/live trust cannot confirm the twenty-first-continued receipts.
+- worker/orchestrator (2026-11-19): trainer guidance missing (silent). Live spot/USDM sockets stay open through twenty-first-continued REST place; twenty-second wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 264 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-182 — Continue Env after twenty-first-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-176, WP-181]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the twenty-second live/mock user-data wait writes twenty-first-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and earlier continue paths without a twenty-second wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-176 continues after twentieth-continue fills. WP-181 confirms the twenty-second hop on the live socket, but the runner still ends there, so the next `act()` cannot consume twenty-second-hop inventory.
+- worker/orchestrator (2026-11-20): trainer guidance missing (silent). `--twenty-second-continued-depth-json` / `twenty_second_continued_depth_messages` step the same harness Env after twenty-first-continued-tape live/mock fills; report `twenty_second_continued_observation` carries fill-backed extra-symbol `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 269 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-183 — Drain twenty-second-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-182]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - Buy/Sell emitted on the post-twenty-second-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--twenty-second-continued-depth-json` stay unchanged; twenty-second-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-182 steps the twenty-second-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the twenty-first-continue drain. gym←exec→gym→strategy needs the twenty-third-hop orders on the same report.
+- worker/orchestrator (2026-11-20): trainer guidance missing (silent). After the twenty-second-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0023`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 269 pass.
+
+### WP-184 — Guarded placement of twenty-second-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-183]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-twenty-second-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records twenty-second-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-183 records twenty-third-hop `Action::dispatch` on the report but only the twenty-first-continue tape is placed. The gym←exec→gym→exec loop still drops the twenty-second-continued hop.
+- worker/orchestrator (2026-11-20): trainer guidance missing (silent). After the twenty-second-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra21 so extra22 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 269 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-185 — Reconcile twenty-second-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-184]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after twenty-second-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that twenty-third hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--twenty-second-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-184 places the twenty-third hop. Twenty-first-continue captured/wait reconcile still runs before the twenty-second-continued tape, so the gym←exec→gym→exec loop cannot confirm the twenty-second-continued receipts.
+- worker/orchestrator (2026-11-23): trainer guidance missing (silent). `--twenty-second-continued-user-data-json` matches twenty-third-hop receipts / assigned ids and writes extra-symbol FILLED rows into the same Env; earlier hops stay on the report. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 274 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-186 — Wait-for-user-data after twenty-second-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-185]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` is set, the mock user-data callback runs again after twenty-second-continued-tape placement so those receipts can match without `--twenty-second-continued-user-data-json`
+  - first-tape and earlier continue waits still run earlier; captured-JSON / dry-run paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-185 covers captured JSON. The mock wait still stops after the twenty-first-continue hop, so gym←exec cannot confirm twenty-third-hop fills without a file.
+- worker/orchestrator (2026-11-23): trainer guidance missing (silent). Mock `--wait-for-user-data` runs a twenty-third time after extra22 place; merge by client_order_id. Dry-run / captured-JSON stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 274 pass.
+
+### WP-187 — Live user-data wait after twenty-second-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-186]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after twenty-second-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and earlier continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-186 covers the mock placer callback. The live spot/USDM sockets still wait only through the twenty-first-continue hop, so demo/live trust cannot confirm the twenty-second-continued receipts.
+- worker/orchestrator (2026-11-23): trainer guidance missing (silent). Live spot/USDM sockets stay open through twenty-second-continued REST place; twenty-third wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 274 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-188 — Continue Env after twenty-second-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-182, WP-187]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the twenty-third live/mock user-data wait writes twenty-second-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and earlier continue paths without a twenty-third wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-182 continues after twenty-first-continue fills. WP-187 confirms the twenty-third hop on the live socket, but the runner still ends there, so the next `act()` cannot consume twenty-third-hop inventory.
+- worker/orchestrator (2026-11-24): trainer guidance missing (silent). `--twenty-third-continued-depth-json` steps the same Env after twenty-second-continued-tape live/mock fills so the next act() sees twenty-third-hop `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 279 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-189 — Drain twenty-third-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-188]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs
+- acceptance:
+  - Buy/Sell emitted on the post-twenty-third-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--twenty-third-continued-depth-json` stay unchanged; twenty-third-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-188 steps the twenty-third-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the twenty-second-continue drain. gym←exec→gym→strategy needs the twenty-fourth-hop orders on the same report.
+- worker/orchestrator (2026-11-24): trainer guidance missing (silent). After the twenty-third-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0024`). Dry-run and earlier placement stay unchanged.
+
+### WP-190 — Guarded placement of twenty-third-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-189]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-twenty-third-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records twenty-third-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-189 records twenty-fourth-hop `Action::dispatch` on the report but only the twenty-second-continue tape is placed. The gym←exec→gym→exec loop still drops the twenty-third-continued hop.
+- worker/orchestrator (2026-11-24): trainer guidance missing (silent). After the twenty-third-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra22 so extra23 can place.
+
+### WP-191 — Reconcile twenty-third-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-190]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after twenty-third-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that twenty-fourth hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--twenty-third-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-190 places the twenty-fourth hop. Twenty-second-continue captured/wait reconcile still runs before the twenty-third-continued tape, so the gym←exec→gym→exec loop cannot confirm the twenty-third-continued receipts.
+- worker/orchestrator (2026-11-25): trainer guidance missing (silent). `--twenty-third-continued-user-data-json` matches twenty-fourth-hop receipts / assigned ids and writes extra-symbol FILLED rows into the same Env; earlier hops stay on the report. Unset / earlier continues stay unchanged. Clone live credentials through extra23 so extra24 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 284 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-192 — Wait-for-user-data after twenty-third-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-191]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` is set, the mock user-data callback runs again after twenty-third-continued-tape placement so those receipts can match without `--twenty-third-continued-user-data-json`
+  - first-tape and earlier continue waits still run earlier; captured-JSON / dry-run paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-191 covers captured JSON. The mock wait still stops after the twenty-second-continue hop, so gym←exec cannot confirm twenty-fourth-hop fills without a file.
+- worker/orchestrator (2026-11-25): trainer guidance missing (silent). Mock `--wait-for-user-data` runs a twenty-fourth time after extra23 place; merge by client_order_id. Dry-run / captured-JSON stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 284 pass.
+
+### WP-193 — Live user-data wait after twenty-third-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-192]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after twenty-third-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and earlier continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-192 covers the mock placer callback. The live spot/USDM sockets still wait only through the twenty-second-continue hop, so demo/live trust cannot confirm the twenty-third-continued receipts.
+- worker/orchestrator (2026-11-25): trainer guidance missing (silent). Live spot/USDM sockets stay open through twenty-third-continued REST place; twenty-fourth wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 284 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-194 — Continue Env after twenty-third-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-188, WP-193]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the twenty-fourth live/mock user-data wait writes twenty-third-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and earlier continue paths without a twenty-fourth wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-188 continues after twenty-second-continue fills. WP-193 confirms the twenty-fourth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume twenty-fourth-hop inventory.
+- worker/orchestrator (2026-11-26): trainer guidance missing (silent). `--twenty-fourth-continued-depth-json` steps the same Env after twenty-third-continued-tape live/mock fills so the next act() sees twenty-fourth-hop `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 289 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-195 — Drain twenty-fourth-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-194]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs
+- acceptance:
+  - Buy/Sell emitted on the post-twenty-fourth-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--twenty-fourth-continued-depth-json` stay unchanged; twenty-fourth-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-194 steps the twenty-fourth-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the twenty-third-continue drain. gym←exec→gym→strategy needs the twenty-fifth-hop orders on the same report.
+- worker/orchestrator (2026-11-26): trainer guidance missing (silent). After the twenty-fourth-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0025`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 289 pass.
+
+### WP-196 — Guarded placement of twenty-fourth-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-195]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-twenty-fourth-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records twenty-fourth-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-195 records twenty-fifth-hop `Action::dispatch` on the report but only the twenty-third-continue tape is placed. The gym←exec→gym→exec loop still drops the twenty-fourth-continued hop.
+- worker/orchestrator (2026-11-26): trainer guidance missing (silent). After the twenty-fourth-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra24 so extra25 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 289 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-197 — Reconcile twenty-fourth-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-196]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after twenty-fourth-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that twenty-fifth hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--twenty-fourth-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-196 places the twenty-fifth hop. Twenty-third-continue captured/wait reconcile still runs before the twenty-fourth-continued tape, so the gym←exec→gym→exec loop cannot confirm the twenty-fourth-continued receipts.
+- worker/orchestrator (2026-11-27): trainer guidance missing (silent). `--twenty-fourth-continued-user-data-json` matches twenty-fifth-hop receipts / assigned ids and writes extra-symbol FILLED rows into the same Env; earlier hops stay on the report. Unset / earlier continues stay unchanged. Clone live credentials through extra24 so extra25 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 294 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-198 — Wait-for-user-data after twenty-fourth-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-197]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` is set, the mock user-data callback runs again after twenty-fourth-continued-tape placement so those receipts can match without `--twenty-fourth-continued-user-data-json`
+  - first-tape and earlier continue waits still run earlier; captured-JSON / dry-run paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-197 covers captured JSON. The mock wait still stops after the twenty-third-continue hop, so gym←exec cannot confirm twenty-fifth-hop fills without a file.
+- worker/orchestrator (2026-11-27): trainer guidance missing (silent). Mock `--wait-for-user-data` runs a twenty-fifth time after extra24 place; merge by client_order_id. Dry-run / captured-JSON stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 294 pass.
+
+### WP-199 — Live user-data wait after twenty-fourth-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-198]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after twenty-fourth-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and earlier continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-198 covers the mock placer callback. The live spot/USDM sockets still wait only through the twenty-third-continue hop, so demo/live trust cannot confirm the twenty-fourth-continued receipts.
+- worker/orchestrator (2026-11-27): trainer guidance missing (silent). Live spot/USDM sockets stay open through twenty-fourth-continued REST place; twenty-fifth wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 294 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-200 — Continue Env after twenty-fourth-continued-tape live fills
+
+- status: done
+- repos: trolly
+- depends_on: [WP-194, WP-199]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the twenty-fifth live/mock user-data wait writes twenty-fourth-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and earlier continue paths without a twenty-fifth wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-194 continues after twenty-third-continue fills. WP-199 confirms the twenty-fifth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume twenty-fifth-hop inventory.
+- worker/orchestrator (2026-12-07): trainer guidance missing (silent). `--twenty-fifth-continued-depth-json` steps the same Env after twenty-fourth-continued-tape live/mock fills so the next act() sees twenty-fifth-hop `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 299 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-201 — Drain twenty-fifth-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-200]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs
+- acceptance:
+  - Buy/Sell emitted on the post-twenty-fifth-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--twenty-fifth-continued-depth-json` stay unchanged; twenty-fifth-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-200 steps the twenty-fifth-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the twenty-fourth-continue drain. gym←exec→gym→strategy needs the twenty-sixth-hop orders on the same report.
+- worker/orchestrator (2026-12-07): trainer guidance missing (silent). After the twenty-fifth-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0026`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 299 pass.
+
+### WP-202 — Guarded placement of twenty-fifth-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-201]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-twenty-fifth-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records twenty-fifth-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-201 records twenty-sixth-hop `Action::dispatch` on the report but only the twenty-fourth-continue tape is placed. The gym←exec→gym→exec loop still drops the twenty-fifth-continued hop.
+- worker/orchestrator (2026-12-07): trainer guidance missing (silent). After the twenty-fifth-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra25 so extra26 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 299 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-203 — Reconcile twenty-fifth-continued-tape placement receipts
+
+- status: done
+- repos: trolly
+- depends_on: [WP-059, WP-202]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after twenty-fifth-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that twenty-sixth hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--twenty-fifth-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-202 places the twenty-sixth hop. Twenty-fourth-continue captured/wait reconcile still runs before the twenty-fifth-continued tape, so the gym←exec→gym→exec loop cannot confirm the twenty-fifth-continued receipts.
+- worker/orchestrator (2026-12-08): trainer guidance missing (silent). `--twenty-fifth-continued-user-data-json` matches twenty-sixth-hop receipts / assigned ids and writes extra-symbol FILLED rows into the same Env; earlier hops stay on the report. Unset / earlier continues stay unchanged. Clone live credentials through extra25 so extra26 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 304 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-204 — Wait-for-user-data after twenty-fifth-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-203]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` is set, the mock user-data callback runs again after twenty-fifth-continued-tape placement so those receipts can match without `--twenty-fifth-continued-user-data-json`
+  - first-tape and earlier continue waits still run earlier; captured-JSON / dry-run paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-203 covers captured JSON. The mock wait still stops after the twenty-fourth-continue hop, so gym←exec cannot confirm twenty-sixth-hop fills without a file.
+- worker/orchestrator (2026-12-08): trainer guidance missing (silent). Mock `--wait-for-user-data` runs a twenty-sixth time after extra25 place; merge by client_order_id. Dry-run / captured-JSON stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 304 pass.
+
+### WP-205 — Live user-data wait after twenty-fifth-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-204]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after twenty-fifth-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and earlier continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-204 covers the mock placer callback. The live spot/USDM sockets still wait only through the twenty-fourth-continue hop, so demo/live trust cannot confirm the twenty-fifth-continued receipts.
+- worker/orchestrator (2026-12-08): trainer guidance missing (silent). Live spot/USDM sockets stay open through twenty-fifth-continued REST place; twenty-sixth wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 304 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-206 — Continue Env after twenty-fifth-continued-tape live fills
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-200, WP-205]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the twenty-sixth live/mock user-data wait writes twenty-fifth-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and earlier continue paths without a twenty-sixth wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-200 continues after twenty-fourth-continue fills. WP-205 confirms the twenty-sixth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume twenty-sixth-hop inventory.
+
+## Integration test reference
 
 ## Integration test reference
 

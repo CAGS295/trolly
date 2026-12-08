@@ -35,8 +35,34 @@
 
 pub mod checkpoint;
 pub mod driver;
+pub mod gaussian;
+pub mod microstructure;
+pub mod microstructure_completion;
 pub mod rollout;
+pub mod smoke;
 
-pub use checkpoint::{load_checkpoint, save_checkpoint};
+pub use checkpoint::{
+    load_checkpoint, load_checkpoint_if_exists, resolve_resume_checkpoint, save_checkpoint,
+    save_checkpoint_with_fingerprint, FINAL_CHECKPOINT, FINAL_ROW_CHECKPOINT, LATEST_CHECKPOINT,
+    LATEST_OPPONENT_CHECKPOINT,
+};
 pub use driver::{TrainDriverConfig, TrainMetrics, WolfPpoTrainDriver};
 pub use rollout::{OnPolicyTransition, RolloutCollector, StepOutput, compute_gae};
+pub use microstructure::{
+    run_microstructure_train_with_checkpoints, MicrostructureTrainConfig, MicrostructureTrainSession,
+};
+pub use microstructure_completion::{
+    baseline_meets_criteria, evaluate_policy_greedy, refresh_completed_manifest,
+    CompletedModelEntry, MicrostructureCompletionCriteria, MicrostructureCompletionRecord,
+    MicrostructureCompletionState, MicrostructureEvalSummary, TrainingCompletedManifest,
+    COMPLETED_MARKER, COMPLETED_MODELS_MANIFEST,
+};
+pub use smoke::{smoke_train_loop, SmokeTrainConfig};
+pub use gaussian::{
+    evaluate_gaussian_mean_action, is_retired_unit_lot_dir, run_gaussian_ladder_train,
+    ContinuousOnPolicyTransition, GaussianArchitecture, GaussianMeanActionEval,
+    GaussianMicrostructureTrainConfig, GaussianMicrostructureTrainSession, GaussianPolicy,
+    GaussianPpoTrainer, GaussianRolloutCollector, GaussianTrainDriverConfig,
+    GaussianWolfPpoTrainDriver, GaussianWolfPpoTrainer, GAUSSIAN_LIQUID_ARCH, GAUSSIAN_MLP_ARCH,
+    RETIRED_UNIT_LOT_MICROSTRUCTURE,
+};
