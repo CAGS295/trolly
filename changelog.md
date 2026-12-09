@@ -10,6 +10,7 @@ Project journal for shipped work. Active backlog lives in [`WORKPLAN.md`](WORKPL
 - Add more exchange providers beyond Binance spot + USDM (stub scaffold landed; full venues remain).
 
 ## change log
++ Trainer guidance (2026-12-09): cloud GPU cron aborted on host gate (no `/dev/kfd`/Docker/checkpoints); ship-branch `## Trainer guidance` points orchestrator at PR #30 metrics, pop-os slices, WP-206, WP-025 (no new weight fingerprint this run).
 + `execute policy-demo`: `--twenty-fifth-continued-user-data-json` matches twenty-sixth-hop receipts / assigned ids; mock `--wait-for-user-data` and live spot/USDM sockets wait again after twenty-fifth-continued-tape REST place (WP-203–WP-205). Trainer guidance missing (silent).
 + `execute policy-demo`: `--twenty-fifth-continued-depth-json` steps the same Env after twenty-fourth-continued-tape live/mock fills so the next act() sees twenty-fifth-hop `q`; twenty-fifth-continued Buy/Sell drain and place through guarded adapters (WP-200–WP-202). Trainer guidance missing (silent).
 + `continue-training-locally.sh`: wait up to `TROLLY_CLICKHOUSE_WAIT_SECS` (default 180) for ClickHouse `/ping`; compose healthcheck + `docker compose --wait`; emit `docker ps`/`logs` on failure (trolly-gpu-train timer fix).
