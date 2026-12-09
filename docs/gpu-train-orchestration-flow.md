@@ -58,17 +58,21 @@ flowchart TB
 | `changelog.md` | ship branch | Trainer + orchestrator | Both automations (recency context) | `+` lines per slice/run, WIP trim |
 | Training scripts & `docs/trainer-local-gpu-loop.md` | `main` | Training script automation | Host cron / trainer | CLI flags, `TROLLY_TRAIN_*` defaults, ingest paths, duration hooks |
 | `docs/gpu-train-orchestration-flow.md` | `main` | Humans / agents | Onboarding | This diagram |
+| `crates/trolly-gym/train.env` | branch the host tracks (`@{u}`) | Training script automation | `continue-training-locally.sh` | Allowlisted knobs: `TROLLY_TRAIN_JOBS`, `TROLLY_TRAIN_DURATION_SECS`, `TROLLY_CHECKPOINT_INTERVAL_SECS`, `TROLLY_TRAIN_DEVICE`, `TROLLY_TRAIN_GPU_MATCH`, `TROLLY_CLICKHOUSE_WAIT_SECS`. Host-exported values win. |
+| `trainer/metrics` branch | `trainer/metrics` | `publish-train-metrics.sh` (runs on exit of every host slice) | Training script automation, orchestrator | `history.tsv` (one row per run), `latest/` and `runs/<UTC stamp>/` with `run.json` (exit code, git head, effective steering + source), `progress.json` (only if written this run), `fingerprints.json`, `metrics.log` (checkpoint loss / mean_action vs hold / nes_dist lines), `tail.log` |
 
 **Not committed (host-only):** checkpoints, `latest.safetensors`, ClickHouse data, `.env`. Fingerprints in guidance **cite** local SHAs; orchestration does not clone weights from git.
 
+The repository is public, so `publish-train-metrics.sh` commits only the allowlisted files above, with `$HOME`, the host user name and URL credentials scrubbed. It builds the commit with plumbing and a temporary index, so the host checkout is never modified. It is a no-op for `--probe` and for `--once` runs outside working hours, and `TROLLY_PUBLISH_METRICS=0` disables it.
+
 ## Automation read order
 
-### Training script maintainer (cloud, `main`)
+### Training script maintainer (cloud)
 
-1. `git fetch`; read latest **`WORKPLAN.md` Trainer guidance** on `origin/integrate/orchestrator-branches` (or ship checkout in prompt).
-2. If `stop_training_until` names a code gap → change scripts/config on `main`, not longer slices.
-3. If `trainer_notes` or metrics show ingest/reward mismatch → adjust training entrypoints, env docs, or `TROLLY_TRAIN_JOBS` defaults.
-4. Commit to `main`; host picks up on next cron pull.
+1. `git fetch`; run `scripts/read-train-metrics.sh` for what actually ran (exit code, device, effective knobs, per-checkpoint metrics). Then read **`WORKPLAN.md` Trainer guidance** on `origin/integrate/orchestrator-branches` if present.
+2. If `stop_training_until` names a code gap → change scripts/config, not longer slices.
+3. If metrics are flat or show ingest/reward mismatch → change trainer code or `crates/trolly-gym/train.env`. If `run.json` shows a knob tagged `(host)`, the repo value is being overridden on pop-os; say so instead of re-pushing it.
+4. Commit to the branch the host tracks. On the next cron run, `continue-training-locally.sh` rebases, re-executes itself if it changed, re-reads `train.env`, and rebuilds `gpu_train_orchestrator` (release) from the synced tree.
 
 ### Daily workplan orchestrator (cloud, ship branch)
 

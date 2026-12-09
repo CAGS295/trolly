@@ -31,7 +31,20 @@ sync_repo_with_upstream() {
   fi
 }
 
-sync_repo_with_upstream
+SELF="$ROOT/crates/trolly-gym/scripts/continue-training-locally.sh"
+SCRIPTS="$ROOT/crates/trolly-gym/scripts"
+
+# Re-exec after the rebase so this run uses the scripts and train.env that
+# cloud automations just pushed, not the copy bash already started reading.
+if [[ -z "${TROLLY_SYNCED:-}" ]]; then
+  before="$(git hash-object "$SELF" 2>/dev/null || true)"
+  sync_repo_with_upstream
+  export TROLLY_SYNCED=1
+  if [[ "$(git hash-object "$SELF" 2>/dev/null || true)" != "$before" ]]; then
+    echo "continue-training-locally.sh changed upstream; re-executing" >&2
+    exec bash "$SELF" "$@"
+  fi
+fi
 
 MODE="--continue"
 case "${1:-}" in
@@ -39,6 +52,67 @@ case "${1:-}" in
   "") ;;
   *) echo "unknown argument: $1 (expected --once|--continue|--continue-local|--daemon|--probe)" >&2; exit 2 ;;
 esac
+
+# Run log feeds publish-train-metrics.sh, which pushes a scrubbed summary to
+# the `trainer/metrics` branch on exit (TROLLY_PUBLISH_METRICS=0 disables).
+STARTED_AT="$(date -Is)"
+LOG_DIR="${TROLLY_TRAIN_LOG_DIR:-$HOME/logs/trolly-train}"
+mkdir -p "$LOG_DIR"
+RUN_LOG="$LOG_DIR/$(date -u +%Y%m%dT%H%M%SZ)-${MODE#--}.log"
+exec 3>&1 4>&2
+exec > >(tee -a "$RUN_LOG") 2>&1
+TEE_PID=$!
+
+publish_on_exit() {
+  local code=$?
+  exec 1>&3 2>&4
+  wait "$TEE_PID" 2>/dev/null || sleep 1
+  if [[ "$MODE" == "--probe" || "${TROLLY_PUBLISH_METRICS:-1}" == "0" ]]; then
+    return
+  fi
+  if grep -q 'outside working hours' "$RUN_LOG" 2>/dev/null; then
+    return
+  fi
+  "$SCRIPTS/publish-train-metrics.sh" "$RUN_LOG" "$code" "$STARTED_AT" "$MODE" || true
+}
+trap publish_on_exit EXIT
+
+# Committed knobs from train.env fill only variables the host left unset.
+# Values are assigned literally (never eval'd) and limited to this allowlist.
+TRAIN_ENV_KEYS=(
+  TROLLY_TRAIN_JOBS
+  TROLLY_TRAIN_DURATION_SECS
+  TROLLY_CHECKPOINT_INTERVAL_SECS
+  TROLLY_TRAIN_DEVICE
+  TROLLY_TRAIN_GPU_MATCH
+  TROLLY_CLICKHOUSE_WAIT_SECS
+)
+load_train_env() {
+  local file="$ROOT/crates/trolly-gym/train.env" line key val
+  local -A repo=()
+  local -a summary=()
+  if [[ -f "$file" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      line="${line%%#*}"
+      [[ "$line" =~ ^[[:space:]]*([A-Z_][A-Z0-9_]*)[[:space:]]*=[[:space:]]*(.*[^[:space:]])?[[:space:]]*$ ]] || continue
+      key="${BASH_REMATCH[1]}"
+      val="${BASH_REMATCH[2]:-}"
+      val="${val#[\"\']}"
+      val="${val%[\"\']}"
+      repo["$key"]="$val"
+    done <"$file"
+  fi
+  for key in "${TRAIN_ENV_KEYS[@]}"; do
+    if [[ -n "${!key:-}" ]]; then
+      summary+=("$key=${!key}(host)")
+    elif [[ -n "${repo[$key]:-}" ]]; then
+      export "$key=${repo[$key]}"
+      summary+=("$key=${repo[$key]}(repo)")
+    fi
+  done
+  echo "steering: ${summary[*]:-none}"
+}
+load_train_env
 
 export LIBTORCH_USE_PYTORCH="${LIBTORCH_USE_PYTORCH:-1}"
 export LIBTORCH_BYPASS_VERSION_CHECK="${LIBTORCH_BYPASS_VERSION_CHECK:-1}"
@@ -92,7 +166,16 @@ if ! wait_for_clickhouse; then
   clickhouse_diagnostics
   exit 1
 fi
-if [[ -x "$ROOT/target/release/gpu_train_orchestrator" ]]; then
-  exec "$ROOT/target/release/gpu_train_orchestrator" "$MODE"
+# Rebuild from the synced tree so trainer changes pushed upstream take effect;
+# a stale prebuilt binary is only a fallback when the build fails.
+BIN="$ROOT/target/release/gpu_train_orchestrator"
+if [[ "${TROLLY_SKIP_BUILD:-0}" != "1" ]]; then
+  if ! cargo build --release -p trolly-gym --features torch --bin gpu_train_orchestrator; then
+    echo "warn: release build of gpu_train_orchestrator failed; falling back to existing binary" >&2
+  fi
 fi
-exec cargo run -p trolly-gym --features torch --bin gpu_train_orchestrator -- "$MODE"
+if [[ ! -x "$BIN" ]]; then
+  echo "error: no gpu_train_orchestrator binary at $BIN" >&2
+  exit 1
+fi
+"$BIN" "$MODE"
