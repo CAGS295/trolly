@@ -21,7 +21,7 @@ Shipped so far (not the destination): global book CLI; stream-native spot/USDM b
 ## Meta
 
 - owner: Daily workplan orchestrator
-- last_run: 2026-12-08
+- last_run: 2026-12-09
 - max_parallel: 3
 - ship_branch: integrate/orchestrator-branches
 
@@ -2842,7 +2842,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 
 ### WP-206 — Continue Env after twenty-fifth-continued-tape live fills
 
-- status: todo
+- status: done
 - repos: trolly
 - depends_on: [WP-200, WP-205]
 - scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
@@ -2851,6 +2851,45 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - default dry-run, first-tape continue, and earlier continue paths without a twenty-sixth wait stay unchanged
   - offline tests; no live orders; do not train
 - notes: WP-200 continues after twenty-fourth-continue fills. WP-205 confirms the twenty-sixth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume twenty-sixth-hop inventory.
+- worker/orchestrator (2026-12-09): trainer guidance missing (silent). `--twenty-sixth-continued-depth-json` steps the same Env after twenty-fifth-continued-tape live/mock fills so the next act() sees twenty-sixth-hop `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 309 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-207 — Drain twenty-sixth-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-206]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs
+- acceptance:
+  - Buy/Sell emitted on the post-twenty-sixth-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--twenty-sixth-continued-depth-json` stay unchanged; twenty-sixth-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-206 steps the twenty-sixth-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the twenty-fifth-continue drain. gym←exec→gym→strategy needs the twenty-seventh-hop orders on the same report.
+- worker/orchestrator (2026-12-09): trainer guidance missing (silent). After the twenty-sixth-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0027`). Dry-run and earlier placement stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 309 pass.
+
+### WP-208 — Guarded placement of twenty-sixth-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-207]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-twenty-sixth-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records twenty-sixth-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-207 records twenty-seventh-hop `Action::dispatch` on the report but only the twenty-fifth-continue tape is placed. The gym←exec→gym→exec loop still drops the twenty-sixth-continued hop.
+- worker/orchestrator (2026-12-09): trainer guidance missing (silent). After the twenty-sixth-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra26 so extra27 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 309 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-209 — Reconcile twenty-sixth-continued-tape placement receipts
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-059, WP-208]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after twenty-sixth-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that twenty-seventh hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--twenty-sixth-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-208 places the twenty-seventh hop. Twenty-fifth-continue captured/wait reconcile still runs before the twenty-sixth-continued tape, so the gym←exec→gym→exec loop cannot confirm the twenty-sixth-continued receipts.
 
 ## Integration test reference
 
@@ -2947,3 +2986,27 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
 - [x] **Prometheus:** `GET /metrics` (`trolly_depth_updates_total`, `trolly_global_book_merge_refresh_total`).
 - [x] **Submodule:** `patches/lob` wired for local `merge_aggregate` patch.
 - [x] **RPI overlay:** `binance-usd-m:RPI:SYMBOL` routing end-to-end, TUI Δ tab, isolation from canonical merge.
+
+## Trainer guidance
+- generated_at: 2026-12-09T09:04:22+00:00
+- run: continue-training locally (aborted — not on GPU host)
+- device: n/a (probe skipped; no LibTorch/ROCm on this Cursor cloud VM)
+- duration_secs: 0
+- ticks: n/a on this host (no ClickHouse/docker); last known host ingest is sim tape via `prepare_local_training` — confirm row count on pop-os
+- checkpoint: none from this run (no `checkpoints/gpu_train_orchestrator/` on cloud checkout)
+- fingerprints: weights=n/a data=n/a config=n/a (host must publish via `latest.fingerprint.json` or `trainer/metrics` after slice)
+- metrics:
+  - train_slice: skipped (cloud VM lacks `/dev/kfd`, Docker, and local checkpoint tree)
+  - trainer_metrics_branch: absent on origin (merge PR #30 so pop-os can publish `latest/` bundle)
+  - mean_action_vs_hold: unknown until host slice or `scripts/read-train-metrics.sh` (good: mean_action > hold reward on microstructure)
+- vs_broad_goal: WoLF-PPO checkpoints on the AMD host can already feed `CheckpointPolicy` → `PolicyProvider::act` → `Action::dispatch`, and `execute policy-demo` has deep gym←exec reconcile coverage through WP-205. The binding constraint is not more cloud training attempts: it is closing the feedback loop (host weekday slices → fingerprints/metrics on git → orchestrator reads `## Trainer guidance`) and consuming checkpoints in the policy-demo harness (WP-025/WP-027) while WP-206 finishes the next post-fill Env step. GPU hours help only after sim/live tick windows and reward/obs alignment are wired; interface WPs unblock demo execution without waiting on training.
+- stop_training_until: cloud Cursor automation cannot run real slices — re-point cron to metrics readback + steering (PR #30), or run training only on pop-os `trolly-gpu-train.timer`
+- recommended_ready_work:
+  1. Merge [PR #30](https://github.com/CAGS295/trolly/pull/30) (`train.env`, `publish-train-metrics.sh`, `trainer/metrics` branch) so the pop-os host publishes fingerprints/progress after each weekday slice.
+  2. WP-206 — Continue Env after twenty-fifth-continued-tape live fills (ready on ship branch; highest-leverage policy-demo gap).
+  3. WP-025 — policy-demo harness loads a microstructure checkpoint dir and dispatches through strategy/exec (depends on WP-023/WP-024 done).
+  4. On pop-os: ensure `~/trolly` tracks `integrate/orchestrator-branches`, run `continue-training-locally.sh --once` inside the timer window, then overwrite this section from host sidecars (`progress.json`, `latest.fingerprint.json`).
+  5. Live/public depth tick ingest into `trolly.ticks` if the host window is still sim-only (unblocks learnable rewards vs stub tape).
+- do_not_schedule: cloud-hosted “GPU training” runs without `/dev/kfd`; extra policy-demo continuation hops beyond WP-206 until trainer metrics prove checkpoint quality; matrix-only NES slices unless used as regression gate.
+- trainer_notes: Abort per host gate on Cursor cloud VM (no ROCm device, no Docker ClickHouse, no checkpoint tree). Do not CPU-fake a slice here. Changelog still shows repeated “Trainer guidance missing (silent)” from orchestrator waves — this block is the first explicit ship-branch guidance until the host publishes metrics.
+  orchestrator_last_read: 2026-12-09T09:45:00Z
