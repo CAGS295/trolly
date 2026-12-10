@@ -10,6 +10,7 @@ Project journal for shipped work. Active backlog lives in [`WORKPLAN.md`](WORKPL
 - Add more exchange providers beyond Binance spot + USDM (stub scaffold landed; full venues remain).
 
 ## change log
++ Trainer guidance (2026-12-10): cloud GPU cron aborted on host gate (no `/dev/kfd`/Docker/checkpoints); PR #30 merged but `trainer/metrics` not on origin yet — orchestrator should run WP-209 and unblock pop-os metrics publish (no new weight fingerprint this run).
 + `execute policy-demo`: `--twenty-sixth-continued-depth-json` steps the same Env after twenty-fifth-continued-tape live/mock fills so the next act() sees twenty-sixth-hop `q`; twenty-sixth-continued Buy/Sell drain and place through guarded adapters (WP-206–WP-208). Trainer guidance generated_at 2026-12-09T09:04:22Z recommended WP-206.
 + Trainer guidance (2026-12-09): cloud GPU cron aborted on host gate (no `/dev/kfd`/Docker/checkpoints); ship-branch `## Trainer guidance` points orchestrator at PR #30 metrics, pop-os slices, WP-206, WP-025 (no new weight fingerprint this run).
 + Trainer steering + metrics readback: `continue-training-locally.sh` re-execs after its rebase, fills unset knobs from committed `crates/trolly-gym/train.env` (microstructure only, 3600s slice instead of the 120s default that capped every weekday `--once`), rebuilds the release binary from the synced tree, and on exit `publish-train-metrics.sh` pushes a scrubbed bundle (`history.tsv`, `run.json`, `progress.json`, fingerprints, metric log lines) to the `trainer/metrics` branch; `scripts/read-train-metrics.sh` reads it.

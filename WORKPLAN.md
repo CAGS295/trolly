@@ -2988,25 +2988,25 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
 - [x] **RPI overlay:** `binance-usd-m:RPI:SYMBOL` routing end-to-end, TUI Δ tab, isolation from canonical merge.
 
 ## Trainer guidance
-- generated_at: 2026-12-09T09:04:22+00:00
+- generated_at: 2026-12-10T09:01:14+00:00
 - run: continue-training locally (aborted — not on GPU host)
-- device: n/a (probe skipped; no LibTorch/ROCm on this Cursor cloud VM)
+- device: n/a (no `/dev/kfd`, no LibTorch probe on this Cursor cloud VM)
 - duration_secs: 0
-- ticks: n/a on this host (no ClickHouse/docker); last known host ingest is sim tape via `prepare_local_training` — confirm row count on pop-os
+- ticks: n/a on this host (no Docker/ClickHouse); last known pop-os ingest is sim tape via `prepare_local_training` — row count unknown until `trainer/metrics` or host sidecars publish
 - checkpoint: none from this run (no `checkpoints/gpu_train_orchestrator/` on cloud checkout)
-- fingerprints: weights=n/a data=n/a config=n/a (host must publish via `latest.fingerprint.json` or `trainer/metrics` after slice)
+- fingerprints: weights=n/a data=n/a config=n/a
 - metrics:
   - train_slice: skipped (cloud VM lacks `/dev/kfd`, Docker, and local checkpoint tree)
-  - trainer_metrics_branch: absent on origin (merge PR #30 so pop-os can publish `latest/` bundle)
-  - mean_action_vs_hold: unknown until host slice or `scripts/read-train-metrics.sh` (good: mean_action > hold reward on microstructure)
-- vs_broad_goal: WoLF-PPO checkpoints on the AMD host can already feed `CheckpointPolicy` → `PolicyProvider::act` → `Action::dispatch`, and `execute policy-demo` has deep gym←exec reconcile coverage through WP-205. The binding constraint is not more cloud training attempts: it is closing the feedback loop (host weekday slices → fingerprints/metrics on git → orchestrator reads `## Trainer guidance`) and consuming checkpoints in the policy-demo harness (WP-025/WP-027) while WP-206 finishes the next post-fill Env step. GPU hours help only after sim/live tick windows and reward/obs alignment are wired; interface WPs unblock demo execution without waiting on training.
-- stop_training_until: cloud Cursor automation cannot run real slices — re-point cron to metrics readback + steering (PR #30), or run training only on pop-os `trolly-gpu-train.timer`
+  - trainer_metrics_branch: still absent on origin after PR #30 merge (2026-12-09) — pop-os has not run `publish-train-metrics.sh` yet or push failed
+  - pr30_merged: yes (`train.env` 3600s microstructure, re-exec + metrics publisher on ship branch)
+  - mean_action_vs_hold: unknown until first `scripts/read-train-metrics.sh` row (good: mean_action > hold reward on microstructure)
+- vs_broad_goal: The AMD host can train stream-shaped WoLF-PPO checkpoints and load them through `CheckpointPolicy` / `execute policy-demo` offline harnesses (WP-025 done). Policy-demo gym←exec reconcile is through WP-208 (twenty-sixth-continued placement); WP-209 is the next hop. The binding constraint is feedback, not policy math on cloud: weekday GPU slices must publish fingerprints to `trainer/metrics` (or ship-branch guidance from host sidecars) so the orchestrator can steer `train.env` and schedule interface WPs without guessing. Sim-only `trolly.ticks` still limits whether extra GPU hours improve demo-relevant rewards until live/public depth ingest lands.
+- stop_training_until: cloud Cursor cron cannot run real slices — training only on pop-os `trolly-gpu-train.timer`; on the host, none — more microstructure slices are useful once metrics publish proves the loop
 - recommended_ready_work:
-  1. Merge [PR #30](https://github.com/CAGS295/trolly/pull/30) (`train.env`, `publish-train-metrics.sh`, `trainer/metrics` branch) so the pop-os host publishes fingerprints/progress after each weekday slice.
-  2. WP-206 — Continue Env after twenty-fifth-continued-tape live fills (ready on ship branch; highest-leverage policy-demo gap).
-  3. WP-025 — policy-demo harness loads a microstructure checkpoint dir and dispatches through strategy/exec (depends on WP-023/WP-024 done).
-  4. On pop-os: ensure `~/trolly` tracks `integrate/orchestrator-branches`, run `continue-training-locally.sh --once` inside the timer window, then overwrite this section from host sidecars (`progress.json`, `latest.fingerprint.json`).
-  5. Live/public depth tick ingest into `trolly.ticks` if the host window is still sim-only (unblocks learnable rewards vs stub tape).
-- do_not_schedule: cloud-hosted “GPU training” runs without `/dev/kfd`; extra policy-demo continuation hops beyond WP-206 until trainer metrics prove checkpoint quality; matrix-only NES slices unless used as regression gate.
-- trainer_notes: Abort per host gate on Cursor cloud VM (no ROCm device, no Docker ClickHouse, no checkpoint tree). Do not CPU-fake a slice here. Changelog still shows repeated “Trainer guidance missing (silent)” from orchestrator waves — this block is the first explicit ship-branch guidance until the host publishes metrics.
-  orchestrator_last_read: 2026-12-09T09:45:00Z
+  1. WP-209 — Reconcile twenty-sixth-continued-tape placement receipts (ready set; closes gym←exec loop through the twenty-seventh user-data hop).
+  2. On pop-os: `git fetch` + rebase onto `integrate/orchestrator-branches`, confirm `trolly-gpu-train.timer` ran after PR #30 merge, and verify `origin/trainer/metrics` exists after the next in-window `--once` slice; host should overwrite this section from `latest.fingerprint.json` when fingerprints change.
+  3. Wire live/public depth tick ingest into `trolly.ticks` if metrics still show sim-only windows (unblocks reward signal vs stub tape; cite new WP if none exists).
+  4. WP-027+ / policy-demo checkpoint path: load latest host checkpoint dir in `execute policy-demo` once `trainer/metrics` reports improving mean_action vs hold (consumes training output in the demo stream path).
+  5. Keep matrix NES as regression gate only; do not schedule matrix-only training chores ahead of stream microstructure.
+- do_not_schedule: cloud-hosted training attempts without `/dev/kfd`; “train longer” without metrics when mean_action vs hold is unknown; duplicate WP-025/206 harness work; matrix-only NES as primary objective.
+- trainer_notes: Stopped per host gate (no ROCm kfd, no Docker, no checkpoint tree). `scripts/read-train-metrics.sh`: no `trainer/metrics` on origin yet. Do not CPU-fake a slice on cloud. Next cloud trainer cron should read metrics when the branch appears and only ship guidance updates unless on pop-os.
