@@ -1,20 +1,37 @@
-# Cursor automations (canonical prompts)
+# Cursor automations (repo-owned instructions)
 
-Copy the **prompt** from the linked file into each automation at [cursor.com/automations](https://cursor.com/automations). Set the **description** (UI subtitle) from the one-liner below.
+Paste each **bootstrap one-liner** into the automation **description** and **prompt** once in [cursor.com/automations](https://cursor.com/automations). After that, edit only the linked `.md` file in git — not the Cursor UI.
 
-| Automation | Runtime | Description (UI) | Prompt file |
-| --- | --- | --- | --- |
-| **Daily workplan orchestrator** (`9ac21594-…`) | Cloud | Schedule feature WPs from `WORKPLAN.md` and fresh **Trainer guidance**. Does **not** train models or run ClickHouse. | [`daily-workplan-orchestrator.md`](daily-workplan-orchestrator.md) |
-| **Training script maintainer** (repurpose old “GPU training” automation) | Cloud | Read `trainer/metrics` + Trainer guidance; commit `train.env`/scripts so the **next pop-os timer run** trains with better knobs. Does **not** run GPU on cloud. | [`training-script-maintainer.md`](training-script-maintainer.md) |
-| **Local GPU trainer** | **pop-os only** (`trolly-gpu-train.timer`) | Train WoLF-PPO slices; ship **Trainer guidance** on ship branch. | [`../trainer-local-gpu-loop.md`](../trainer-local-gpu-loop.md) |
+| Automation | Bootstrap (description **and** prompt) | Canonical instructions (edit in repo) |
+| --- | --- | --- |
+| **Daily workplan orchestrator** | [`daily-workplan-orchestrator.bootstrap.txt`](daily-workplan-orchestrator.bootstrap.txt) | [`daily-workplan-orchestrator.md`](daily-workplan-orchestrator.md) |
+| **Training script maintainer** | [`training-script-maintainer.bootstrap.txt`](training-script-maintainer.bootstrap.txt) | [`training-script-maintainer.md`](training-script-maintainer.md) |
+| **Local GPU trainer** (pop-os only) | [`local-gpu-trainer.bootstrap.txt`](local-gpu-trainer.bootstrap.txt) | [`../trainer-local-gpu-loop.md`](../trainer-local-gpu-loop.md) |
 
-## Do not run training on Cursor Cloud
+## Copy-paste (same text for Description + Prompt)
 
-GPU training belongs on **pop-os** only:
+**Daily workplan orchestrator**
 
-- `systemctl --user start trolly-gpu-train.service`
-- `crates/trolly-gym/scripts/continue-training-locally.sh`
+```
+Instructions live in `docs/automations/daily-workplan-orchestrator.md` — read and follow that file this run.
+```
 
-If a cloud automation still says “train loop (do not skip)” or runs on schedule without `worker=trolly-gpu`, **disable that schedule** or replace the prompt with [`training-script-maintainer.md`](training-script-maintainer.md).
+**Training script maintainer** (repurpose “Continue training locally”)
 
-Loop diagram: [`../gpu-train-orchestration-flow.md`](../gpu-train-orchestration-flow.md).
+```
+Instructions live in `docs/automations/training-script-maintainer.md` — read and follow that file this run.
+```
+
+**Local GPU trainer** (only if you use `agent -p` with an automation; timer usually calls the script directly)
+
+```
+Instructions live in `docs/trainer-local-gpu-loop.md` — read and follow that file this run.
+```
+
+The agent must `git fetch` / open the repo on the branch you configure for the automation (typically `integrate/orchestrator-branches` for orchestrator + script maintainer).
+
+## Do not train on Cursor Cloud
+
+GPU slices run on **pop-os** (`trolly-gpu-train.timer` → `continue-training-locally.sh`). Cloud automations steer via `trainer/metrics` + commits only.
+
+Loop: [`../gpu-train-orchestration-flow.md`](../gpu-train-orchestration-flow.md).

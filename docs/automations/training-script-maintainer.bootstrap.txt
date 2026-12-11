@@ -1,0 +1,1 @@
+Instructions live in `docs/automations/training-script-maintainer.md` — read and follow that file this run.
