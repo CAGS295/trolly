@@ -1,6 +1,6 @@
 # GPU training ↔ orchestration feedback (committed artifacts)
 
-Host cron trains on pop-os; cloud automations edit training tooling on `main` and schedule feature work from the ship branch. **Metrics and decisions flow through git commits**, not ad-hoc chat.
+Host **systemd timer** trains on pop-os; cloud automations edit training tooling on `main` and schedule feature work from the ship branch. Canonical Cursor prompts: [`docs/automations/README.md`](automations/README.md). **Metrics and decisions flow through git commits**, not ad-hoc chat.
 
 ## Diagram
 
