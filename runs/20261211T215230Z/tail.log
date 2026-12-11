@@ -1,0 +1,40 @@
+chown: cannot read directory '/var/lib/clickhouse/access': Permission denied
+chown: cannot read directory '/var/lib/clickhouse/store': Permission denied
+chown: changing ownership of '/var/lib/clickhouse/format_schemas': Operation not permitted
+chown: changing ownership of '/var/lib/clickhouse/': Operation not permitted
+chown: cannot read directory '/var/lib/clickhouse/preprocessed_configs': Permission denied
+chown: changing ownership of '/var/lib/clickhouse/uuid': Operation not permitted
+chown: cannot read directory '/var/lib/clickhouse/flags': Permission denied
+chown: cannot read directory '/var/lib/clickhouse/metadata': Permission denied
+chown: changing ownership of '/var/lib/clickhouse/user_files': Operation not permitted
+chown: changing ownership of '/var/lib/clickhouse/tmp': Operation not permitted
+chown: cannot read directory '/var/lib/clickhouse/data': Permission denied
+chown: cannot read directory '/var/lib/clickhouse/metadata_dropped': Permission denied
+chown: cannot read directory '/var/lib/clickhouse/access': Permission denied
+chown: cannot read directory '/var/lib/clickhouse/store': Permission denied
+chown: changing ownership of '/var/lib/clickhouse/format_schemas': Operation not permitted
+chown: changing ownership of '/var/lib/clickhouse/': Operation not permitted
+chown: cannot read directory '/var/lib/clickhouse/preprocessed_configs': Permission denied
+chown: changing ownership of '/var/lib/clickhouse/uuid': Operation not permitted
+chown: cannot read directory '/var/lib/clickhouse/flags': Permission denied
+chown: cannot read directory '/var/lib/clickhouse/metadata': Permission denied
+chown: changing ownership of '/var/lib/clickhouse/user_files': Operation not permitted
+chown: changing ownership of '/var/lib/clickhouse/tmp': Operation not permitted
+chown: cannot read directory '/var/lib/clickhouse/data': Permission denied
+chown: cannot read directory '/var/lib/clickhouse/metadata_dropped': Permission denied
+chown: cannot read directory '/var/lib/clickhouse/access': Permission denied
+chown: cannot read directory '/var/lib/clickhouse/store': Permission denied
+chown: changing ownership of '/var/lib/clickhouse/format_schemas': Operation not permitted
+chown: changing ownership of '/var/lib/clickhouse/': Operation not permitted
+chown: cannot read directory '/var/lib/clickhouse/preprocessed_configs': Permission denied
+chown: changing ownership of '/var/lib/clickhouse/uuid': Operation not permitted
+chown: cannot read directory '/var/lib/clickhouse/flags': Permission denied
+chown: cannot read directory '/var/lib/clickhouse/metadata': Permission denied
+chown: changing ownership of '/var/lib/clickhouse/user_files': Operation not permitted
+chown: changing ownership of '/var/lib/clickhouse/tmp': Operation not permitted
+chown: cannot read directory '/var/lib/clickhouse/data': Permission denied
+chown: cannot read directory '/var/lib/clickhouse/metadata_dropped': Permission denied
+chown: cannot read directory '/var/lib/clickhouse/access': Permission denied
+chown: cannot read directory '/var/lib/clickhouse/store': Permission denied
+chown: changing ownership of '/var/lib/clickhouse/format_schemas': Operation not permitted
+chown: changing ownership of '/var/lib/clickhouse/': Operation not permitted

@@ -1,0 +1,14 @@
+[
+{"sidecar":"_retired_unit_lot_microstructure/liquid/latest.fingerprint.json","fingerprint":{
+  "weights_sha256": "6812b671051acee9b1596f5068a8e2893a0239287db14656eb9580038e347609",
+  "data_window_sha256": "d5188dece4b1fe65aae2510bcd60bcaff9771bda35195b0718cc1d8d99ed4e5d",
+  "config_sha256": "8f33266cf133bc2ceea5b1ba023ce1ef204b789b4f4b1a03d1794152ae743270",
+  "checkpoint": "checkpoints/gpu_train_orchestrator/microstructure/liquid/latest.safetensors"
+}},
+{"sidecar":"_retired_unit_lot_microstructure/mlp/latest.fingerprint.json","fingerprint":{
+  "weights_sha256": "7f842c61f2c1d411492ea795099f5446a46402f21adf0e404c4704e03e8ced9b",
+  "data_window_sha256": "d5188dece4b1fe65aae2510bcd60bcaff9771bda35195b0718cc1d8d99ed4e5d",
+  "config_sha256": "dbd47f33b508ae1a2a3e645673a1a1075d719905d56fcb62d08adbef7e6cc876",
+  "checkpoint": "checkpoints/gpu_train_orchestrator/microstructure/mlp/latest.safetensors"
+}}
+]

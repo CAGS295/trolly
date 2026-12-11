@@ -1,0 +1,3 @@
+steering: TROLLY_TRAIN_JOBS=microstructure(repo) TROLLY_TRAIN_DURATION_SECS=3600(repo) TROLLY_CHECKPOINT_INTERVAL_SECS=300(repo) TROLLY_TRAIN_DEVICE=auto(host) TROLLY_TRAIN_GPU_MATCH=RX(host)
+starting ClickHouse via docker compose...
+error: ClickHouse is not reachable at http://127.0.0.1:8123 after 180s

@@ -1,0 +1,12 @@
+{
+  "started_at": "2026-12-11T09:00:23-06:00",
+  "ended_at": "2026-12-11T15:52:30-06:00",
+  "mode": "once",
+  "exit_code": 1,
+  "progress_written_this_run": false,
+  "git_head": "835e6667b09ad946c7deff56a3d44d6fd5d6ed75",
+  "git_branch": "cursor/trolly-gpu-training-guidance-2716",
+  "train_env_blob": "bb9a51210348ebd78fa077d7d37ead4701660b0e",
+  "device": "",
+  "steering": "TROLLY_TRAIN_JOBS=microstructure(repo) TROLLY_TRAIN_DURATION_SECS=3600(repo) TROLLY_CHECKPOINT_INTERVAL_SECS=300(repo) TROLLY_TRAIN_DEVICE=auto(host) TROLLY_TRAIN_GPU_MATCH=RX(host)"
+}
