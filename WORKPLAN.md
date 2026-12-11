@@ -3027,7 +3027,7 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
 - [x] **RPI overlay:** `binance-usd-m:RPI:SYMBOL` routing end-to-end, TUI Δ tab, isolation from canonical merge.
 
 ## Trainer guidance
-- generated_at: 2026-12-10T09:01:14+00:00
+- generated_at: 2026-12-11T09:00:58+00:00
 - run: continue-training locally (aborted — not on GPU host)
 - device: n/a (no `/dev/kfd`, no LibTorch probe on this Cursor cloud VM)
 - duration_secs: 0
@@ -3036,17 +3036,17 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
 - fingerprints: weights=n/a data=n/a config=n/a
 - metrics:
   - train_slice: skipped (cloud VM lacks `/dev/kfd`, Docker, and local checkpoint tree)
-  - trainer_metrics_branch: still absent on origin after PR #30 merge (2026-12-09) — pop-os has not run `publish-train-metrics.sh` yet or push failed
+  - trainer_metrics_branch: still absent on origin (verified 2026-12-11 via `scripts/read-train-metrics.sh`) — pop-os must run `publish-train-metrics.sh` after the next `continue-training-locally.sh` slice or fix push credentials
+  - policy_demo_hops: WP-209–WP-211 done on ship branch (twenty-sixth-continued reconcile / mock-wait / live-socket); ready set is WP-212 only
   - pr30_merged: yes (`train.env` 3600s microstructure, re-exec + metrics publisher on ship branch)
-  - mean_action_vs_hold: unknown until first `scripts/read-train-metrics.sh` row (good: mean_action > hold reward on microstructure)
-- vs_broad_goal: The AMD host can train stream-shaped WoLF-PPO checkpoints and load them through `CheckpointPolicy` / `execute policy-demo` offline harnesses (WP-025 done). Policy-demo gym←exec reconcile is through WP-208 (twenty-sixth-continued placement); WP-209 is the next hop. The binding constraint is feedback, not policy math on cloud: weekday GPU slices must publish fingerprints to `trainer/metrics` (or ship-branch guidance from host sidecars) so the orchestrator can steer `train.env` and schedule interface WPs without guessing. Sim-only `trolly.ticks` still limits whether extra GPU hours improve demo-relevant rewards until live/public depth ingest lands.
-- stop_training_until: cloud Cursor cron cannot run real slices — training only on pop-os `trolly-gpu-train.timer`; on the host, none — more microstructure slices are useful once metrics publish proves the loop
+  - mean_action_vs_hold: unknown until first `trainer/metrics` history row (good: mean_action > hold reward on microstructure)
+- vs_broad_goal: Checkpoints from pop-os can load through `CheckpointPolicy` and offline `execute policy-demo` (WP-025). The gym←exec harness now reconciles through twenty-seventh-hop user data (WP-209–211); WP-212 is the next Env step so twenty-eighth-hop actions see post-fill inventory. The binding constraint is still closed-loop feedback: cloud cannot train, and without `trainer/metrics` or fresh `latest.fingerprint.json` the orchestrator cannot tell whether microstructure slices are improving rewards or only burning GPU time. `Env` still uses `reward_stub` until WP-023 lands, so even good weights may not align with demo PnL. Sim-only `trolly.ticks` limits transfer until live/public depth ingest is wired.
+- stop_training_until: cloud Cursor cron cannot run real slices — training only on pop-os `trolly-gpu-train.timer`; on the host, none for slice cadence — more microstructure slices are useful once metrics publish; do not block pop-os timer waiting for WP-212
 - recommended_ready_work:
-  1. WP-209 — Reconcile twenty-sixth-continued-tape placement receipts (ready set; closes gym←exec loop through the twenty-seventh user-data hop).
-  2. On pop-os: `git fetch` + rebase onto `integrate/orchestrator-branches`, confirm `trolly-gpu-train.timer` ran after PR #30 merge, and verify `origin/trainer/metrics` exists after the next in-window `--once` slice; host should overwrite this section from `latest.fingerprint.json` when fingerprints change.
-  3. Wire live/public depth tick ingest into `trolly.ticks` if metrics still show sim-only windows (unblocks reward signal vs stub tape; cite new WP if none exists).
-  4. WP-027+ / policy-demo checkpoint path: load latest host checkpoint dir in `execute policy-demo` once `trainer/metrics` reports improving mean_action vs hold (consumes training output in the demo stream path).
-  5. Keep matrix NES as regression gate only; do not schedule matrix-only training chores ahead of stream microstructure.
-- do_not_schedule: cloud-hosted training attempts without `/dev/kfd`; “train longer” without metrics when mean_action vs hold is unknown; duplicate WP-025/206 harness work; matrix-only NES as primary objective.
-- trainer_notes: Stopped per host gate (no ROCm kfd, no Docker, no checkpoint tree). `scripts/read-train-metrics.sh`: no `trainer/metrics` on origin yet. Do not CPU-fake a slice on cloud. Next cloud trainer cron should read metrics when the branch appears and only ship guidance updates unless on pop-os.
-  - orchestrator_last_read: 2026-12-10T09:08:59Z
+  1. WP-212 — Continue Env after twenty-sixth-continued-tape live fills (only ready todo; steps the harness after twenty-seventh-hop fills so the next `act()` sees updated `q`).
+  2. WP-023 — Replace `reward_stub` with microstructure-aligned market reward so training metrics map to policy-demo inventory scoring.
+  3. On pop-os: rebase onto `integrate/orchestrator-branches`, run `trolly-gpu-train.timer` / `continue-training-locally.sh`, and push `origin/trainer/metrics` plus overwrite this section from `latest.fingerprint.json` when weights change.
+  4. Live/public depth tick ingest into `trolly.ticks` when metrics still show sim-only windows (author WP if none exists).
+  5. After WP-023 + metrics: tighten policy-demo default checkpoint path (WP-025 harness) so orchestrator does not schedule duplicate inference chores.
+- do_not_schedule: cloud-hosted training or CPU-faked slices without `/dev/kfd`; “train longer” without `mean_action_vs_hold` from metrics; re-open WP-209–211; matrix-only NES ahead of stream microstructure; GPU training chores on cloud agents.
+- trainer_notes: Host gate: no `/dev/kfd`, no `checkpoints/gpu_train_orchestrator/`, no local ClickHouse. Clean git on `integrate/orchestrator-branches` after fetch/rebase. Do not fake training success on this VM.

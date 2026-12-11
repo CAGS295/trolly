@@ -10,6 +10,7 @@ Project journal for shipped work. Active backlog lives in [`WORKPLAN.md`](WORKPL
 - Add more exchange providers beyond Binance spot + USDM (stub scaffold landed; full venues remain).
 
 ## change log
++ Trainer guidance (2026-12-11T09:00:58Z): cloud GPU cron stopped on host gate (no `/dev/kfd`/Docker/checkpoints); no new weight fingerprint — orchestrator should run WP-212 and unblock pop-os `trainer/metrics` publish (`mean_action_vs_hold` still unknown).
 + `execute policy-demo`: `--twenty-sixth-continued-user-data-json` matches twenty-seventh-hop receipts / assigned ids; mock `--wait-for-user-data` and live spot/USDM sockets wait again after twenty-sixth-continued-tape REST place (WP-209–WP-211). Trainer guidance generated_at 2026-12-10T09:01:14Z recommended WP-209 (`trainer/metrics` still absent; no new weight fingerprint).
 + Trainer guidance (2026-12-10): cloud GPU cron aborted on host gate (no `/dev/kfd`/Docker/checkpoints); PR #30 merged but `trainer/metrics` not on origin yet — orchestrator should run WP-209 and unblock pop-os metrics publish (no new weight fingerprint this run).
 + `execute policy-demo`: `--twenty-sixth-continued-depth-json` steps the same Env after twenty-fifth-continued-tape live/mock fills so the next act() sees twenty-sixth-hop `q`; twenty-sixth-continued Buy/Sell drain and place through guarded adapters (WP-206–WP-208). Trainer guidance generated_at 2026-12-09T09:04:22Z recommended WP-206.
