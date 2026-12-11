@@ -1,0 +1,1 @@
+Instructions live in `docs/automations/daily-workplan-orchestrator.md` — read and follow that file this run.
