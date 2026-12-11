@@ -1,4 +1,16 @@
 [
+{"sidecar":"microstructure/gaussian_liquid/latest.fingerprint.json","fingerprint":{
+  "weights_sha256": "dbf81657a315b15b9d768031310e1362f46509e44a21d955c0521557adb72687",
+  "data_window_sha256": "45188a149baad818e14e3123157794982dca85944eff99f74ff0ad4bef59167e",
+  "config_sha256": "e428bd155545f27e85c71cc1a587838baac295645b3a8a7499c7ce5e92dc5a19",
+  "checkpoint": "checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid/latest.safetensors"
+}},
+{"sidecar":"microstructure/gaussian_mlp/latest.fingerprint.json","fingerprint":{
+  "weights_sha256": "22792b6fdedc3a8c38c0caac35428616dd26846b8c12ac9c26e42470771343bf",
+  "data_window_sha256": "45188a149baad818e14e3123157794982dca85944eff99f74ff0ad4bef59167e",
+  "config_sha256": "59f907b3263aefa9bd6dc247b08282d512bc21c91f29f96554ec03b3e46ac6dd",
+  "checkpoint": "checkpoints/gpu_train_orchestrator/microstructure/gaussian_mlp/latest.safetensors"
+}},
 {"sidecar":"_retired_unit_lot_microstructure/liquid/latest.fingerprint.json","fingerprint":{
   "weights_sha256": "6812b671051acee9b1596f5068a8e2893a0239287db14656eb9580038e347609",
   "data_window_sha256": "d5188dece4b1fe65aae2510bcd60bcaff9771bda35195b0718cc1d8d99ed4e5d",

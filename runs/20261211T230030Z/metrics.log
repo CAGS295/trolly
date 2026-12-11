@@ -1,0 +1,22 @@
+steering: TROLLY_TRAIN_JOBS=microstructure(repo) TROLLY_TRAIN_DURATION_SECS=3600(repo) TROLLY_CHECKPOINT_INTERVAL_SECS=300(repo) TROLLY_TRAIN_DEVICE=auto(host) TROLLY_TRAIN_GPU_MATCH=RX(host) TROLLY_CLICKHOUSE_WAIT_SECS=180(host)
+ClickHouse reachable at http://127.0.0.1:8123 (after 0s)
+git: warn: uncommitted changes; fetched but skipping rebase so local work is not destroyed
+gpu_train_orchestrator: device=cuda:0 AMD Radeon Graphics gfx1102 (libtorch CUDA API; ROCm/HIP on AMD) spec=auto budget=3240s jobs=["microstructure"] reason=TROLLY_TRAIN_JOBS override checkpoint_interval=300s
+ticks: 68 ch_ok=true inserted+reloaded 68 ticks session=sim-SYNTHUSDT-20261211T160629
+=== microstructure gaussian_mlp 1620s (ladder tanh-Gaussian; do not resume _retired_unit_lot_microstructure) ===
+  checkpoint loss=1.4275 mean_action=15.531 hold=0.000 mean_|q|=1.000 elapsed=300.1s
+  checkpoint loss=1.3845 mean_action=15.529 hold=0.000 mean_|q|=1.000 elapsed=600.1s
+  checkpoint loss=1.4133 mean_action=-16.726 hold=0.000 mean_|q|=0.997 elapsed=900.1s
+  checkpoint loss=1.6403 mean_action=-16.774 hold=0.000 mean_|q|=1.000 elapsed=1200.1s
+  checkpoint loss=1.3426 mean_action=15.531 hold=0.000 mean_|q|=1.000 elapsed=1500.1s
+  done gaussian_mlp updates=54787 mean_action=15.423 vs hold=0.000 mean_|q|=0.993 elapsed=1620.1s
+  fingerprint weights=22792b6fdedc data=45188a149baa
+=== microstructure gaussian_liquid 1620s (ladder tanh-Gaussian; do not resume _retired_unit_lot_microstructure) ===
+  checkpoint loss=1.2930 mean_action=15.514 hold=0.000 mean_|q|=0.999 elapsed=300.3s
+  checkpoint loss=0.8242 mean_action=15.523 hold=0.000 mean_|q|=0.999 elapsed=600.3s
+  checkpoint loss=1.3934 mean_action=15.530 hold=0.000 mean_|q|=1.000 elapsed=900.3s
+  checkpoint loss=1.3938 mean_action=15.531 hold=0.000 mean_|q|=1.000 elapsed=1200.3s
+  checkpoint loss=1.3783 mean_action=15.531 hold=0.000 mean_|q|=1.000 elapsed=1500.4s
+  done gaussian_liquid updates=15143 mean_action=15.531 vs hold=0.000 mean_|q|=1.000 elapsed=1620.3s
+  fingerprint weights=dbf81657a315 data=45188a149baa
+progress: checkpoints/gpu_train_orchestrator/progress.json
