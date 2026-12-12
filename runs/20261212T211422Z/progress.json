@@ -1,0 +1,19 @@
+{
+  "goal": "Close the loop from GPU-trained WoLF-PPO policies to demo/live Binance trading via trolly-stream observations, trolly-strategy actions, and exec-crate order placement/reconcile.",
+  "date": "2026-12-12",
+  "jobs": ["microstructure"],
+  "reason": "TROLLY_TRAIN_JOBS override",
+  "budget_secs": 30,
+  "data_mode": "replay",
+  "ticks_written": 865,
+  "replay_slices": 9,
+  "replay_benchmarks": 3,
+  "replay_tags": {"benchmark":3,"black-swan":5,"flash-crash":2,"liquidity-freeze":2,"live":3,"melt-up-squeeze":1,"normal":1,"recent":3,"sim":6},
+  "clickhouse_ok": true,
+  "data_window": "5184adcaa4249876e59f11c98340527aa4f96dd166e2380172d21e3efee0e5a8",
+  "session_id": "replay:9slices/865ticks",
+  "git_sync": "warn: uncommitted changes; fetched but skipping rebase so local work is not destroyed",
+  "microstructure_mean_action_vs_hold": "316.870/0.000",
+  "benchmark_results": {"gaussian_liquid":[{"slice_id":"bench-black-swan-liquidity-freeze-SYNTHUSDT","symbol":"SYNTHUSDT","tags":["benchmark","black-swan","liquidity-freeze","sim"],"ticks":129,"mean_action_reward":3165.1426,"hold_reward":0.0,"excess_reward":3165.1426,"mean_abs_inventory":1.0,"trades":1,"max_drawdown":145.13257},{"slice_id":"bench-black-swan-flash-crash-SYNTHUSDT","symbol":"SYNTHUSDT","tags":["benchmark","black-swan","flash-crash","sim"],"ticks":129,"mean_action_reward":3758.089,"hold_reward":0.0,"excess_reward":3758.089,"mean_abs_inventory":1.0,"trades":1,"max_drawdown":49.15864},{"slice_id":"bench-normal-baseline-SYNTHUSDT","symbol":"SYNTHUSDT","tags":["benchmark","normal","sim"],"ticks":136,"mean_action_reward":27.675056,"hold_reward":0.0,"excess_reward":27.675056,"mean_abs_inventory":1.0,"trades":1,"max_drawdown":14.169041}],"gaussian_mlp":[{"slice_id":"bench-black-swan-liquidity-freeze-SYNTHUSDT","symbol":"SYNTHUSDT","tags":["benchmark","black-swan","liquidity-freeze","sim"],"ticks":129,"mean_action_reward":-3267.6428,"hold_reward":0.0,"excess_reward":-3267.6428,"mean_abs_inventory":1.0,"trades":1,"max_drawdown":3267.6428},{"slice_id":"bench-black-swan-flash-crash-SYNTHUSDT","symbol":"SYNTHUSDT","tags":["benchmark","black-swan","flash-crash","sim"],"ticks":129,"mean_action_reward":-3860.589,"hold_reward":0.0,"excess_reward":-3860.589,"mean_abs_inventory":1.0,"trades":1,"max_drawdown":3860.589},{"slice_id":"bench-normal-baseline-SYNTHUSDT","symbol":"SYNTHUSDT","tags":["benchmark","normal","sim"],"ticks":136,"mean_action_reward":-40.175056,"hold_reward":0.0,"excess_reward":-40.175056,"mean_abs_inventory":1.0,"trades":1,"max_drawdown":53.329124}]},
+  "fingerprints": [{"weights_sha256":"70cd92cd2b7c8b934156f6d88fc7ff6c94d5b5bfd5d83a7c04e393c0fd11b65e","data_window_sha256":"e0d9cbf4e91937849e46b93cb271b2f2231130e1c2687c69024e4d56ebb7ef90","config_sha256":"f150928929018c2e5e22119c98407eef178a00d263225d729aa76e163334ac31","checkpoint":"checkpoints/gpu_train_orchestrator/microstructure/gaussian_mlp/latest.safetensors"},{"weights_sha256":"edb89eb7024e92601ebf4c19bcb9a5afc95195978954ea43d86d9ea6df3e3a57","data_window_sha256":"e0d9cbf4e91937849e46b93cb271b2f2231130e1c2687c69024e4d56ebb7ef90","config_sha256":"0f9acffadcc4c2b256ef3e62bec047e8d34a27ff20961b9052ec667135a9445a","checkpoint":"checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid/latest.safetensors"}]
+}

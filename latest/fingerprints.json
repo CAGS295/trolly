@@ -1,14 +1,14 @@
 [
 {"sidecar":"microstructure/gaussian_liquid/latest.fingerprint.json","fingerprint":{
-  "weights_sha256": "08cd41bb28fe33af7bb9243a4f53f5753820714bf9c305e626ae85067ed288e1",
-  "data_window_sha256": "8e69e8765a9bf6d186d082e9edbd5ab54241d822681600a797216e28ca9b7f5b",
-  "config_sha256": "e428bd155545f27e85c71cc1a587838baac295645b3a8a7499c7ce5e92dc5a19",
+  "weights_sha256": "edb89eb7024e92601ebf4c19bcb9a5afc95195978954ea43d86d9ea6df3e3a57",
+  "data_window_sha256": "e0d9cbf4e91937849e46b93cb271b2f2231130e1c2687c69024e4d56ebb7ef90",
+  "config_sha256": "0f9acffadcc4c2b256ef3e62bec047e8d34a27ff20961b9052ec667135a9445a",
   "checkpoint": "checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid/latest.safetensors"
 }},
 {"sidecar":"microstructure/gaussian_mlp/latest.fingerprint.json","fingerprint":{
-  "weights_sha256": "3a2ba28f3da8ee164e0e8e24676b37e0f370cdcfb96be6a0d737f3a90e1b9de4",
-  "data_window_sha256": "8e69e8765a9bf6d186d082e9edbd5ab54241d822681600a797216e28ca9b7f5b",
-  "config_sha256": "59f907b3263aefa9bd6dc247b08282d512bc21c91f29f96554ec03b3e46ac6dd",
+  "weights_sha256": "70cd92cd2b7c8b934156f6d88fc7ff6c94d5b5bfd5d83a7c04e393c0fd11b65e",
+  "data_window_sha256": "e0d9cbf4e91937849e46b93cb271b2f2231130e1c2687c69024e4d56ebb7ef90",
+  "config_sha256": "f150928929018c2e5e22119c98407eef178a00d263225d729aa76e163334ac31",
   "checkpoint": "checkpoints/gpu_train_orchestrator/microstructure/gaussian_mlp/latest.safetensors"
 }},
 {"sidecar":"_retired_unit_lot_microstructure/liquid/latest.fingerprint.json","fingerprint":{

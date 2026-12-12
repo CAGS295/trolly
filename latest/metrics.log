@@ -3,20 +3,20 @@ ClickHouse reachable at http://127.0.0.1:8123 (after 0s)
 continue training locally (30s data_mode=replay)
 git: warn: uncommitted changes; fetched but skipping rebase so local work is not destroyed
 gpu_train_orchestrator: device=cuda:0 AMD Radeon Graphics gfx1102 (libtorch CUDA API; ROCm/HIP on AMD) spec=auto budget=30s data_mode=replay jobs=["microstructure"] reason=TROLLY_TRAIN_JOBS override checkpoint_interval=300s
-ticks: 910 ch_ok=true loaded 8 slices (train=5 benchmark=3) total_ticks=910 tags={"benchmark": 3, "black-swan": 5, "flash-crash": 2, "liquidity-freeze": 2, "live": 1, "melt-up-squeeze": 1, "normal": 1, "recent": 2, "sim": 7}
-replay: slices=8 benchmarks=3 total_ticks=910 tags={"benchmark":3,"black-swan":5,"flash-crash":2,"liquidity-freeze":2,"live":1,"melt-up-squeeze":1,"normal":1,"recent":2,"sim":7}
-=== microstructure gaussian_mlp 15s (ladder tanh-Gaussian; replay_slices=8 benchmarks=3; do not resume _retired_unit_lot_microstructure) ===
-  done gaussian_mlp updates=494 mean_action=15.531 vs hold=0.000 mean_|q|=1.000 elapsed=15.1s
-  replay_samples arch=gaussian_mlp updates=494 tags={"black-swan": 458, "flash-crash": 161, "liquidity-freeze": 157, "live": 27, "melt-up-squeeze": 140, "recent": 36, "sim": 467}
-  benchmark arch=gaussian_mlp slice=bench-black-swan-liquidity-freeze-SYNTHUSDT tags=[benchmark,black-swan,liquidity-freeze,sim] ticks=129 mean_action=27.207 hold=0.000 excess=27.207 mean_|q|=1.000 trades=3 max_dd=1.305
-  benchmark arch=gaussian_mlp slice=bench-black-swan-flash-crash-SYNTHUSDT tags=[benchmark,black-swan,flash-crash,sim] ticks=129 mean_action=31.144 hold=0.000 excess=31.144 mean_|q|=1.000 trades=3 max_dd=0.604
-  benchmark arch=gaussian_mlp slice=bench-normal-baseline-SYNTHUSDT tags=[benchmark,normal,sim] ticks=136 mean_action=1.079 hold=0.000 excess=1.079 mean_|q|=1.000 trades=1 max_dd=0.665
-  fingerprint weights=3a2ba28f3da8 data=8e69e8765a9b
-=== microstructure gaussian_liquid 15s (ladder tanh-Gaussian; replay_slices=8 benchmarks=3; do not resume _retired_unit_lot_microstructure) ===
-  done gaussian_liquid updates=139 mean_action=15.531 vs hold=0.000 mean_|q|=1.000 elapsed=15.3s
-  replay_samples arch=gaussian_liquid updates=139 tags={"black-swan": 130, "flash-crash": 48, "liquidity-freeze": 41, "live": 7, "melt-up-squeeze": 41, "recent": 9, "sim": 132}
-  benchmark arch=gaussian_liquid slice=bench-black-swan-liquidity-freeze-SYNTHUSDT tags=[benchmark,black-swan,liquidity-freeze,sim] ticks=129 mean_action=27.205 hold=0.000 excess=27.205 mean_|q|=1.000 trades=4 max_dd=1.305
-  benchmark arch=gaussian_liquid slice=bench-black-swan-flash-crash-SYNTHUSDT tags=[benchmark,black-swan,flash-crash,sim] ticks=129 mean_action=31.143 hold=0.000 excess=31.143 mean_|q|=1.000 trades=4 max_dd=0.604
-  benchmark arch=gaussian_liquid slice=bench-normal-baseline-SYNTHUSDT tags=[benchmark,normal,sim] ticks=136 mean_action=1.079 hold=0.000 excess=1.079 mean_|q|=1.000 trades=2 max_dd=0.665
-  fingerprint weights=08cd41bb28fe data=8e69e8765a9b
+ticks: 865 ch_ok=true loaded 9 slices (train=6 benchmark=3) total_ticks=865 tags={"benchmark": 3, "black-swan": 5, "flash-crash": 2, "liquidity-freeze": 2, "live": 3, "melt-up-squeeze": 1, "normal": 1, "recent": 3, "sim": 6}
+replay: slices=9 benchmarks=3 total_ticks=865 tags={"benchmark":3,"black-swan":5,"flash-crash":2,"liquidity-freeze":2,"live":3,"melt-up-squeeze":1,"normal":1,"recent":3,"sim":6}
+=== microstructure gaussian_mlp 15s (ladder tanh-Gaussian; replay_slices=9 benchmarks=3; do not resume _retired_unit_lot_microstructure) ===
+  done gaussian_mlp updates=493 mean_action=-329.370 vs hold=0.000 mean_|q|=1.000 elapsed=15.1s
+  replay_samples arch=gaussian_mlp updates=493 tags={"black-swan": 422, "flash-crash": 145, "liquidity-freeze": 143, "live": 71, "melt-up-squeeze": 134, "recent": 71, "sim": 422}
+  benchmark arch=gaussian_mlp slice=bench-black-swan-liquidity-freeze-SYNTHUSDT tags=[benchmark,black-swan,liquidity-freeze,sim] ticks=129 mean_action=-3267.643 hold=0.000 excess=-3267.643 mean_|q|=1.000 trades=1 max_dd=3267.643
+  benchmark arch=gaussian_mlp slice=bench-black-swan-flash-crash-SYNTHUSDT tags=[benchmark,black-swan,flash-crash,sim] ticks=129 mean_action=-3860.589 hold=0.000 excess=-3860.589 mean_|q|=1.000 trades=1 max_dd=3860.589
+  benchmark arch=gaussian_mlp slice=bench-normal-baseline-SYNTHUSDT tags=[benchmark,normal,sim] ticks=136 mean_action=-40.175 hold=0.000 excess=-40.175 mean_|q|=1.000 trades=1 max_dd=53.329
+  fingerprint weights=70cd92cd2b7c data=e0d9cbf4e919
+=== microstructure gaussian_liquid 15s (ladder tanh-Gaussian; replay_slices=9 benchmarks=3; do not resume _retired_unit_lot_microstructure) ===
+  done gaussian_liquid updates=139 mean_action=316.870 vs hold=0.000 mean_|q|=1.000 elapsed=15.3s
+  replay_samples arch=gaussian_liquid updates=139 tags={"black-swan": 123, "flash-crash": 49, "liquidity-freeze": 34, "live": 16, "melt-up-squeeze": 40, "recent": 16, "sim": 123}
+  benchmark arch=gaussian_liquid slice=bench-black-swan-liquidity-freeze-SYNTHUSDT tags=[benchmark,black-swan,liquidity-freeze,sim] ticks=129 mean_action=3165.143 hold=0.000 excess=3165.143 mean_|q|=1.000 trades=1 max_dd=145.133
+  benchmark arch=gaussian_liquid slice=bench-black-swan-flash-crash-SYNTHUSDT tags=[benchmark,black-swan,flash-crash,sim] ticks=129 mean_action=3758.089 hold=0.000 excess=3758.089 mean_|q|=1.000 trades=1 max_dd=49.159
+  benchmark arch=gaussian_liquid slice=bench-normal-baseline-SYNTHUSDT tags=[benchmark,normal,sim] ticks=136 mean_action=27.675 hold=0.000 excess=27.675 mean_|q|=1.000 trades=1 max_dd=14.169
+  fingerprint weights=edb89eb7024e data=e0d9cbf4e919
 progress: checkpoints/gpu_train_orchestrator/progress.json
