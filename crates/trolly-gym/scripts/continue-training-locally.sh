@@ -40,6 +40,11 @@ if [[ -z "${TROLLY_SYNCED:-}" ]]; then
   before="$(git hash-object "$SELF" 2>/dev/null || true)"
   sync_repo_with_upstream
   export TROLLY_SYNCED=1
+  EXPECTED_TRAIN_BRANCH="${TROLLY_TRAIN_GIT_BRANCH:-integrate/orchestrator-branches}"
+  cur_branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+  if [[ "$cur_branch" != "$EXPECTED_TRAIN_BRANCH" ]]; then
+    echo "warn: on branch $cur_branch; cloud train.env steering lands on $EXPECTED_TRAIN_BRANCH — checkout with clean tree or set upstream so rebase applies it" >&2
+  fi
   if [[ "$(git hash-object "$SELF" 2>/dev/null || true)" != "$before" ]]; then
     echo "continue-training-locally.sh changed upstream; re-executing" >&2
     exec bash "$SELF" "$@"
