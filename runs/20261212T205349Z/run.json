@@ -1,0 +1,12 @@
+{
+  "started_at": "2026-12-12T14:53:15-06:00",
+  "ended_at": "2026-12-12T14:53:49-06:00",
+  "mode": "--continue",
+  "exit_code": 0,
+  "progress_written_this_run": true,
+  "git_head": "d5415ff29ab3a676cdffb394b2ea68b07ff429cf",
+  "git_branch": "cursor/split-feeder-replay-slices-f8a8",
+  "train_env_blob": "b3c440996735683b94dcccb906f17b810cd0a038",
+  "device": "cuda:0",
+  "steering": "TROLLY_TRAIN_JOBS=microstructure(repo) TROLLY_TRAIN_DURATION_SECS=30(host) TROLLY_CHECKPOINT_INTERVAL_SECS=300(repo) TROLLY_TRAIN_DEVICE=auto(host) TROLLY_TRAIN_GPU_MATCH=RX(host) TROLLY_TRAIN_DATA_MODE=replay(host) TROLLY_REPLAY_TAG_WEIGHTS=black-swan:3.0,live:1.5(repo) TROLLY_REPLAY_RECENT_TICKS=4096(repo) TROLLY_BENCHMARK_TAGS=benchmark(repo) TROLLY_TRAIN_ON_BENCHMARKS=0(repo) TROLLY_ALLOW_SEED_IF_EMPTY=1(repo)"
+}
