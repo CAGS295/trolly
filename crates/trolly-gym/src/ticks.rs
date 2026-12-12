@@ -19,6 +19,198 @@ use crate::observation::{features_from_event, FeatureVector};
 pub const DEFAULT_CLICKHOUSE_URL: &str = "http://127.0.0.1:8123";
 pub const DEFAULT_DATABASE: &str = "trolly";
 pub const DEFAULT_TABLE: &str = "ticks";
+pub const DEFAULT_SLICES_TABLE: &str = "replay_slices";
+
+/// Well-known slice tags for replay weighting and benchmark evaluation.
+pub const TAG_BLACK_SWAN: &str = "black-swan";
+pub const TAG_BENCHMARK: &str = "benchmark";
+pub const TAG_LIVE: &str = "live";
+pub const TAG_SIM: &str = "sim";
+pub const TAG_RECENT: &str = "recent";
+
+/// Normalize slice tags: trim, lowercase, drop empties, sort, deduplicate.
+pub fn normalize_tags<I, S>(tags: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut out: Vec<String> = tags
+        .into_iter()
+        .map(|s| s.as_ref().trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Parse a comma-separated tag list into normalized tags.
+pub fn parse_tag_list(raw: &str) -> Vec<String> {
+    normalize_tags(raw.split(','))
+}
+
+fn default_slice_weight() -> f64 {
+    1.0
+}
+
+/// Metadata tagging a slice of `trolly.ticks` for replay sampling or benchmarking.
+///
+/// Columns match `clickhouse/init.sql` (`trolly.replay_slices`). A slice can
+/// reference ticks by `session_id`, by `[start_ts_ms, end_ts_ms]` for `symbol`,
+/// or both. Tagging slices (e.g. `black-swan`, `flash-crash`, `benchmark`) lets
+/// the replay buffer oversample tail events during training and run repeatable
+/// benchmark evaluations without rewriting historical tick rows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReplaySlice {
+    pub slice_id: String,
+    pub symbol: String,
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default, deserialize_with = "de_i64_flex")]
+    pub start_ts_ms: i64,
+    #[serde(default, deserialize_with = "de_i64_flex")]
+    pub end_ts_ms: i64,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default = "default_slice_weight")]
+    pub weight: f64,
+    #[serde(default, deserialize_with = "de_u8_flex")]
+    pub is_benchmark: u8,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default, deserialize_with = "de_i64_flex")]
+    pub created_at_ms: i64,
+}
+
+impl ReplaySlice {
+    pub fn new(slice_id: impl Into<String>, symbol: impl Into<String>) -> Self {
+        Self {
+            slice_id: slice_id.into(),
+            symbol: symbol.into().trim().to_ascii_uppercase(),
+            session_id: String::new(),
+            start_ts_ms: 0,
+            end_ts_ms: 0,
+            tags: Vec::new(),
+            weight: 1.0,
+            is_benchmark: 0,
+            notes: String::new(),
+            created_at_ms: now_ts_ms(),
+        }
+    }
+
+    pub fn with_session(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = session_id.into();
+        self
+    }
+
+    pub fn with_window(mut self, start_ts_ms: i64, end_ts_ms: i64) -> Self {
+        self.start_ts_ms = start_ts_ms;
+        self.end_ts_ms = end_ts_ms;
+        self
+    }
+
+    pub fn with_tags<I, S>(mut self, tags: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.tags = normalize_tags(tags);
+        if self.has_tag(TAG_BENCHMARK) {
+            self.is_benchmark = 1;
+        }
+        self
+    }
+
+    pub fn with_weight(mut self, weight: f64) -> Self {
+        self.weight = if weight.is_finite() && weight > 0.0 {
+            weight
+        } else {
+            1.0
+        };
+        self
+    }
+
+    pub fn with_benchmark(mut self, is_benchmark: bool) -> Self {
+        self.is_benchmark = u8::from(is_benchmark);
+        if is_benchmark && !self.has_tag(TAG_BENCHMARK) {
+            self.tags.push(TAG_BENCHMARK.into());
+            self.tags = normalize_tags(&self.tags);
+        }
+        self
+    }
+
+    pub fn with_notes(mut self, notes: impl Into<String>) -> Self {
+        self.notes = notes.into();
+        self
+    }
+
+    pub fn has_tag(&self, tag: &str) -> bool {
+        let needle = tag.trim().to_ascii_lowercase();
+        self.tags.iter().any(|t| t.eq_ignore_ascii_case(&needle))
+    }
+
+    pub fn has_any_tag(&self, tags: &[String]) -> bool {
+        tags.iter().any(|t| self.has_tag(t))
+    }
+
+    pub fn is_benchmark_slice(&self) -> bool {
+        self.is_benchmark != 0 || self.has_tag(TAG_BENCHMARK)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.slice_id.trim().is_empty() {
+            return Err("slice_id must not be empty".into());
+        }
+        if self.symbol.trim().is_empty() {
+            return Err("symbol must not be empty".into());
+        }
+        let has_session = !self.session_id.trim().is_empty();
+        let has_window = self.start_ts_ms > 0 || self.end_ts_ms > 0;
+        if !has_session && !has_window {
+            return Err(
+                "slice must specify session_id or a [start_ts_ms, end_ts_ms] time window".into(),
+            );
+        }
+        if has_window && self.end_ts_ms > 0 && self.end_ts_ms < self.start_ts_ms {
+            return Err(format!(
+                "end_ts_ms ({}) must be >= start_ts_ms ({})",
+                self.end_ts_ms, self.start_ts_ms
+            ));
+        }
+        if !self.weight.is_finite() || self.weight <= 0.0 {
+            return Err(format!("weight must be positive and finite, got {}", self.weight));
+        }
+        Ok(())
+    }
+}
+
+fn de_u8_flex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    use serde::de::{self, Visitor};
+    struct V;
+    impl<'de> Visitor<'de> for V {
+        type Value = u8;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("u8, bool, or numeric string")
+        }
+        fn visit_bool<E: de::Error>(self, v: bool) -> Result<u8, E> {
+            Ok(u8::from(v))
+        }
+        fn visit_u64<E: de::Error>(self, v: u64) -> Result<u8, E> {
+            Ok(v.min(u8::MAX as u64) as u8)
+        }
+        fn visit_i64<E: de::Error>(self, v: i64) -> Result<u8, E> {
+            Ok(v.clamp(0, u8::MAX as i64) as u8)
+        }
+        fn visit_str<E: de::Error>(self, v: &str) -> Result<u8, E> {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "true" => Ok(1),
+                "false" => Ok(0),
+                other => other.parse().map_err(E::custom),
+            }
+        }
+    }
+    d.deserialize_any(V)
+}
 
 /// One book/trade tick. Columns match `clickhouse/init.sql`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -262,6 +454,22 @@ impl ClickHouseTicks {
             ORDER BY (symbol, ts_ms, session_id)",
             self.database, self.table
         ))?;
+        self.query(&format!(
+            "CREATE TABLE IF NOT EXISTS {}.{} (
+                slice_id String,
+                symbol LowCardinality(String),
+                session_id String,
+                start_ts_ms Int64,
+                end_ts_ms Int64,
+                tags Array(LowCardinality(String)),
+                weight Float64,
+                is_benchmark UInt8,
+                notes String,
+                created_at_ms Int64
+            ) ENGINE = ReplacingMergeTree(created_at_ms)
+            ORDER BY (slice_id)",
+            self.database, DEFAULT_SLICES_TABLE
+        ))?;
         Ok(())
     }
 
@@ -289,29 +497,223 @@ impl ClickHouseTicks {
              FROM {}.{} WHERE session_id = '{}' ORDER BY ts_ms ASC FORMAT JSONEachRow",
             self.database,
             self.table,
-            session_id.replace('\'', "")
+            sql_escape(session_id)
         );
         parse_json_each_row(&self.query(&q)?)
     }
 
     pub fn query_recent(&self, symbol: &str, limit: usize) -> Result<Vec<TickRow>, String> {
+        self.query_recent_ticks(Some(symbol), limit)
+    }
+
+    /// Query the most recent ticks, optionally filtered by `symbol`, returned oldest-first.
+    pub fn query_recent_ticks(
+        &self,
+        symbol: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<TickRow>, String> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let where_clause = match symbol.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(sym) => format!("WHERE symbol = '{}'", sql_escape(&sym.to_ascii_uppercase())),
+            None => String::new(),
+        };
         let q = format!(
             "SELECT ts_ms, venue, symbol, event_kind, side, price, size, bid, ask, \
              bid_qty, ask_qty, mid, spread, update_id, source, session_id \
-             FROM {}.{} WHERE symbol = '{}' ORDER BY ts_ms DESC LIMIT {} FORMAT JSONEachRow",
-            self.database,
-            self.table,
-            symbol.replace('\'', ""),
-            limit
+             FROM {}.{} {where_clause} ORDER BY ts_ms DESC LIMIT {} FORMAT JSONEachRow",
+            self.database, self.table, limit
         );
         let mut rows = parse_json_each_row(&self.query(&q)?)?;
         rows.reverse();
         Ok(rows)
     }
 
+    /// Query ticks in an inclusive `[start_ts_ms, end_ts_ms]` window for `symbol`.
+    pub fn query_window(
+        &self,
+        symbol: &str,
+        start_ts_ms: i64,
+        end_ts_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<TickRow>, String> {
+        let mut clauses = vec![format!(
+            "symbol = '{}'",
+            sql_escape(&symbol.trim().to_ascii_uppercase())
+        )];
+        if start_ts_ms > 0 {
+            clauses.push(format!("ts_ms >= {start_ts_ms}"));
+        }
+        if end_ts_ms > 0 {
+            clauses.push(format!("ts_ms <= {end_ts_ms}"));
+        }
+        let limit_clause = if limit > 0 {
+            format!(" LIMIT {limit}")
+        } else {
+            String::new()
+        };
+        let q = format!(
+            "SELECT ts_ms, venue, symbol, event_kind, side, price, size, bid, ask, \
+             bid_qty, ask_qty, mid, spread, update_id, source, session_id \
+             FROM {}.{} WHERE {} ORDER BY ts_ms ASC{} FORMAT JSONEachRow",
+            self.database,
+            self.table,
+            clauses.join(" AND "),
+            limit_clause
+        );
+        parse_json_each_row(&self.query(&q)?)
+    }
+
+    /// Query all ticks belonging to a tagged [`ReplaySlice`].
+    pub fn query_slice_ticks(
+        &self,
+        slice: &ReplaySlice,
+        limit: usize,
+    ) -> Result<Vec<TickRow>, String> {
+        slice.validate()?;
+        let mut clauses = Vec::new();
+        if !slice.symbol.trim().is_empty() {
+            clauses.push(format!(
+                "symbol = '{}'",
+                sql_escape(&slice.symbol.trim().to_ascii_uppercase())
+            ));
+        }
+        if !slice.session_id.trim().is_empty() {
+            clauses.push(format!(
+                "session_id = '{}'",
+                sql_escape(slice.session_id.trim())
+            ));
+        }
+        if slice.start_ts_ms > 0 {
+            clauses.push(format!("ts_ms >= {}", slice.start_ts_ms));
+        }
+        if slice.end_ts_ms > 0 {
+            clauses.push(format!("ts_ms <= {}", slice.end_ts_ms));
+        }
+        let limit_clause = if limit > 0 {
+            format!(" LIMIT {limit}")
+        } else {
+            String::new()
+        };
+        let q = format!(
+            "SELECT ts_ms, venue, symbol, event_kind, side, price, size, bid, ask, \
+             bid_qty, ask_qty, mid, spread, update_id, source, session_id \
+             FROM {}.{} WHERE {} ORDER BY ts_ms ASC{} FORMAT JSONEachRow",
+            self.database,
+            self.table,
+            clauses.join(" AND "),
+            limit_clause
+        );
+        parse_json_each_row(&self.query(&q)?)
+    }
+
+    /// Count rows in `trolly.ticks` (optionally filtered by `symbol`).
+    pub fn count_ticks(&self, symbol: Option<&str>) -> Result<u64, String> {
+        let where_clause = match symbol.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(sym) => format!("WHERE symbol = '{}'", sql_escape(&sym.to_ascii_uppercase())),
+            None => String::new(),
+        };
+        let q = format!(
+            "SELECT count() FROM {}.{} {where_clause}",
+            self.database, self.table
+        );
+        let body = self.query(&q)?;
+        body.trim()
+            .parse::<u64>()
+            .map_err(|e| format!("count parse ({e}): {body}"))
+    }
+
+    /// Insert or update a tagged slice definition in `trolly.replay_slices`.
+    pub fn insert_slice(&self, slice: &ReplaySlice) -> Result<(), String> {
+        slice.validate()?;
+        let mut normalized = slice.clone();
+        normalized.symbol = normalized.symbol.trim().to_ascii_uppercase();
+        normalized.tags = normalize_tags(&normalized.tags);
+        if normalized.is_benchmark != 0 && !normalized.has_tag(TAG_BENCHMARK) {
+            normalized.tags.push(TAG_BENCHMARK.into());
+            normalized.tags = normalize_tags(&normalized.tags);
+        } else if normalized.has_tag(TAG_BENCHMARK) {
+            normalized.is_benchmark = 1;
+        }
+        if normalized.created_at_ms <= 0 {
+            normalized.created_at_ms = now_ts_ms();
+        }
+        let body = format!(
+            "{}\n",
+            serde_json::to_string(&normalized).map_err(|e| e.to_string())?
+        );
+        let q = format!(
+            "INSERT INTO {}.{} FORMAT JSONEachRow",
+            self.database, DEFAULT_SLICES_TABLE
+        );
+        http_post_query(&self.url, &q, &body)?;
+        Ok(())
+    }
+
+    /// List tagged slices from `trolly.replay_slices` (deduplicated via `FINAL`).
+    pub fn list_slices(
+        &self,
+        symbol: Option<&str>,
+        tags: &[String],
+        benchmark_only: bool,
+    ) -> Result<Vec<ReplaySlice>, String> {
+        let mut clauses = Vec::new();
+        if let Some(sym) = symbol.map(str::trim).filter(|s| !s.is_empty()) {
+            clauses.push(format!(
+                "symbol = '{}'",
+                sql_escape(&sym.to_ascii_uppercase())
+            ));
+        }
+        let norm_tags = normalize_tags(tags);
+        if !norm_tags.is_empty() {
+            let quoted = norm_tags
+                .iter()
+                .map(|t| format!("'{}'", sql_escape(t)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            clauses.push(format!("hasAny(tags, [{quoted}])"));
+        }
+        if benchmark_only {
+            clauses.push(format!(
+                "(is_benchmark = 1 OR has(tags, '{}'))",
+                TAG_BENCHMARK
+            ));
+        }
+        let where_clause = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", clauses.join(" AND "))
+        };
+        let q = format!(
+            "SELECT slice_id, symbol, session_id, start_ts_ms, end_ts_ms, tags, weight, \
+             is_benchmark, notes, created_at_ms \
+             FROM {}.{} FINAL {where_clause} ORDER BY created_at_ms DESC, slice_id ASC FORMAT JSONEachRow",
+            self.database, DEFAULT_SLICES_TABLE
+        );
+        parse_slice_json_each_row(&self.query(&q)?)
+    }
+
+    /// Fetch a single tagged slice by `slice_id`.
+    pub fn get_slice(&self, slice_id: &str) -> Result<Option<ReplaySlice>, String> {
+        let q = format!(
+            "SELECT slice_id, symbol, session_id, start_ts_ms, end_ts_ms, tags, weight, \
+             is_benchmark, notes, created_at_ms \
+             FROM {}.{} FINAL WHERE slice_id = '{}' LIMIT 1 FORMAT JSONEachRow",
+            self.database,
+            DEFAULT_SLICES_TABLE,
+            sql_escape(slice_id)
+        );
+        Ok(parse_slice_json_each_row(&self.query(&q)?)?.into_iter().next())
+    }
+
     pub fn query(&self, sql: &str) -> Result<String, String> {
         http_post_query(&self.url, sql, "")
     }
+}
+
+fn sql_escape(raw: &str) -> String {
+    raw.replace('\\', "\\\\").replace('\'', "\\'")
 }
 
 fn parse_json_each_row(body: &str) -> Result<Vec<TickRow>, String> {
@@ -324,6 +726,18 @@ fn parse_json_each_row(body: &str) -> Result<Vec<TickRow>, String> {
         rows.push(serde_json::from_str(line).map_err(|e| format!("tick json: {e}: {line}"))?);
     }
     Ok(rows)
+}
+
+fn parse_slice_json_each_row(body: &str) -> Result<Vec<ReplaySlice>, String> {
+    let mut slices = Vec::new();
+    for line in body.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        slices.push(serde_json::from_str(line).map_err(|e| format!("slice json: {e}: {line}"))?);
+    }
+    Ok(slices)
 }
 
 fn http_get(url: &str) -> Result<String, String> {
@@ -541,5 +955,85 @@ mod tests {
         let b = TickTape::new(vec![row]).window_hash();
         assert_eq!(a, b);
         assert_eq!(a.len(), 64);
+    }
+
+    #[test]
+    fn replay_slice_normalizes_tags_and_validates() {
+        let slice = ReplaySlice::new("bs-2026", "btcusdt")
+            .with_window(1000, 2000)
+            .with_tags([" Black-Swan ", "BENCHMARK", "black-swan", ""])
+            .with_weight(3.5)
+            .with_notes("flash crash");
+        assert_eq!(slice.symbol, "BTCUSDT");
+        assert_eq!(slice.tags, vec!["benchmark", "black-swan"]);
+        assert!(slice.is_benchmark_slice());
+        assert!(slice.has_tag("BLACK-SWAN"));
+        assert!(slice.validate().is_ok());
+
+        let invalid = ReplaySlice::new("empty-range", "BTCUSDT");
+        assert!(invalid.validate().is_err());
+
+        let inverted = ReplaySlice::new("bad-window", "BTCUSDT").with_window(2000, 1000);
+        assert!(inverted.validate().is_err());
+    }
+
+    #[test]
+    fn replay_slice_json_roundtrips_with_string_ints() {
+        let raw = r#"{"slice_id":"bs-1","symbol":"BTCUSDT","session_id":"s1","start_ts_ms":"100","end_ts_ms":"200","tags":["black-swan"],"weight":3.0,"is_benchmark":"1","notes":"crash","created_at_ms":"999"}"#;
+        let parsed: ReplaySlice = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.slice_id, "bs-1");
+        assert_eq!(parsed.start_ts_ms, 100);
+        assert_eq!(parsed.end_ts_ms, 200);
+        assert!(parsed.is_benchmark_slice());
+        assert_eq!(parsed.created_at_ms, 999);
+    }
+
+    #[test]
+    fn mock_clickhouse_insert_and_list_slices() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let expected = ReplaySlice::new("bs-crash", "BTCUSDT")
+            .with_session("sess-crash")
+            .with_tags([TAG_BLACK_SWAN, TAG_BENCHMARK])
+            .with_weight(4.0);
+        let expected_json = serde_json::to_string(&expected).unwrap();
+
+        let handle = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body = if req.contains("SELECT%20slice_id") {
+                    format!("{expected_json}\n")
+                } else {
+                    String::new()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let client = ClickHouseTicks {
+            url: format!("http://{addr}"),
+            database: DEFAULT_DATABASE.into(),
+            table: DEFAULT_TABLE.into(),
+        };
+        client.insert_slice(&expected).unwrap();
+        let listed = client
+            .list_slices(Some("BTCUSDT"), &[TAG_BLACK_SWAN.into()], true)
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].slice_id, "bs-crash");
+        assert!(listed[0].is_benchmark_slice());
+        handle.join().unwrap();
     }
 }
