@@ -112,19 +112,20 @@ systemctl --user list-timers 'trolly-*'
 
 | Variable | Job | Purpose |
 | --- | --- | --- |
-| `TROLLY_FEED_SOURCE` | Feeder | `binance-spot`, `binance-usdm`, `sim`, or `black-swan` |
-| `TROLLY_FEED_SYMBOLS` | Feeder | Comma-separated symbols (default `BTCUSDT`) |
-| `TROLLY_FEED_DURATION_SECS` | Feeder | Poll window per timer run (default `60`) |
-| `TROLLY_FEED_INTERVAL_MS` | Feeder | Poll cadence in ms (default `1000`) |
+| `TROLLY_FEED_SOURCE` | Feeder | `binance-spot-ws` (multiplexed WS via `MonitorMultiplexor`), `binance-spot`, `binance-usdm`, `sim`, or `black-swan` |
+| `TROLLY_FEED_SYMBOLS` | Feeder | Comma-separated symbols (default 16-pair market basket in `train.env`: stables, blue-chip L1s, zero-fee USDC/FDUSD, `ETHBTC`, memes, infra, DeFi, `PAXGUSDT`) |
+| `TROLLY_FEED_DURATION_SECS` | Feeder | Stream/poll window per timer run (default `60`) |
+| `TROLLY_FEED_INTERVAL_MS` | Feeder | Per-symbol write throttle / poll cadence in ms (default `1000`) |
 | `TROLLY_FEED_AUTO_TAG_BLACK_SWAN` | Feeder | Auto-register `black-swan` slice on shock/spread blowout (`1`) |
 | `TROLLY_BLACK_SWAN_RETURN_BPS` | Feeder | Mid range threshold in bps for auto-tagging (default `300`) |
 | `TROLLY_BLACK_SWAN_SPREAD_BPS` | Feeder | Spread threshold in bps for auto-tagging (default `50`) |
 | `TROLLY_FEED_SEED_BLACK_SWAN` | Feeder | Idempotently seed baseline black-swan + benchmark slices (`1`) |
 | `TROLLY_TRAIN_DATA_MODE` | Trainer | `replay` (default; read-only ClickHouse buffer) or `legacy-sim` |
-| `TROLLY_REPLAY_SYMBOL` | Trainer | Optional symbol filter for replay slices (empty = all) |
+| `TROLLY_REPLAY_SYMBOL` | Trainer | Optional symbol filter for replay slices (empty = load per-symbol across all pairs) |
 | `TROLLY_REPLAY_TAGS` | Trainer | Optional required tags filter for training slices |
 | `TROLLY_REPLAY_TAG_WEIGHTS` | Trainer | Tag multipliers, e.g. `black-swan:3.0,live:1.5` |
-| `TROLLY_REPLAY_RECENT_TICKS` | Trainer | Rolling recent ticks loaded from `trolly.ticks` (default `4096`) |
+| `TROLLY_REPLAY_RECENT_TICKS` | Trainer | Total recent tick budget split per symbol across all stored pairs (default `8192`, min `256`/symbol) |
+| `TROLLY_REPLAY_BALANCE_BY_SYMBOL` | Trainer | Normalize per-slice sampling weight by symbol slice count (`1` default) so every pair gets balanced updates |
 | `TROLLY_BENCHMARK_TAGS` | Trainer | Tags treated as held-out benchmarks (default `benchmark`) |
 | `TROLLY_TRAIN_ON_BENCHMARKS` | Trainer | `0` keeps benchmarks held-out (default); `1` includes in training |
 | `TROLLY_ALLOW_SEED_IF_EMPTY` | Trainer | Seed baseline slices if ClickHouse has 0 trainable ticks (`1` in `train.env`) |

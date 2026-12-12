@@ -82,6 +82,7 @@ FEED_ENV_KEYS=(
   TROLLY_FEED_SEED_BLACK_SWAN
   TROLLY_FEED_SEED_SYMBOL
   TROLLY_BINANCE_REST_URL
+  TROLLY_BINANCE_WS_URL
 )
 load_feed_env() {
   local file="$ROOT/crates/trolly-gym/train.env" line key val

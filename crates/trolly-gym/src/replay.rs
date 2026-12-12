@@ -523,6 +523,10 @@ pub struct SliceSamplingPolicy {
     pub benchmark_tags: Vec<String>,
     /// When `false` (default), benchmark slices are held out of training updates.
     pub train_on_benchmarks: bool,
+    /// When `true` (default), normalize per-slice sampling weight by the number of
+    /// training slices sharing the same `symbol` so high-session pairs cannot drown
+    /// out quieter pairs while still honoring tag multipliers.
+    pub balance_by_symbol: bool,
 }
 
 impl Default for SliceSamplingPolicy {
@@ -532,6 +536,7 @@ impl Default for SliceSamplingPolicy {
             required_tags: Vec::new(),
             benchmark_tags: vec![TAG_BENCHMARK.into()],
             train_on_benchmarks: false,
+            balance_by_symbol: true,
         }
     }
 }
@@ -568,6 +573,7 @@ pub struct ReplayBufferSummary {
     pub benchmark_slices: usize,
     pub total_ticks: usize,
     pub tag_counts: BTreeMap<String, usize>,
+    pub symbol_counts: BTreeMap<String, usize>,
     pub benchmark_ids: Vec<String>,
 }
 
@@ -686,13 +692,38 @@ impl TickSliceReplayBuffer {
         base * tag_mult
     }
 
-    /// Sample one training slice proportional to [`Self::effective_weight`].
+    /// Sample one training slice proportional to [`Self::effective_weight`]
+    /// (optionally balanced across symbols when `policy.balance_by_symbol` is true).
     pub fn sample_train(&self, rng_state: &mut u64) -> Option<&TaggedTickSlice> {
         let pool = self.train_slices();
         if pool.is_empty() {
             return None;
         }
-        let weights: Vec<f64> = pool.iter().map(|s| self.effective_weight(s)).collect();
+        let symbol_counts: BTreeMap<&str, usize> = if self.policy.balance_by_symbol {
+            let mut counts = BTreeMap::new();
+            for s in &pool {
+                *counts.entry(s.symbol.as_str()).or_insert(0) += 1;
+            }
+            counts
+        } else {
+            BTreeMap::new()
+        };
+        let weights: Vec<f64> = pool
+            .iter()
+            .map(|s| {
+                let w = self.effective_weight(s);
+                if self.policy.balance_by_symbol {
+                    let denom = symbol_counts
+                        .get(s.symbol.as_str())
+                        .copied()
+                        .unwrap_or(1)
+                        .max(1) as f64;
+                    w / denom
+                } else {
+                    w
+                }
+            })
+            .collect();
         let total: f64 = weights.iter().sum();
         if total <= 0.0 || !total.is_finite() {
             return Some(pool[0]);
@@ -754,9 +785,11 @@ impl TickSliceReplayBuffer {
 
     pub fn summary(&self) -> ReplayBufferSummary {
         let mut tag_counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut symbol_counts: BTreeMap<String, usize> = BTreeMap::new();
         let mut total_ticks = 0usize;
         for s in &self.slices {
             total_ticks += s.tape.len();
+            *symbol_counts.entry(s.symbol.clone()).or_insert(0) += 1;
             for tag in &s.tags {
                 *tag_counts.entry(tag.clone()).or_insert(0) += 1;
             }
@@ -773,6 +806,7 @@ impl TickSliceReplayBuffer {
             benchmark_slices: benchmark_ids.len(),
             total_ticks,
             tag_counts,
+            symbol_counts,
             benchmark_ids,
         }
     }
@@ -899,6 +933,7 @@ mod tests {
             required_tags: Vec::new(),
             benchmark_tags: vec!["benchmark".into()],
             train_on_benchmarks: false,
+            balance_by_symbol: true,
         };
         let mut buf = TickSliceReplayBuffer::new(policy);
         buf.push(
@@ -958,5 +993,44 @@ mod tests {
                 .with_tags(["live", "black-swan"]),
         );
         assert_ne!(a.data_window_hash(), c.data_window_hash());
+    }
+
+    #[test]
+    fn slice_replay_buffer_balances_sampling_across_symbols() {
+        let mut buf = TickSliceReplayBuffer::new(SliceSamplingPolicy::default());
+        for i in 0..10 {
+            buf.push(
+                TaggedTickSlice::new(
+                    format!("btc-{i}"),
+                    "BTCUSDT",
+                    make_dummy_tape(&format!("btc-{i}"), 16, 50_000.0),
+                )
+                .with_tags(["live"])
+                .with_weight(1.0),
+            );
+        }
+        buf.push(
+            TaggedTickSlice::new("paxg-0", "PAXGUSDT", make_dummy_tape("paxg-0", 16, 3700.0))
+                .with_tags(["live"])
+                .with_weight(1.0),
+        );
+
+        let summary = buf.summary();
+        assert_eq!(summary.symbol_counts.get("BTCUSDT"), Some(&10));
+        assert_eq!(summary.symbol_counts.get("PAXGUSDT"), Some(&1));
+
+        let mut rng = 77u64;
+        let mut paxg_picks = 0usize;
+        for _ in 0..200 {
+            let s = buf.sample_train(&mut rng).unwrap();
+            if s.symbol == "PAXGUSDT" {
+                paxg_picks += 1;
+            }
+        }
+        // With balance_by_symbol=true, 10 BTC slices and 1 PAXG slice share ~50/50 probability.
+        assert!(
+            (70..=130).contains(&paxg_picks),
+            "expected ~100/200 balanced PAXGUSDT picks, got {paxg_picks}/200"
+        );
     }
 }

@@ -285,6 +285,7 @@ struct PreparedTrainData {
     clickhouse_ok: bool,
     note: String,
     tags_json: String,
+    symbols_json: String,
     slices_count: usize,
     benchmarks_count: usize,
 }
@@ -295,6 +296,8 @@ fn prepare_data(data_mode: TrainDataMode) -> Result<PreparedTrainData, String> {
             let cfg = ReplayLoadConfig::from_env();
             let prep = prepare_replay_training(&cfg)?;
             let tags_json = serde_json::to_string(&prep.summary.tag_counts)
+                .unwrap_or_else(|_| "{}".into());
+            let symbols_json = serde_json::to_string(&prep.summary.symbol_counts)
                 .unwrap_or_else(|_| "{}".into());
             Ok(PreparedTrainData {
                 ticks_loaded: prep.summary.total_ticks,
@@ -308,6 +311,7 @@ fn prepare_data(data_mode: TrainDataMode) -> Result<PreparedTrainData, String> {
                 clickhouse_ok: prep.clickhouse_ok,
                 note: prep.note,
                 tags_json,
+                symbols_json,
                 buffer: prep.buffer,
             })
         }
@@ -323,6 +327,8 @@ fn prepare_data(data_mode: TrainDataMode) -> Result<PreparedTrainData, String> {
             let summary = buffer.summary();
             let tags_json =
                 serde_json::to_string(&summary.tag_counts).unwrap_or_else(|_| "{}".into());
+            let symbols_json =
+                serde_json::to_string(&summary.symbol_counts).unwrap_or_else(|_| "{}".into());
             Ok(PreparedTrainData {
                 ticks_loaded: prep.ticks_written,
                 slices_count: summary.total_slices,
@@ -332,6 +338,7 @@ fn prepare_data(data_mode: TrainDataMode) -> Result<PreparedTrainData, String> {
                 clickhouse_ok: prep.clickhouse_ok,
                 note: prep.note,
                 tags_json,
+                symbols_json,
                 buffer,
             })
         }
@@ -370,8 +377,8 @@ fn train_window(
         prep.ticks_loaded, prep.clickhouse_ok, prep.note
     );
     println!(
-        "replay: slices={} benchmarks={} total_ticks={} tags={}",
-        prep.slices_count, prep.benchmarks_count, prep.ticks_loaded, prep.tags_json
+        "replay: slices={} benchmarks={} total_ticks={} symbols={} tags={}",
+        prep.slices_count, prep.benchmarks_count, prep.ticks_loaded, prep.symbols_json, prep.tags_json
     );
 
     let mut extras = vec![
@@ -380,6 +387,7 @@ fn train_window(
         ("ticks_written", prep.ticks_loaded.to_string()),
         ("replay_slices", prep.slices_count.to_string()),
         ("replay_benchmarks", prep.benchmarks_count.to_string()),
+        ("replay_symbols", prep.symbols_json.clone()),
         ("replay_tags", prep.tags_json.clone()),
         ("clickhouse_ok", prep.clickhouse_ok.to_string()),
         ("data_window", prep.data_window.clone()),
@@ -602,9 +610,10 @@ fn train_microstructure(
             start.elapsed().as_secs_f64()
         );
         println!(
-            "  replay_samples arch={arch_name} updates={} tags={:?}",
+            "  replay_samples arch={arch_name} updates={} tags={:?} symbols={:?}",
             session.update_count,
-            session.tag_sample_counts()
+            session.tag_sample_counts(),
+            session.symbol_sample_counts()
         );
         let benchmarks = session.evaluate_benchmarks();
         for b in &benchmarks {

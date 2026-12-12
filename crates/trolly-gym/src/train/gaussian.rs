@@ -526,6 +526,7 @@ pub struct GaussianMicrostructureTrainSession {
     replay_buffer: Option<TickSliceReplayBuffer>,
     rng_state: u64,
     tag_sample_counts: BTreeMap<String, usize>,
+    symbol_sample_counts: BTreeMap<String, usize>,
     pub update_count: usize,
 }
 
@@ -549,6 +550,7 @@ impl GaussianMicrostructureTrainSession {
             replay_buffer: config.replay_buffer.clone(),
             rng_state: config.sim.seed.wrapping_add(0x517C_C1B7_2722_0A95),
             tag_sample_counts: BTreeMap::new(),
+            symbol_sample_counts: BTreeMap::new(),
             update_count: 0,
         }
     }
@@ -580,11 +582,20 @@ impl GaussianMicrostructureTrainSession {
         &self.tag_sample_counts
     }
 
+    /// Number of training updates sampled from slices for each pair symbol.
+    pub fn symbol_sample_counts(&self) -> &BTreeMap<String, usize> {
+        &self.symbol_sample_counts
+    }
+
     pub fn train_step(&mut self) -> (TrainMetrics, MicrostructureStats) {
         let mut sim = if let Some(buf) = &self.replay_buffer {
             if let Some((slice, window_tape)) =
                 buf.sample_train_window(self.sim_config.episode_steps + 1, &mut self.rng_state)
             {
+                *self
+                    .symbol_sample_counts
+                    .entry(slice.symbol.clone())
+                    .or_insert(0) += 1;
                 for tag in &slice.tags {
                     *self.tag_sample_counts.entry(tag.clone()).or_insert(0) += 1;
                 }

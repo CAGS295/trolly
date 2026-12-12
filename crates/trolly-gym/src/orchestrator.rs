@@ -134,13 +134,14 @@ impl Default for ReplayLoadConfig {
     fn default() -> Self {
         Self {
             symbol: None,
-            recent_ticks: 4096,
+            recent_ticks: 8192,
             max_ticks_per_slice: 8192,
             policy: SliceSamplingPolicy {
                 tag_weights: parse_tag_weights("black-swan:3.0,live:1.5"),
                 required_tags: Vec::new(),
                 benchmark_tags: vec![TAG_BENCHMARK.into()],
                 train_on_benchmarks: false,
+                balance_by_symbol: true,
             },
             allow_seed_if_empty: false,
         }
@@ -181,6 +182,10 @@ impl ReplayLoadConfig {
         if let Ok(raw) = std::env::var("TROLLY_TRAIN_ON_BENCHMARKS") {
             cfg.policy.train_on_benchmarks =
                 raw.trim() == "1" || raw.eq_ignore_ascii_case("true");
+        }
+        if let Ok(raw) = std::env::var("TROLLY_REPLAY_BALANCE_BY_SYMBOL") {
+            cfg.policy.balance_by_symbol =
+                !(raw.trim() == "0" || raw.eq_ignore_ascii_case("false"));
         }
         if let Ok(raw) = std::env::var("TROLLY_ALLOW_SEED_IF_EMPTY") {
             cfg.allow_seed_if_empty =
@@ -302,9 +307,24 @@ fn load_replay_once(
     }
 
     // 2. Load recent ticks from `trolly.ticks` (fed continuously by `tick_feeder`).
+    //    When no single symbol filter is set, query per distinct symbol so
+    //    high-frequency pairs cannot starve quieter pairs out of the replay buffer.
     if config.recent_ticks > 0 {
-        let recent_rows =
-            client.query_recent_ticks(config.symbol.as_deref(), config.recent_ticks)?;
+        let mut recent_rows = Vec::new();
+        if let Some(sym) = config.symbol.as_deref() {
+            recent_rows = client.query_recent_ticks(Some(sym), config.recent_ticks)?;
+        } else {
+            let symbols = client.list_symbols().unwrap_or_default();
+            if symbols.is_empty() {
+                recent_rows = client.query_recent_ticks(None, config.recent_ticks)?;
+            } else {
+                let per_symbol = (config.recent_ticks / symbols.len()).max(256);
+                for sym in symbols {
+                    let mut rows = client.query_recent_ticks(Some(&sym), per_symbol)?;
+                    recent_rows.append(&mut rows);
+                }
+            }
+        }
         for slice in group_recent_rows_into_slices(recent_rows, &claimed_sessions) {
             buffer.push(slice);
         }
@@ -313,11 +333,12 @@ fn load_replay_once(
     let summary = buffer.summary();
     let data_window = buffer.data_window_hash();
     let note = format!(
-        "loaded {} slices (train={} benchmark={}) total_ticks={} tags={:?}",
+        "loaded {} slices (train={} benchmark={}) total_ticks={} symbols={} tags={:?}",
         summary.total_slices,
         summary.train_slices,
         summary.benchmark_slices,
         summary.total_ticks,
+        summary.symbol_counts.len(),
         summary.tag_counts
     );
     Ok(ReplayTrainPrep {

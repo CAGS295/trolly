@@ -641,6 +641,40 @@ impl ClickHouseTicks {
             .map_err(|e| format!("count parse ({e}): {body}"))
     }
 
+    /// List distinct symbols currently stored in `trolly.ticks` (sorted).
+    pub fn list_symbols(&self) -> Result<Vec<String>, String> {
+        let q = format!(
+            "SELECT DISTINCT symbol FROM {}.{} ORDER BY symbol ASC FORMAT TabSeparated",
+            self.database, self.table
+        );
+        let body = self.query(&q)?;
+        Ok(body
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_uppercase())
+            .collect())
+    }
+
+    /// Count rows per symbol in `trolly.ticks`.
+    pub fn count_ticks_by_symbol(&self) -> Result<std::collections::BTreeMap<String, u64>, String> {
+        let q = format!(
+            "SELECT symbol, count() FROM {}.{} GROUP BY symbol ORDER BY symbol ASC FORMAT TabSeparated",
+            self.database, self.table
+        );
+        let body = self.query(&q)?;
+        let mut counts = std::collections::BTreeMap::new();
+        for line in body.lines() {
+            let mut parts = line.trim().split('\t');
+            if let (Some(sym), Some(raw_cnt)) = (parts.next(), parts.next()) {
+                if let Ok(cnt) = raw_cnt.trim().parse::<u64>() {
+                    counts.insert(sym.trim().to_ascii_uppercase(), cnt);
+                }
+            }
+        }
+        Ok(counts)
+    }
+
     /// Insert or update a tagged slice definition in `trolly.replay_slices`.
     pub fn insert_slice(&self, slice: &ReplaySlice) -> Result<(), String> {
         slice.validate()?;

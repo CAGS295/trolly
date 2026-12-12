@@ -61,8 +61,8 @@ fn print_help() {
          probe\n\
            Check ClickHouse connectivity, ensure schema, and print tick + slice counts.\n\
          \n\
-         feed [--source binance-spot|binance-usdm|sim|black-swan]\n\
-              [--symbols BTCUSDT,ETHUSDT] [--duration-secs 60] [--interval-ms 1000]\n\
+         feed [--source binance-spot-ws|binance-spot|binance-usdm|sim|black-swan]\n\
+              [--symbols BTCUSDT,ETHUSDT,...] [--duration-secs 60] [--interval-ms 1000]\n\
               [--steps 128] [--tags t1,t2] [--weight 1.0] [--benchmark]\n\
               [--notes text] [--no-auto-black-swan] [--binance-base-url url]\n\
            Ingest ticks into trolly.ticks and register tagged/anomaly slices.\n\
@@ -82,7 +82,7 @@ fn print_help() {
               TROLLY_FEED_DURATION_SECS TROLLY_FEED_INTERVAL_MS TROLLY_FEED_SIM_STEPS\n\
               TROLLY_FEED_TAGS TROLLY_FEED_AUTO_TAG_BLACK_SWAN\n\
               TROLLY_BLACK_SWAN_RETURN_BPS TROLLY_BLACK_SWAN_SPREAD_BPS\n\
-              TROLLY_BINANCE_REST_URL"
+              TROLLY_BINANCE_REST_URL TROLLY_BINANCE_WS_URL"
     );
 }
 
@@ -90,6 +90,7 @@ fn cmd_probe() -> Result<(), String> {
     let ch = require_clickhouse_reachable()?;
     ch.ensure_schema()?;
     let total_ticks = ch.count_ticks(None)?;
+    let by_symbol = ch.count_ticks_by_symbol().unwrap_or_default();
     let slices = ch.list_slices(None, &[], false)?;
     let mut by_tag: BTreeMap<String, usize> = BTreeMap::new();
     let mut benchmarks = 0usize;
@@ -102,7 +103,11 @@ fn cmd_probe() -> Result<(), String> {
         }
     }
     println!("clickhouse: {} ok", ch.url);
-    println!("ticks: total={total_ticks}");
+    println!(
+        "ticks: total={total_ticks} symbols={} by_symbol={:?}",
+        by_symbol.len(),
+        by_symbol
+    );
     println!(
         "slices: total={} benchmarks={} tags={:?}",
         slices.len(),
@@ -120,7 +125,7 @@ fn cmd_feed(args: &[String]) -> Result<(), String> {
             "--source" => {
                 let raw = next_arg(args, &mut i, "--source")?;
                 cfg.source = FeedSource::parse(&raw)
-                    .ok_or_else(|| format!("unknown --source '{raw}' (expected binance-spot|binance-usdm|sim|black-swan)"))?;
+                    .ok_or_else(|| format!("unknown --source '{raw}' (expected binance-spot-ws|binance-spot|binance-usdm|sim|black-swan)"))?;
             }
             "--symbols" | "--symbol" => {
                 let raw = next_arg(args, &mut i, "--symbols")?;
@@ -173,9 +178,11 @@ fn cmd_feed(args: &[String]) -> Result<(), String> {
     let ch = ensure_local_clickhouse()?;
     let report = run_feed_once(&ch, &cfg)?;
     println!(
-        "feed: source={} ticks_inserted={} slices_registered={:?} auto_black_swan={:?} poll_errors={}",
+        "feed: source={} ticks_inserted={} symbols={} per_symbol={:?} slices_registered={:?} auto_black_swan={:?} poll_errors={}",
         report.source,
         report.ticks_inserted,
+        report.per_symbol_counts.len(),
+        report.per_symbol_counts,
         report.slices_registered,
         report.auto_tagged_black_swan,
         report.poll_errors
