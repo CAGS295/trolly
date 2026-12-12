@@ -92,6 +92,13 @@ cargo run -p trolly-gym --bin tick_feeder -- slices --benchmark-only
 ## Installing Both Systemd User Timers on pop-os
 
 ```bash
+# Install/update both timers and run an end-to-end feeder + 30s GPU trainer sanity check:
+crates/trolly-gym/scripts/install-systemd-timers.sh --sanity-check
+```
+
+Or manually:
+
+```bash
 mkdir -p ~/.config/systemd/user
 cp crates/trolly-gym/systemd/trolly-tick-feeder.* ~/.config/systemd/user/
 cp crates/trolly-gym/systemd/trolly-gpu-train.* ~/.config/systemd/user/
