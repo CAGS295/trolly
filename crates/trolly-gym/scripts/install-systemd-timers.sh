@@ -60,6 +60,12 @@ if [[ "$SANITY_CHECK" == "1" ]]; then
 
   echo
   echo "=== Sanity check 3/3: GPU trainer replay-buffer slice (${TROLLY_SANITY_TRAIN_SECS:-30}s) ==="
+  if [[ -f "$ROOT/.env.gpu" ]]; then
+    set -a
+    # shellcheck disable=SC1091
+    source "$ROOT/.env.gpu"
+    set +a
+  fi
   TROLLY_TRAIN_DURATION_SECS="${TROLLY_SANITY_TRAIN_SECS:-30}" \
     TROLLY_TRAIN_DATA_MODE=replay \
     "$SCRIPTS/continue-training-locally.sh" --continue
