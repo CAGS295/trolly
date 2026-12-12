@@ -1,22 +1,22 @@
-steering: TROLLY_TRAIN_JOBS=microstructure(repo) TROLLY_TRAIN_DURATION_SECS=30(host) TROLLY_CHECKPOINT_INTERVAL_SECS=300(repo) TROLLY_TRAIN_DEVICE=auto(host) TROLLY_TRAIN_GPU_MATCH=RX(host) TROLLY_TRAIN_DATA_MODE=replay(host) TROLLY_REPLAY_TAG_WEIGHTS=black-swan:3.0,live:1.5(repo) TROLLY_REPLAY_RECENT_TICKS=4096(repo) TROLLY_BENCHMARK_TAGS=benchmark(repo) TROLLY_TRAIN_ON_BENCHMARKS=0(repo) TROLLY_ALLOW_SEED_IF_EMPTY=1(repo)
+steering: TROLLY_TRAIN_JOBS=microstructure(repo) TROLLY_TRAIN_DURATION_SECS=30(host) TROLLY_CHECKPOINT_INTERVAL_SECS=300(repo) TROLLY_TRAIN_DEVICE=auto(host) TROLLY_TRAIN_GPU_MATCH=RX(host) TROLLY_TRAIN_DATA_MODE=replay(host) TROLLY_REPLAY_TAG_WEIGHTS=black-swan:3.0,live:1.5(repo) TROLLY_REPLAY_RECENT_TICKS=8192(repo) TROLLY_REPLAY_BALANCE_BY_SYMBOL=1(repo) TROLLY_BENCHMARK_TAGS=benchmark(repo) TROLLY_TRAIN_ON_BENCHMARKS=0(repo) TROLLY_ALLOW_SEED_IF_EMPTY=1(repo)
 ClickHouse reachable at http://127.0.0.1:8123 (after 0s)
 continue training locally (30s data_mode=replay)
 git: warn: uncommitted changes; fetched but skipping rebase so local work is not destroyed
 gpu_train_orchestrator: device=cuda:0 AMD Radeon Graphics gfx1102 (libtorch CUDA API; ROCm/HIP on AMD) spec=auto budget=30s data_mode=replay jobs=["microstructure"] reason=TROLLY_TRAIN_JOBS override checkpoint_interval=300s
-ticks: 865 ch_ok=true loaded 9 slices (train=6 benchmark=3) total_ticks=865 tags={"benchmark": 3, "black-swan": 5, "flash-crash": 2, "liquidity-freeze": 2, "live": 3, "melt-up-squeeze": 1, "normal": 1, "recent": 3, "sim": 6}
-replay: slices=9 benchmarks=3 total_ticks=865 tags={"benchmark":3,"black-swan":5,"flash-crash":2,"liquidity-freeze":2,"live":3,"melt-up-squeeze":1,"normal":1,"recent":3,"sim":6}
-=== microstructure gaussian_mlp 15s (ladder tanh-Gaussian; replay_slices=9 benchmarks=3; do not resume _retired_unit_lot_microstructure) ===
-  done gaussian_mlp updates=493 mean_action=-329.370 vs hold=0.000 mean_|q|=1.000 elapsed=15.1s
-  replay_samples arch=gaussian_mlp updates=493 tags={"black-swan": 422, "flash-crash": 145, "liquidity-freeze": 143, "live": 71, "melt-up-squeeze": 134, "recent": 71, "sim": 422}
+ticks: 1413 ch_ok=true loaded 28 slices (train=25 benchmark=3) total_ticks=1413 symbols=17 tags={"benchmark": 3, "black-swan": 5, "flash-crash": 2, "liquidity-freeze": 2, "live": 22, "melt-up-squeeze": 1, "normal": 1, "recent": 22, "sim": 6}
+replay: slices=28 benchmarks=3 total_ticks=1413 symbols={"AAVEUSDT":1,"ARBUSDT":1,"BNBUSDT":1,"BTCFDUSD":1,"BTCUSDC":1,"BTCUSDT":3,"DOGEUSDT":1,"ETHBTC":1,"ETHUSDT":3,"FDUSDUSDT":1,"LINKUSDT":1,"NEARUSDT":1,"PAXGUSDT":1,"PEPEUSDT":1,"SOLUSDT":3,"SYNTHUSDT":6,"USDCUSDT":1} tags={"benchmark":3,"black-swan":5,"flash-crash":2,"liquidity-freeze":2,"live":22,"melt-up-squeeze":1,"normal":1,"recent":22,"sim":6}
+=== microstructure gaussian_mlp 15s (ladder tanh-Gaussian; replay_slices=28 benchmarks=3; do not resume _retired_unit_lot_microstructure) ===
+  done gaussian_mlp updates=497 mean_action=-329.370 vs hold=0.000 mean_|q|=1.000 elapsed=15.1s
+  replay_samples arch=gaussian_mlp updates=497 tags={"black-swan": 131, "flash-crash": 47, "liquidity-freeze": 40, "live": 366, "melt-up-squeeze": 44, "recent": 366, "sim": 131} symbols={"AAVEUSDT": 17, "ARBUSDT": 21, "BNBUSDT": 24, "BTCFDUSD": 33, "BTCUSDC": 16, "BTCUSDT": 24, "DOGEUSDT": 30, "ETHBTC": 13, "ETHUSDT": 23, "FDUSDUSDT": 18, "LINKUSDT": 26, "NEARUSDT": 26, "PAXGUSDT": 27, "PEPEUSDT": 26, "SOLUSDT": 28, "SYNTHUSDT": 131, "USDCUSDT": 14}
   benchmark arch=gaussian_mlp slice=bench-black-swan-liquidity-freeze-SYNTHUSDT tags=[benchmark,black-swan,liquidity-freeze,sim] ticks=129 mean_action=-3267.643 hold=0.000 excess=-3267.643 mean_|q|=1.000 trades=1 max_dd=3267.643
   benchmark arch=gaussian_mlp slice=bench-black-swan-flash-crash-SYNTHUSDT tags=[benchmark,black-swan,flash-crash,sim] ticks=129 mean_action=-3860.589 hold=0.000 excess=-3860.589 mean_|q|=1.000 trades=1 max_dd=3860.589
   benchmark arch=gaussian_mlp slice=bench-normal-baseline-SYNTHUSDT tags=[benchmark,normal,sim] ticks=136 mean_action=-40.175 hold=0.000 excess=-40.175 mean_|q|=1.000 trades=1 max_dd=53.329
-  fingerprint weights=70cd92cd2b7c data=e0d9cbf4e919
-=== microstructure gaussian_liquid 15s (ladder tanh-Gaussian; replay_slices=9 benchmarks=3; do not resume _retired_unit_lot_microstructure) ===
-  done gaussian_liquid updates=139 mean_action=316.870 vs hold=0.000 mean_|q|=1.000 elapsed=15.3s
-  replay_samples arch=gaussian_liquid updates=139 tags={"black-swan": 123, "flash-crash": 49, "liquidity-freeze": 34, "live": 16, "melt-up-squeeze": 40, "recent": 16, "sim": 123}
+  fingerprint weights=cb9647732948 data=f5f7bfdc48f2
+=== microstructure gaussian_liquid 15s (ladder tanh-Gaussian; replay_slices=28 benchmarks=3; do not resume _retired_unit_lot_microstructure) ===
+  done gaussian_liquid updates=140 mean_action=316.870 vs hold=0.000 mean_|q|=1.000 elapsed=15.3s
+  replay_samples arch=gaussian_liquid updates=140 tags={"black-swan": 40, "flash-crash": 16, "liquidity-freeze": 12, "live": 100, "melt-up-squeeze": 12, "recent": 100, "sim": 40} symbols={"AAVEUSDT": 2, "ARBUSDT": 11, "BNBUSDT": 8, "BTCFDUSD": 6, "BTCUSDC": 1, "BTCUSDT": 5, "DOGEUSDT": 9, "ETHBTC": 3, "ETHUSDT": 11, "FDUSDUSDT": 4, "LINKUSDT": 10, "NEARUSDT": 6, "PAXGUSDT": 8, "PEPEUSDT": 5, "SOLUSDT": 8, "SYNTHUSDT": 40, "USDCUSDT": 3}
   benchmark arch=gaussian_liquid slice=bench-black-swan-liquidity-freeze-SYNTHUSDT tags=[benchmark,black-swan,liquidity-freeze,sim] ticks=129 mean_action=3165.143 hold=0.000 excess=3165.143 mean_|q|=1.000 trades=1 max_dd=145.133
   benchmark arch=gaussian_liquid slice=bench-black-swan-flash-crash-SYNTHUSDT tags=[benchmark,black-swan,flash-crash,sim] ticks=129 mean_action=3758.089 hold=0.000 excess=3758.089 mean_|q|=1.000 trades=1 max_dd=49.159
   benchmark arch=gaussian_liquid slice=bench-normal-baseline-SYNTHUSDT tags=[benchmark,normal,sim] ticks=136 mean_action=27.675 hold=0.000 excess=27.675 mean_|q|=1.000 trades=1 max_dd=14.169
-  fingerprint weights=edb89eb7024e data=e0d9cbf4e919
+  fingerprint weights=3048374fc81b data=f5f7bfdc48f2
 progress: checkpoints/gpu_train_orchestrator/progress.json
