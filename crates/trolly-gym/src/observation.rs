@@ -7,6 +7,33 @@ use trolly_strategy::{DepthUpdate, EventKind, StreamEvent};
 /// Length of a 7-D stream depth frame (`bid, bid_qty, ask, ask_qty, spread, mid, u`).
 pub const STREAM_FEATURES: usize = 7;
 
+/// Scale factor converting fractional price moves and spreads into basis points (`1 bps = 1e-4`).
+pub const BPS_SCALE: f32 = 10_000.0;
+
+/// Compute a pair-magnitude-agnostic relative price return in basis points:
+/// `((new_mid - old_mid) / old_mid) * 10_000`.
+///
+/// Returns `0.0` if either price is non-positive or non-finite.
+pub fn relative_return_bps(old_mid: f32, new_mid: f32) -> f32 {
+    if old_mid > 0.0 && new_mid > 0.0 && old_mid.is_finite() && new_mid.is_finite() {
+        ((new_mid - old_mid) / old_mid) * BPS_SCALE
+    } else {
+        0.0
+    }
+}
+
+/// Convert a price-denominated spread (or half-spread) into basis points of `mid`:
+/// `(amount / mid) * 10_000`.
+///
+/// Returns `0.0` if `mid <= 0`, `amount < 0`, or either input is non-finite.
+pub fn spread_to_bps(amount: f32, mid: f32) -> f32 {
+    if mid > 0.0 && amount >= 0.0 && mid.is_finite() && amount.is_finite() {
+        (amount / mid) * BPS_SCALE
+    } else {
+        0.0
+    }
+}
+
 /// Concatenate per-symbol frames (7-D stream or `V×5` ladder) into one policy vector.
 pub fn join_feature_frames<I>(frames: I) -> Vec<f32>
 where
@@ -106,6 +133,10 @@ fn parse_level(price: &str, qty: &str) -> (f32, f32) {
     (price.parse().unwrap_or(0.0), qty.parse().unwrap_or(0.0))
 }
 
+fn parse_level_f64(price: &str, qty: &str) -> (f64, f64) {
+    (price.parse().unwrap_or(0.0), qty.parse().unwrap_or(0.0))
+}
+
 fn depth_features(depth: &DepthUpdate) -> FeatureVector {
     let (best_bid, bid_qty) = depth
         .bids
@@ -138,6 +169,75 @@ fn depth_features(depth: &DepthUpdate) -> FeatureVector {
     ])
 }
 
+/// Pair-magnitude-agnostic 7-D stream depth frame:
+/// `[ret_bps, spread_bps, half_spread_bps, book_imbalance, bid_share, ask_share, log_qty_ratio]`.
+///
+/// Every price-derived channel is expressed in basis points of `mid`, and
+/// quantity channels are normalized/log-ratioed so tokens trading at $0.0001
+/// and $100,000 produce identical feature distributions.
+pub fn normalized_depth_features(depth: &DepthUpdate, prev_mid: Option<f32>) -> FeatureVector {
+    let (best_bid, bid_qty) = depth
+        .bids
+        .first()
+        .map(|l| parse_level_f64(&l.price, &l.qty))
+        .unwrap_or((0.0, 0.0));
+    let (best_ask, ask_qty) = depth
+        .asks
+        .first()
+        .map(|l| parse_level_f64(&l.price, &l.qty))
+        .unwrap_or((0.0, 0.0));
+    let mid = if best_bid > 0.0 && best_ask > 0.0 {
+        (best_bid + best_ask) / 2.0
+    } else {
+        0.0
+    };
+    let spread = if best_bid > 0.0 && best_ask > best_bid {
+        best_ask - best_bid
+    } else {
+        0.0
+    };
+    let ret_bps = prev_mid
+        .filter(|&p| p > 0.0 && p.is_finite() && mid > 0.0)
+        .map(|p| (((mid - f64::from(p)) / f64::from(p)) * f64::from(BPS_SCALE)) as f32)
+        .unwrap_or(0.0);
+    let spread_bps = if mid > 0.0 {
+        ((spread / mid) * f64::from(BPS_SCALE)) as f32
+    } else {
+        0.0
+    };
+    let half_spread_bps = spread_bps * 0.5;
+    let total_qty = bid_qty.max(0.0) + ask_qty.max(0.0);
+    let imbalance = if total_qty > 0.0 {
+        ((bid_qty - ask_qty) / total_qty) as f32
+    } else {
+        0.0
+    };
+    let bid_share = if total_qty > 0.0 {
+        (bid_qty / total_qty) as f32
+    } else {
+        0.5
+    };
+    let ask_share = if total_qty > 0.0 {
+        (ask_qty / total_qty) as f32
+    } else {
+        0.5
+    };
+    let log_qty_ratio = if bid_qty > 0.0 && ask_qty > 0.0 {
+        ((bid_qty / ask_qty).ln() as f32).clamp(-10.0, 10.0)
+    } else {
+        0.0
+    };
+    FeatureVector(vec![
+        ret_bps,
+        spread_bps,
+        half_spread_bps,
+        imbalance,
+        bid_share,
+        ask_share,
+        log_qty_ratio,
+    ])
+}
+
 fn kind_tag_features(kind: EventKind) -> FeatureVector {
     let tag = match kind {
         EventKind::Depth => 1.0,
@@ -154,15 +254,17 @@ fn kind_tag_features(kind: EventKind) -> FeatureVector {
 /// the inventory ladder read this layout instead.
 pub const LADDER_FEATURES_PER_RUNG: usize = 5;
 
-/// Linear bid/ask depth ladder `α(v) = δ + λ v`.
+/// Linear bid/ask depth ladder `α(v) = δ + λ v` expressed in **basis points of mid (`bps`)**.
 ///
 /// `v` is cumulative size already taken on that side (inventory depth), not
-/// mid and not wall-clock time. Mid is used only to mark inventory.
+/// mid and not wall-clock time. Because `δ` and `λ` are dimensionless basis
+/// points (`1 bps = 1e-4`), the ladder observation and [`Self::walk_cost`] are
+/// pair-magnitude agnostic across assets trading from $0.0001 to $100,000+.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DepthLadderSpec {
-    /// Touch offset δ (`MicrostructureConfig::trade_cost` WP-022 alias).
+    /// Touch half-spread offset δ in bps (`MicrostructureConfig::trade_cost` WP-022 alias).
     pub delta: f32,
-    /// Linear impact λ. Zero recovers the unit-lot flat fee.
+    /// Linear impact slope λ in bps per unit inventory. Zero recovers the unit-lot flat fee.
     pub lambda: f32,
     /// Number of rungs `V` along depth.
     pub rung_count: usize,
@@ -173,8 +275,8 @@ pub struct DepthLadderSpec {
 impl Default for DepthLadderSpec {
     fn default() -> Self {
         Self {
-            delta: 0.5,
-            lambda: 0.25,
+            delta: 5.0,
+            lambda: 2.5,
             rung_count: 8,
             rung_width: 0.25,
         }
@@ -289,33 +391,37 @@ pub fn ladder_features(spec: &DepthLadderSpec, inventory: f32) -> FeatureVector 
     FeatureVector(values)
 }
 
-/// Half-spread from a depth update, when both sides have a positive price.
-pub fn depth_half_spread(depth: &DepthUpdate) -> Option<f32> {
+/// Pair-magnitude-agnostic half-spread in basis points of mid:
+/// `((best_ask - best_bid) / 2) / mid * 10_000`.
+pub fn depth_half_spread_bps(depth: &DepthUpdate) -> Option<f32> {
     let (best_bid, _) = depth
         .bids
         .first()
-        .map(|level| parse_level(&level.price, &level.qty))?;
+        .map(|level| parse_level_f64(&level.price, &level.qty))?;
     let (best_ask, _) = depth
         .asks
         .first()
-        .map(|level| parse_level(&level.price, &level.qty))?;
+        .map(|level| parse_level_f64(&level.price, &level.qty))?;
     if best_bid > 0.0 && best_ask > best_bid {
-        Some((best_ask - best_bid) / 2.0)
+        let mid = (best_bid + best_ask) / 2.0;
+        let half = (best_ask - best_bid) / 2.0;
+        Some(((half / mid) * f64::from(BPS_SCALE)) as f32)
     } else {
         None
     }
 }
 
-/// Ladder frame from an ingested depth tick: book half-spread becomes δ,
-/// inventory is the current `q`, and λ / `V` stay on the trained spec.
+/// Ladder frame from an ingested depth tick: relative book half-spread (in bps
+/// of mid) becomes δ, inventory is the current `q`, and λ / `V` stay on the
+/// trained bps spec.
 pub fn ladder_features_from_depth(
     depth: &DepthUpdate,
     spec: &DepthLadderSpec,
     inventory: f32,
 ) -> FeatureVector {
     let mut spec = spec.clone();
-    if let Some(half) = depth_half_spread(depth) {
-        spec.delta = half;
+    if let Some(half_bps) = depth_half_spread_bps(depth) {
+        spec.delta = half_bps;
     }
     ladder_features(&spec, inventory)
 }
@@ -419,7 +525,7 @@ mod tests {
     }
 
     #[test]
-    fn ladder_features_from_depth_use_book_half_spread_as_delta() {
+    fn ladder_features_from_depth_use_book_half_spread_bps_as_delta() {
         let depth = DepthUpdate {
             symbol: "BTCUSDT".into(),
             bids: vec![PriceLevel {
@@ -433,16 +539,55 @@ mod tests {
             update_id: Some(1),
         };
         let spec = DepthLadderSpec {
-            delta: 0.5,
-            lambda: 0.25,
+            delta: 5.0,
+            lambda: 2.5,
             rung_count: 2,
             rung_width: 0.25,
         };
         let frame = ladder_features_from_depth(&depth, &spec, -0.5);
         let s = frame.as_slice();
+        let expected_delta_bps = (2.0_f32 / 102.0) * BPS_SCALE;
         assert_eq!(s.len(), 10);
-        assert!((s[1] - 2.0).abs() < 1e-6); // δ = half-spread = 2
+        assert!((s[1] - expected_delta_bps).abs() < 1e-4); // δ = half-spread in bps
         assert!((s[4] + 0.5).abs() < f32::EPSILON); // q
-        assert!((s[6] - (2.0 + 0.25 * 0.25)).abs() < 1e-6);
+        assert!((s[6] - (expected_delta_bps + 2.5 * 0.25)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn ladder_and_normalized_stream_are_pair_magnitude_invariant() {
+        let spec = DepthLadderSpec::default();
+        let mk_depth = |scale: f64, qty_scale: f64| DepthUpdate {
+            symbol: "PAIR".into(),
+            bids: vec![PriceLevel {
+                price: format!("{}", 100.0 * scale),
+                qty: format!("{}", 2.0 * qty_scale),
+            }],
+            asks: vec![PriceLevel {
+                price: format!("{}", 100.2 * scale),
+                qty: format!("{}", 1.0 * qty_scale),
+            }],
+            update_id: Some(1),
+        };
+        // Compare $0.10 token, $100 token, and $100,000 token with different lot scales.
+        let low = mk_depth(0.001, 10_000.0);
+        let mid = mk_depth(1.0, 1.0);
+        let high = mk_depth(1000.0, 0.001);
+
+        let f_low = ladder_features_from_depth(&low, &spec, 0.25);
+        let f_mid = ladder_features_from_depth(&mid, &spec, 0.25);
+        let f_high = ladder_features_from_depth(&high, &spec, 0.25);
+        for i in 0..f_mid.len() {
+            assert!((f_low.0[i] - f_mid.0[i]).abs() < 1e-4, "low vs mid idx {i}");
+            assert!((f_high.0[i] - f_mid.0[i]).abs() < 1e-4, "high vs mid idx {i}");
+        }
+
+        let s_low = normalized_depth_features(&low, Some(0.1000));
+        let s_mid = normalized_depth_features(&mid, Some(100.0));
+        let s_high = normalized_depth_features(&high, Some(100_000.0));
+        assert_eq!(s_mid.len(), STREAM_FEATURES);
+        for i in 0..STREAM_FEATURES {
+            assert!((s_low.0[i] - s_mid.0[i]).abs() < 1e-3, "stream low vs mid idx {i}");
+            assert!((s_high.0[i] - s_mid.0[i]).abs() < 1e-3, "stream high vs mid idx {i}");
+        }
     }
 }

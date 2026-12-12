@@ -41,8 +41,9 @@ pub use fingerprint::{
     load_sidecar, write_sidecar_for_checkpoint, ModelFingerprint, FINGERPRINT_SIDECAR,
 };
 pub use observation::{
-    features_from_event, join_feature_frames, zero_stream_features, FeatureVector,
-    ObservationWindow, STREAM_FEATURES,
+    depth_half_spread_bps, features_from_event, join_feature_frames, normalized_depth_features,
+    relative_return_bps, spread_to_bps, zero_stream_features, FeatureVector, ObservationWindow,
+    BPS_SCALE, STREAM_FEATURES,
 };
 pub use onnx::{
     inspect_gaussian_mu_onnx, path_is_retired_unit_lot, write_recorded_mean_mu_onnx,

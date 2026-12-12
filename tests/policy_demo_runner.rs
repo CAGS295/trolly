@@ -421,9 +421,10 @@ async fn policy_demo_gaussian_multi_symbol_keeps_primary_ladder() {
     assert_eq!(report.observation_symbols, vec!["BTCUSDT", "ETHUSDT"]);
     let last = obs.last.borrow();
     assert_eq!(last.len(), 40, "primary V×5 (V=8), not 80-D join");
+    let expected_delta_bps = (2.0_f32 / 102.0) * 10_000.0;
     assert!(
-        (last[1] - 2.0).abs() < 1e-5,
-        "btc half-spread δ {}",
+        (last[1] - expected_delta_bps).abs() < 1e-3,
+        "btc half-spread δ_bps {}",
         last[1]
     );
 }

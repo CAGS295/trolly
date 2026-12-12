@@ -52,7 +52,7 @@ Slices reference `trolly.ticks` by `session_id`, by `[start_ts_ms, end_ts_ms]` +
 
 - **Training weighting**: `TickSliceReplayBuffer` samples training slices with effective weight `slice.weight * max_matching_tag_multiplier` (configured via `TROLLY_REPLAY_TAG_WEIGHTS`, default `black-swan:3.0,live:1.5`).
 - **Held-out benchmarks**: slices with `is_benchmark = 1` or a tag in `TROLLY_BENCHMARK_TAGS` (default `benchmark`) are excluded from training updates (and their `session_id`s are excluded from `recent` tick loading to prevent data leakage) unless `TROLLY_TRAIN_ON_BENCHMARKS=1`.
-- **Spread-aware tape simulation**: `MicrostructureSim::with_tape` updates the ladder touch offset `delta` from each tick's half-spread (`spread / 2`), so black-swan spread blowouts are directly visible in `ladder_observation()` and penalized in `walk_cost()`.
+- **Spread-aware, pair-magnitude-agnostic bps simulation**: `DepthLadderSpec`, `ladder_features_from_depth`, `MicrostructureSim`, and `Env` rewards are all normalized into **basis points of `mid` (`1 bps = 1e-4`)** — `delta_bps = (half_spread / mid) * 10_000` and `r_bps = q_new * ((mid - old_mid) / old_mid) * 10_000 - walk_cost_bps(old_q, new_q)`. Pairs spanning $0.0001 to $100,000+ (e.g. `BTCUSDT`, `ETHUSDT`, `SOLUSDT`, `SYNTHUSDT`) share identical observation and reward scales in one replay buffer, and black-swan spread blowouts are directly visible in `ladder_observation()` and penalized in `walk_cost()`.
 
 ## Tagging Black-Swan and Benchmark Slices
 

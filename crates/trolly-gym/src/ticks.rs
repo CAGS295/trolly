@@ -278,7 +278,9 @@ fn de_u64_flex<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> 
 }
 
 impl TickRow {
-    /// Build from a depth event using the same top-of-book parse as gym features.
+    /// Build from a depth event using full `f64` precision for top-of-book
+    /// prices and quantities so sub-cent ($0.0001) and high-price ($100,000+)
+    /// pairs retain exact bid/ask/spread values.
     pub fn from_depth_event(
         event: &StreamEvent,
         venue: &str,
@@ -289,14 +291,26 @@ impl TickRow {
         let StreamEvent::Depth(depth) = event else {
             return None;
         };
-        let features = features_from_event(event)?;
-        let f = features.as_slice();
-        let bid = *f.first()? as f64;
-        let bid_qty = *f.get(1)? as f64;
-        let ask = *f.get(2)? as f64;
-        let ask_qty = *f.get(3)? as f64;
-        let spread = *f.get(4)? as f64;
-        let mid = *f.get(5)? as f64;
+        let (bid, bid_qty) = depth
+            .bids
+            .first()
+            .map(|l| (l.price.parse::<f64>().unwrap_or(0.0), l.qty.parse::<f64>().unwrap_or(0.0)))
+            .unwrap_or((0.0, 0.0));
+        let (ask, ask_qty) = depth
+            .asks
+            .first()
+            .map(|l| (l.price.parse::<f64>().unwrap_or(0.0), l.qty.parse::<f64>().unwrap_or(0.0)))
+            .unwrap_or((0.0, 0.0));
+        let spread = if bid > 0.0 && ask > 0.0 {
+            ask - bid
+        } else {
+            0.0
+        };
+        let mid = if bid > 0.0 && ask > 0.0 {
+            (bid + ask) / 2.0
+        } else {
+            0.0
+        };
         let update_id = depth.update_id.unwrap_or(0);
         Some(Self {
             ts_ms,
@@ -319,16 +333,19 @@ impl TickRow {
     }
 
     /// Rebuild the stream event the gym feature extractor already understands.
+    ///
+    /// Uses full float formatting so sub-cent pairs (e.g. $0.00012345) are not
+    /// truncated to four decimal places.
     pub fn to_stream_event(&self) -> StreamEvent {
         StreamEvent::Depth(DepthUpdate {
             symbol: self.symbol.clone(),
             bids: vec![PriceLevel {
-                price: format!("{:.4}", self.bid),
-                qty: format!("{:.4}", self.bid_qty),
+                price: format!("{}", self.bid),
+                qty: format!("{}", self.bid_qty),
             }],
             asks: vec![PriceLevel {
-                price: format!("{:.4}", self.ask),
-                qty: format!("{:.4}", self.ask_qty),
+                price: format!("{}", self.ask),
+                qty: format!("{}", self.ask_qty),
             }],
             update_id: Some(self.update_id),
         })
@@ -913,6 +930,43 @@ mod tests {
         assert_eq!(again.as_slice()[4], original.as_slice()[4]); // spread
         assert_eq!(row.symbol, "SYNTHUSDT");
         assert_eq!(row.update_id, 7);
+    }
+
+    #[test]
+    fn tick_row_preserves_sub_cent_and_high_price_precision() {
+        let low_ev = StreamEvent::Depth(DepthUpdate {
+            symbol: "PEPEUSDT".into(),
+            bids: vec![PriceLevel {
+                price: "0.00001234".into(),
+                qty: "1000000".into(),
+            }],
+            asks: vec![PriceLevel {
+                price: "0.00001236".into(),
+                qty: "2000000".into(),
+            }],
+            update_id: Some(1),
+        });
+        let low_row = TickRow::from_depth_event(&low_ev, "binance-spot", "live", "s", 1).unwrap();
+        assert!((low_row.bid - 0.00001234).abs() < 1e-12);
+        assert!((low_row.spread - 0.00000002).abs() < 1e-12);
+        let low_rt = TickRow::from_depth_event(&low_row.to_stream_event(), "binance-spot", "live", "s", 1).unwrap();
+        assert!((low_rt.bid - 0.00001234).abs() < 1e-12);
+
+        let hi_ev = StreamEvent::Depth(DepthUpdate {
+            symbol: "BTCUSDT".into(),
+            bids: vec![PriceLevel {
+                price: "98765.43".into(),
+                qty: "0.25".into(),
+            }],
+            asks: vec![PriceLevel {
+                price: "98765.45".into(),
+                qty: "0.50".into(),
+            }],
+            update_id: Some(2),
+        });
+        let hi_row = TickRow::from_depth_event(&hi_ev, "binance-spot", "live", "s", 2).unwrap();
+        assert!((hi_row.bid - 98765.43).abs() < 1e-9);
+        assert!((hi_row.spread - 0.02).abs() < 1e-9);
     }
 
     #[test]
