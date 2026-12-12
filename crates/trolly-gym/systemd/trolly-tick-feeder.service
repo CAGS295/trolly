@@ -1,0 +1,15 @@
+[Unit]
+Description=trolly ClickHouse ticker feeder (Job 1: ingest ticks and tag black-swan slices)
+After=docker.service network-online.target
+Wants=docker.service network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/trolly
+Environment=TROLLY_CLICKHOUSE_WAIT_SECS=180
+EnvironmentFile=-%h/trolly/.env.feed
+ExecStart=/bin/bash -lc 'exec "${HOME}/trolly/crates/trolly-gym/scripts/feed-ticks-locally.sh" feed'
+Nice=5
+
+[Install]
+WantedBy=default.target
