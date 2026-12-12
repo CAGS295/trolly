@@ -9,11 +9,20 @@
 //! NES drills when those are the open gap. Scheduling stays weekday
 //! working hours; the goal does not replace the window.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
+
+use crate::replay::{
+    parse_tag_weights, ReplayBufferSummary, SliceSamplingPolicy, TaggedTickSlice,
+    TickSliceReplayBuffer,
+};
+use crate::ticks::{
+    parse_tag_list, ClickHouseTicks, TickRow, TickTape, TAG_BENCHMARK, TAG_RECENT,
+};
 
 /// ISO weekday: Monday = 1 … Sunday = 7.
 pub type IsoWeekday = u8;
@@ -65,6 +74,273 @@ would destroy uncommitted work; never reset --hard, never rebase -i); \
 weekday window for --once); (5) write latest.safetensors plus \
 latest.fingerprint.json (weights/data-window/config hashes); \
 (6) leave evidence in progress.json — not a no-op health check.";
+
+/// How the GPU trainer acquires ticks from ClickHouse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrainDataMode {
+    /// Read-only replay buffer populated from ClickHouse (`trolly.ticks` +
+    /// `trolly.replay_slices`) by the separate `tick_feeder` timer.
+    Replay,
+    /// Legacy monolithic mode: generate and insert 64 sim ticks at train start.
+    LegacySim,
+}
+
+impl Default for TrainDataMode {
+    fn default() -> Self {
+        Self::Replay
+    }
+}
+
+impl TrainDataMode {
+    pub fn from_env() -> Self {
+        std::env::var("TROLLY_TRAIN_DATA_MODE")
+            .ok()
+            .and_then(|s| Self::parse(&s))
+            .unwrap_or(Self::Replay)
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "replay" | "clickhouse" | "ch" => Some(Self::Replay),
+            "legacy-sim" | "legacy_sim" | "legacy" | "sim" => Some(Self::LegacySim),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Replay => "replay",
+            Self::LegacySim => "legacy-sim",
+        }
+    }
+}
+
+/// Configuration for loading the ClickHouse slice replay buffer (Job 2).
+#[derive(Debug, Clone)]
+pub struct ReplayLoadConfig {
+    /// Optional symbol filter (`None` loads across all symbols in ClickHouse).
+    pub symbol: Option<String>,
+    /// Recent untagged ticks loaded from `trolly.ticks` and grouped into `recent` slices.
+    pub recent_ticks: usize,
+    /// Max ticks fetched per individual tagged slice (`0` = unbounded).
+    pub max_ticks_per_slice: usize,
+    /// Sampling, weighting, and benchmark holdout policy.
+    pub policy: SliceSamplingPolicy,
+    /// When `true`, seed baseline sim + black-swan slices if ClickHouse has no trainable ticks.
+    pub allow_seed_if_empty: bool,
+}
+
+impl Default for ReplayLoadConfig {
+    fn default() -> Self {
+        Self {
+            symbol: None,
+            recent_ticks: 4096,
+            max_ticks_per_slice: 8192,
+            policy: SliceSamplingPolicy {
+                tag_weights: parse_tag_weights("black-swan:3.0,live:1.5"),
+                required_tags: Vec::new(),
+                benchmark_tags: vec![TAG_BENCHMARK.into()],
+                train_on_benchmarks: false,
+            },
+            allow_seed_if_empty: false,
+        }
+    }
+}
+
+impl ReplayLoadConfig {
+    pub fn from_env() -> Self {
+        let mut cfg = Self::default();
+        if let Ok(raw) = std::env::var("TROLLY_REPLAY_SYMBOL") {
+            let trimmed = raw.trim().to_ascii_uppercase();
+            if !trimmed.is_empty() {
+                cfg.symbol = Some(trimmed);
+            }
+        }
+        if let Ok(raw) = std::env::var("TROLLY_REPLAY_RECENT_TICKS") {
+            if let Ok(v) = raw.trim().parse::<usize>() {
+                cfg.recent_ticks = v;
+            }
+        }
+        if let Ok(raw) = std::env::var("TROLLY_REPLAY_MAX_TICKS_PER_SLICE") {
+            if let Ok(v) = raw.trim().parse::<usize>() {
+                cfg.max_ticks_per_slice = v;
+            }
+        }
+        if let Ok(raw) = std::env::var("TROLLY_REPLAY_TAGS") {
+            cfg.policy.required_tags = parse_tag_list(&raw);
+        }
+        if let Ok(raw) = std::env::var("TROLLY_REPLAY_TAG_WEIGHTS") {
+            cfg.policy.tag_weights = parse_tag_weights(&raw);
+        }
+        if let Ok(raw) = std::env::var("TROLLY_BENCHMARK_TAGS") {
+            let tags = parse_tag_list(&raw);
+            if !tags.is_empty() {
+                cfg.policy.benchmark_tags = tags;
+            }
+        }
+        if let Ok(raw) = std::env::var("TROLLY_TRAIN_ON_BENCHMARKS") {
+            cfg.policy.train_on_benchmarks =
+                raw.trim() == "1" || raw.eq_ignore_ascii_case("true");
+        }
+        if let Ok(raw) = std::env::var("TROLLY_ALLOW_SEED_IF_EMPTY") {
+            cfg.allow_seed_if_empty =
+                raw.trim() == "1" || raw.eq_ignore_ascii_case("true");
+        }
+        cfg
+    }
+}
+
+/// ClickHouse-backed replay buffer prepared for a GPU training slice.
+#[derive(Debug, Clone)]
+pub struct ReplayTrainPrep {
+    pub buffer: TickSliceReplayBuffer,
+    pub summary: ReplayBufferSummary,
+    pub data_window: String,
+    pub clickhouse_ok: bool,
+    pub note: String,
+}
+
+/// Group recent ticks by `(symbol, session_id)` into `recent`-tagged slices while
+/// excluding any `session_id` already claimed by a tagged or benchmark slice so
+/// held-out benchmarks cannot leak into the training pool.
+pub fn group_recent_rows_into_slices(
+    rows: Vec<TickRow>,
+    excluded_sessions: &BTreeSet<String>,
+) -> Vec<TaggedTickSlice> {
+    let mut grouped: BTreeMap<(String, String), Vec<TickRow>> = BTreeMap::new();
+    for row in rows {
+        if excluded_sessions.contains(&row.session_id) {
+            continue;
+        }
+        grouped
+            .entry((row.symbol.clone(), row.session_id.clone()))
+            .or_default()
+            .push(row);
+    }
+    let mut out = Vec::with_capacity(grouped.len());
+    for ((symbol, session_id), mut sess_rows) in grouped {
+        if sess_rows.len() < 2 {
+            continue;
+        }
+        sess_rows.sort_by_key(|r| r.ts_ms);
+        let source_tag = sess_rows
+            .first()
+            .map(|r| {
+                if r.source.contains("binance") {
+                    crate::ticks::TAG_LIVE
+                } else {
+                    crate::ticks::TAG_SIM
+                }
+            })
+            .unwrap_or(crate::ticks::TAG_SIM);
+        let slice_id = format!("recent:{symbol}:{session_id}");
+        out.push(
+            TaggedTickSlice::new(slice_id, symbol, TickTape::new(sess_rows))
+                .with_tags([TAG_RECENT, source_tag])
+                .with_weight(1.0),
+        );
+    }
+    out
+}
+
+/// Load tagged slices + recent rolling ticks from an already-reachable ClickHouse
+/// instance into a [`TickSliceReplayBuffer`].
+pub fn load_replay_buffer_from_clickhouse(
+    client: &ClickHouseTicks,
+    config: &ReplayLoadConfig,
+) -> Result<ReplayTrainPrep, String> {
+    client.ensure_schema()?;
+    let mut prep = load_replay_once(client, config)?;
+    if prep.buffer.train_slices().is_empty() {
+        if config.allow_seed_if_empty {
+            let sym = config
+                .symbol
+                .as_deref()
+                .unwrap_or("SYNTHUSDT");
+            let _ = crate::feeder::seed_default_black_swan_slices(client, sym)?;
+            let mut sim_cfg = crate::sim::MicrostructureConfig::default();
+            sim_cfg.symbol = sym.to_string();
+            let seed_session = format!("seed-initial-{sym}-{}", now_session_stamp());
+            let sim_rows = crate::sim::ingest_sim_ticks(&sim_cfg, &seed_session, 128);
+            client.insert(&sim_rows)?;
+            prep = load_replay_once(client, config)?;
+            prep.note = format!("{} (seeded empty DB)", prep.note);
+        } else {
+            return Err(format!(
+                "training bails: ClickHouse replay buffer at {} has 0 trainable slices \
+                 (run tick_feeder feed / seed-black-swan, or set TROLLY_ALLOW_SEED_IF_EMPTY=1)",
+                client.url
+            ));
+        }
+    }
+    Ok(prep)
+}
+
+fn load_replay_once(
+    client: &ClickHouseTicks,
+    config: &ReplayLoadConfig,
+) -> Result<ReplayTrainPrep, String> {
+    let mut buffer = TickSliceReplayBuffer::new(config.policy.clone());
+    let mut claimed_sessions: BTreeSet<String> = BTreeSet::new();
+
+    // 1. Load all tagged slices from `trolly.replay_slices` (including black-swan + benchmarks).
+    let tagged_defs = client.list_slices(config.symbol.as_deref(), &[], false)?;
+    for def in tagged_defs {
+        if !def.session_id.trim().is_empty() {
+            claimed_sessions.insert(def.session_id.clone());
+        }
+        let rows = client.query_slice_ticks(&def, config.max_ticks_per_slice)?;
+        if rows.len() < 2 {
+            continue;
+        }
+        let slice = TaggedTickSlice::new(def.slice_id.clone(), def.symbol.clone(), TickTape::new(rows))
+            .with_tags(def.tags.clone())
+            .with_weight(def.weight)
+            .with_benchmark(def.is_benchmark_slice())
+            .with_notes(def.notes.clone());
+        buffer.push(slice);
+    }
+
+    // 2. Load recent ticks from `trolly.ticks` (fed continuously by `tick_feeder`).
+    if config.recent_ticks > 0 {
+        let recent_rows =
+            client.query_recent_ticks(config.symbol.as_deref(), config.recent_ticks)?;
+        for slice in group_recent_rows_into_slices(recent_rows, &claimed_sessions) {
+            buffer.push(slice);
+        }
+    }
+
+    let summary = buffer.summary();
+    let data_window = buffer.data_window_hash();
+    let note = format!(
+        "loaded {} slices (train={} benchmark={}) total_ticks={} tags={:?}",
+        summary.total_slices,
+        summary.train_slices,
+        summary.benchmark_slices,
+        summary.total_ticks,
+        summary.tag_counts
+    );
+    Ok(ReplayTrainPrep {
+        buffer,
+        summary,
+        data_window,
+        clickhouse_ok: true,
+        note,
+    })
+}
+
+/// Ensure local ClickHouse is reachable and load the tagged replay buffer.
+///
+/// Refuses to train on an in-memory tape if ClickHouse is unreachable.
+pub fn prepare_replay_training(config: &ReplayLoadConfig) -> Result<ReplayTrainPrep, String> {
+    let ch = crate::ticks::ensure_local_clickhouse().map_err(|err| {
+        crate::ticks::clickhouse_unreachable_error(
+            &crate::ticks::ClickHouseTicks::default().url,
+            err,
+        )
+    })?;
+    load_replay_buffer_from_clickhouse(&ch, config)
+}
 
 /// ClickHouse + tick tape prepared for a local training slice.
 #[derive(Debug, Clone)]
@@ -782,5 +1058,53 @@ mod tests {
         assert!(CONTINUE_TRAINING_LOCALLY.contains("continue training locally"));
         assert!(CONTINUE_TRAINING_LOCALLY.contains("git fetch"));
         assert!(CONTINUE_TRAINING_LOCALLY.contains("@{u}"));
+    }
+
+    #[test]
+    fn train_data_mode_parses_replay_and_legacy() {
+        assert_eq!(TrainDataMode::parse("replay"), Some(TrainDataMode::Replay));
+        assert_eq!(TrainDataMode::parse("clickhouse"), Some(TrainDataMode::Replay));
+        assert_eq!(
+            TrainDataMode::parse("legacy-sim"),
+            Some(TrainDataMode::LegacySim)
+        );
+        assert_eq!(TrainDataMode::parse("bogus"), None);
+    }
+
+    #[test]
+    fn group_recent_rows_excludes_claimed_benchmark_sessions() {
+        let mk = |sym: &str, sess: &str, ts: i64, src: &str| TickRow {
+            ts_ms: ts,
+            venue: src.into(),
+            symbol: sym.into(),
+            event_kind: "depth".into(),
+            side: "book".into(),
+            price: 100.0,
+            size: 2.0,
+            bid: 99.5,
+            ask: 100.5,
+            bid_qty: 1.0,
+            ask_qty: 1.0,
+            mid: 100.0,
+            spread: 1.0,
+            update_id: ts as u64,
+            source: src.into(),
+            session_id: sess.into(),
+        };
+        let rows = vec![
+            mk("BTCUSDT", "live-1", 200, "binance-spot"),
+            mk("BTCUSDT", "live-1", 100, "binance-spot"),
+            mk("SYNTHUSDT", "bench-sess", 100, "sim"),
+            mk("SYNTHUSDT", "bench-sess", 200, "sim"),
+        ];
+        let mut excluded = BTreeSet::new();
+        excluded.insert("bench-sess".into());
+        let slices = group_recent_rows_into_slices(rows, &excluded);
+        assert_eq!(slices.len(), 1);
+        assert_eq!(slices[0].symbol, "BTCUSDT");
+        assert!(slices[0].has_tag("recent"));
+        assert!(slices[0].has_tag("live"));
+        assert_eq!(slices[0].tape.rows[0].ts_ms, 100);
+        assert_eq!(slices[0].tape.rows[1].ts_ms, 200);
     }
 }

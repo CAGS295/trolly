@@ -3,6 +3,7 @@
 //! On-policy transitions store `action: f32` (target inventory). Matrix-game
 //! self-play and live `PolicyProvider` stay on the categorical 3-logit path.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use tch::{nn, nn::OptimizerConfig, Device, Kind, Tensor};
@@ -10,9 +11,10 @@ use tch::{nn, nn::OptimizerConfig, Device, Kind, Tensor};
 use crate::ppo::{
     GaussianActorCritic, PpoConfig, RolloutBatch, RungLiquidGaussian, WolfPpoConfig,
 };
+use crate::replay::{SliceBenchmarkResult, TickSliceReplayBuffer};
 use crate::sim::{
-    clamp_inventory_target, run_episode_with_targets, MicrostructureConfig, MicrostructureSim,
-    MicrostructureStats,
+    clamp_inventory_target, run_episode_with_targets, run_tape_episode_with_targets,
+    MicrostructureConfig, MicrostructureSim, MicrostructureStats,
 };
 
 use super::checkpoint::{
@@ -480,6 +482,9 @@ pub struct GaussianMicrostructureTrainConfig {
     pub checkpoint_dir: Option<PathBuf>,
     pub device: Device,
     pub data_window: String,
+    /// Optional ClickHouse-fed tagged slice replay buffer (oversamples
+    /// `black-swan` slices and holds out `benchmark` slices).
+    pub replay_buffer: Option<TickSliceReplayBuffer>,
 }
 
 impl Default for GaussianMicrostructureTrainConfig {
@@ -498,6 +503,7 @@ impl Default for GaussianMicrostructureTrainConfig {
             checkpoint_dir: None,
             device: Device::Cpu,
             data_window: "sim:gaussian-ladder".into(),
+            replay_buffer: None,
         }
     }
 }
@@ -517,6 +523,9 @@ pub struct GaussianMicrostructureTrainSession {
     sim_config: MicrostructureConfig,
     data_window: String,
     config_fingerprint: String,
+    replay_buffer: Option<TickSliceReplayBuffer>,
+    rng_state: u64,
+    tag_sample_counts: BTreeMap<String, usize>,
     pub update_count: usize,
 }
 
@@ -537,6 +546,9 @@ impl GaussianMicrostructureTrainSession {
                 config.sim.seed,
                 config.sim.lambda
             ),
+            replay_buffer: config.replay_buffer.clone(),
+            rng_state: config.sim.seed.wrapping_add(0x517C_C1B7_2722_0A95),
+            tag_sample_counts: BTreeMap::new(),
             update_count: 0,
         }
     }
@@ -563,8 +575,26 @@ impl GaussianMicrostructureTrainSession {
         self.driver.actor_critic()
     }
 
+    /// Number of training updates sampled from slices carrying each tag.
+    pub fn tag_sample_counts(&self) -> &BTreeMap<String, usize> {
+        &self.tag_sample_counts
+    }
+
     pub fn train_step(&mut self) -> (TrainMetrics, MicrostructureStats) {
-        let mut sim = MicrostructureSim::new(self.sim_config.clone());
+        let mut sim = if let Some(buf) = &self.replay_buffer {
+            if let Some((slice, window_tape)) =
+                buf.sample_train_window(self.sim_config.episode_steps + 1, &mut self.rng_state)
+            {
+                for tag in &slice.tags {
+                    *self.tag_sample_counts.entry(tag.clone()).or_insert(0) += 1;
+                }
+                MicrostructureSim::with_tape(self.sim_config.clone(), window_tape)
+            } else {
+                MicrostructureSim::new(self.sim_config.clone())
+            }
+        } else {
+            MicrostructureSim::new(self.sim_config.clone())
+        };
         let _ = sim.reset();
         let mut last_stats = MicrostructureStats::default();
 
@@ -593,6 +623,15 @@ impl GaussianMicrostructureTrainSession {
     /// Held-out **mean-action** eval vs Hold (`a = 0`), not last in-episode reward.
     pub fn evaluate_mean_action(&self, seeds: &[u64]) -> GaussianMeanActionEval {
         evaluate_gaussian_mean_action(self.actor_critic(), &self.sim_config, seeds)
+    }
+
+    /// Deterministic mean-action vs Hold eval across every tagged benchmark slice
+    /// in the loaded ClickHouse replay buffer (including black-swan benchmarks).
+    pub fn evaluate_benchmarks(&self) -> Vec<SliceBenchmarkResult> {
+        let Some(buf) = &self.replay_buffer else {
+            return Vec::new();
+        };
+        evaluate_gaussian_benchmarks(self.actor_critic(), &self.sim_config, buf)
     }
 
     pub fn save_checkpoint(&self, checkpoint_dir: &Path, save_numbered: bool) {
@@ -657,6 +696,39 @@ pub fn evaluate_gaussian_mean_action(
         mean_abs_inventory: mean_f32(&policy_abs_q),
         hold_mean_abs_inventory: mean_f32(&hold_abs_q),
     }
+}
+
+/// Deterministic mean-action (`tanh(μ)`) vs Hold (`a = 0`) across tagged benchmark slices.
+pub fn evaluate_gaussian_benchmarks(
+    actor_critic: &GaussianPolicy,
+    config: &MicrostructureConfig,
+    buffer: &TickSliceReplayBuffer,
+) -> Vec<SliceBenchmarkResult> {
+    let obs_dim = config.ladder_obs_dim();
+    let mut results = Vec::new();
+    for slice in buffer.benchmark_slices() {
+        let mut policy_tape = slice.tape.clone();
+        policy_tape.reset();
+        let policy_stats = run_tape_episode_with_targets(config, policy_tape, |_, ladder| {
+            mean_action_from_obs(actor_critic, ladder, obs_dim)
+        });
+        let mut hold_tape = slice.tape.clone();
+        hold_tape.reset();
+        let hold_stats = run_tape_episode_with_targets(config, hold_tape, |_, _| 0.0);
+        results.push(SliceBenchmarkResult {
+            slice_id: slice.slice_id.clone(),
+            symbol: slice.symbol.clone(),
+            tags: slice.tags.clone(),
+            ticks: slice.tape.len(),
+            mean_action_reward: policy_stats.total_reward,
+            hold_reward: hold_stats.total_reward,
+            excess_reward: policy_stats.total_reward - hold_stats.total_reward,
+            mean_abs_inventory: policy_stats.mean_abs_inventory,
+            trades: policy_stats.trades,
+            max_drawdown: policy_stats.max_drawdown,
+        });
+    }
+    results
 }
 
 fn mean_action_from_obs(ac: &GaussianPolicy, obs: &[f32], obs_dim: i64) -> f32 {
@@ -743,6 +815,7 @@ mod tests {
             checkpoint_dir: Some(dir.clone()),
             device: Device::Cpu,
             data_window: "test:gaussian".into(),
+            replay_buffer: None,
         };
         let (metrics, eval, _) = run_gaussian_ladder_train(config);
         assert_eq!(metrics.len(), 2);
@@ -812,6 +885,7 @@ mod tests {
             checkpoint_dir: Some(dir.clone()),
             device: Device::Cpu,
             data_window: "test:gaussian-liquid".into(),
+            replay_buffer: None,
         };
         let (metrics, eval, _) = run_gaussian_ladder_train(config);
         assert_eq!(metrics.len(), 2);
