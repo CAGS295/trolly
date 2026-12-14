@@ -21,7 +21,7 @@ Shipped so far (not the destination): global book CLI; stream-native spot/USDM b
 ## Meta
 
 - owner: Daily workplan orchestrator
-- last_run: 2026-12-11
+- last_run: 2026-12-14
 - max_parallel: 3
 - ship_branch: integrate/orchestrator-branches
 
@@ -2958,7 +2958,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 
 ### WP-215 — Reconcile twenty-seventh-continued-tape placement receipts
 
-- status: todo
+- status: done
 - repos: trolly
 - depends_on: [WP-059, WP-214]
 - scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
@@ -2967,6 +2967,45 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - extra-symbol FILLED rows from that twenty-eighth hop update the same harness Env; earlier hops stay on the report
   - default paths without `--twenty-seventh-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
 - notes: WP-214 places the twenty-eighth hop. Twenty-sixth-continue captured/wait reconcile still runs before the twenty-seventh-continued tape, so the gym←exec→gym→exec loop cannot confirm the twenty-seventh-continued receipts.
+- worker/orchestrator (2026-12-14): trainer guidance generated_at 2026-12-11T09:00:58Z recommended WP-212 (already done). Ready set was WP-215. `--twenty-seventh-continued-user-data-json` matches twenty-eighth-hop receipts / assigned ids and writes extra-symbol FILLED rows into the same Env; earlier hops stay on the report. Unset / earlier continues stay unchanged. Clone live credentials through extra27 so extra28 can place. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 324 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass. trainer/metrics 20261212T212414Z mean_action_vs_hold 316.870/0.000.
+
+### WP-216 — Wait-for-user-data after twenty-seventh-continued-tape placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-060, WP-215]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` is set, the mock user-data callback runs again after twenty-seventh-continued-tape placement so those receipts can match without `--twenty-seventh-continued-user-data-json`
+  - first-tape and earlier continue waits still run earlier; captured-JSON / dry-run paths stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-215 covers captured JSON. The mock wait still stops after the twenty-sixth-continue hop, so gym←exec cannot confirm twenty-eighth-hop fills without a file.
+- worker/orchestrator (2026-12-14): trainer guidance generated_at 2026-12-11T09:00:58Z recommended WP-212 (this hop shares policy-demo files). Mock `--wait-for-user-data` runs a twenty-eighth time after extra27 place; merge by client_order_id. Dry-run / captured-JSON stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 324 pass.
+
+### WP-217 — Live user-data wait after twenty-seventh-continued-tape demo placement
+
+- status: done
+- repos: trolly
+- depends_on: [WP-061, WP-216]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--wait-for-user-data` and `--execute-demo-orders` are set, the live demo user-data listener can collect frames after twenty-seventh-continued-tape REST placement (offline mock socket/source is enough)
+  - first-tape and earlier continue live waits still run earlier; dry-run / captured-JSON / mock-callback paths stay unchanged
+  - offline tests; no production hosts; do not train
+- notes: WP-216 covers the mock placer callback. The live spot/USDM sockets still wait only through the twenty-sixth-continue hop, so demo/live trust cannot confirm the twenty-seventh-continued receipts.
+- worker/orchestrator (2026-12-14): trainer guidance generated_at 2026-12-11T09:00:58Z recommended WP-212 (this hop shares policy-demo files). Live spot/USDM sockets stay open through twenty-seventh-continued REST place; twenty-eighth wait seeds earlier rows and merges new receipts; USDM listenKey closes after the last wait. Offline mock source drains one shared frame queue through the same wait helper. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 324 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass.
+
+### WP-218 — Continue Env after twenty-seventh-continued-tape live fills
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-212, WP-217]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after the twenty-eighth live/mock user-data wait writes twenty-seventh-continued extra-symbol FILLED rows into the harness Env, a subsequent injected depth step uses that book's fill-backed `q` / `position_for`
+  - default dry-run, first-tape continue, and earlier continue paths without a twenty-eighth wait stay unchanged
+  - offline tests; no live orders; do not train
+- notes: WP-212 continues after twenty-sixth-continue fills. WP-217 confirms the twenty-eighth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume twenty-eighth-hop inventory.
 
 ## Integration test reference
 
@@ -3088,4 +3127,4 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
   5. After WP-023 + metrics: tighten policy-demo default checkpoint path (WP-025 harness) so orchestrator does not schedule duplicate inference chores.
 - do_not_schedule: cloud-hosted training or CPU-faked slices without `/dev/kfd`; “train longer” without `mean_action_vs_hold` from metrics; re-open WP-209–211; matrix-only NES ahead of stream microstructure; GPU training chores on cloud agents.
 - trainer_notes: Host gate: no `/dev/kfd`, no `checkpoints/gpu_train_orchestrator/`, no local ClickHouse. Clean git on `integrate/orchestrator-branches` after fetch/rebase. Do not fake training success on this VM.
-- orchestrator_last_read: 2026-12-11T09:03:23Z
+- orchestrator_last_read: 2026-12-14T09:03:00Z
