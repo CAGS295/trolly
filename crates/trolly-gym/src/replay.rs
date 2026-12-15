@@ -1,6 +1,19 @@
 //! Ring-buffer replay store for stream-derived feature windows and on-policy rollouts.
+//!
+//! SOTA takeaway (2024–2026) vs this stack (on-policy WoLF-PPO / PPO, not DQN/SAC):
+//! - PER / LAP / PAL (Schaul TD-error priorities) assume off-policy 1-step updates;
+//!   they go stale under fast policy drift (FreshPER 2026) and do not fit clipped PPO.
+//! - Reverb (DeepMind) is a distributed chunk store — too much infra for local gym.
+//! - What fits: a **recency-bounded FIFO of whole trajectories** (HP3O 2025;
+//!   Reverb-style sequence items). Keep recent episodes, evict by age, flatten
+//!   for the existing GAE / PPO update. Do not sample isolated transitions.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
 
 use crate::action::Action;
+use crate::ticks::{normalize_tags, TickTape, TAG_BENCHMARK};
 
 /// One environment transition recorded for offline training.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,6 +78,15 @@ impl OnPolicyRolloutBuffer {
     }
 
     /// Append a step from an env transition plus policy-side fields.
+    /// Drain steps as a finished trajectory (caller then pushes into [`TrajectoryReplay`]).
+    pub fn into_trajectory(self, episode_return: f64) -> Trajectory {
+        Trajectory {
+            steps: self.steps,
+            episode_return,
+            age: 0,
+        }
+    }
+
     pub fn push_env_step(
         &mut self,
         observation: Vec<f32>,
@@ -82,6 +104,84 @@ impl OnPolicyRolloutBuffer {
             reward,
             done,
         });
+    }
+}
+
+/// One finished on-policy episode (sequence), not a single transition.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Trajectory {
+    pub steps: Vec<OnPolicyStep>,
+    pub episode_return: f64,
+    /// Insertions since this trajectory was written (freshness / stale-data).
+    pub age: usize,
+}
+
+impl Trajectory {
+    pub fn len(&self) -> usize {
+        self.steps.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+}
+
+/// Recency-bounded FIFO of trajectories for on-policy / slightly-stale PPO.
+///
+/// Evicts oldest episodes (HP3O FIFO) instead of PER-sampling by TD error.
+/// Age is incremented on each [`Self::push`] so callers can drop stale items
+/// without a priority heap.
+#[derive(Debug, Clone)]
+pub struct TrajectoryReplay {
+    capacity: usize,
+    items: Vec<Trajectory>,
+}
+
+impl TrajectoryReplay {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            items: Vec::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn trajectories(&self) -> &[Trajectory] {
+        &self.items
+    }
+
+    /// Push a finished episode; evict the oldest when full.
+    pub fn push(&mut self, mut trajectory: Trajectory) {
+        for item in &mut self.items {
+            item.age = item.age.saturating_add(1);
+        }
+        trajectory.age = 0;
+        if self.items.len() == self.capacity {
+            self.items.remove(0);
+        }
+        self.items.push(trajectory);
+    }
+
+    /// Flatten recent trajectories (oldest-first) for a PPO/GAE batch.
+    pub fn flatten_steps(&self) -> Vec<OnPolicyStep> {
+        self.items
+            .iter()
+            .flat_map(|t| t.steps.iter().cloned())
+            .collect()
+    }
+
+    /// Highest-return episode still in the FIFO (HP3O "best trajectory" hint).
+    pub fn best_return(&self) -> Option<&Trajectory> {
+        self.items
+            .iter()
+            .max_by(|a, b| a.episode_return.total_cmp(&b.episode_return))
     }
 }
 
@@ -190,6 +290,102 @@ impl ReplayBuffer {
             done,
         });
     }
+
+    /// N-step returns over the FIFO ring, segmented by `done`.
+    ///
+    /// Endpoint Replay (RLC 2026) and PTR-PPO keep temporal chains instead of
+    /// isolated 1-step TD targets. This is the cheap local form: walk the
+    /// existing snapshot and bootstrap `n` steps or until episode end.
+    pub fn n_step_returns(&self, n: usize, gamma: f32) -> Vec<(Transition, f32)> {
+        let snap = self.snapshot();
+        n_step_returns(&snap, n.max(1), gamma)
+    }
+
+    /// Freshness-aware sample from the FIFO ring (newest age = 0).
+    ///
+    /// Why this, not classic PER / Reverb / LAP:
+    /// - Schaul PER and LAP/PAL assume off-policy Q-learning with a large
+    ///   uniform-or-TD-error buffer. This stack trains on-policy WoLF-PPO.
+    /// - FreshPER (2026) showed undecayed PER lets stale high-priority
+    ///   trajectories dominate once the policy drifts; they multiply priority
+    ///   by `exp(-age/τ)`. HP3O / DyJR keep a short FIFO so reuse stays near
+    ///   on-policy. Reverb is a distributed service we do not need locally.
+    /// - Sampling here is `p_i ∝ exp(-age/τ)` over the existing ring. No
+    ///   sum-tree, no importance-sampling ratios (PPO already clips).
+    pub fn sample_fresh(&self, k: usize, tau: f32, rng_state: &mut u64) -> Vec<Transition> {
+        let snap = self.snapshot();
+        sample_fresh(&snap, k, tau, rng_state)
+    }
+}
+
+/// N-step discounted returns for a chronological transition slice.
+pub fn n_step_returns(steps: &[Transition], n: usize, gamma: f32) -> Vec<(Transition, f32)> {
+    let n = n.max(1);
+    let mut out = Vec::with_capacity(steps.len());
+    for i in 0..steps.len() {
+        let mut acc = 0.0_f32;
+        let mut discount = 1.0_f32;
+        for step in steps.iter().skip(i).take(n) {
+            acc += discount * step.reward;
+            if step.done {
+                break;
+            }
+            discount *= gamma;
+        }
+        out.push((steps[i].clone(), acc));
+    }
+    out
+}
+
+/// Age-decayed sample; `steps` is oldest-first (age = len-1-i).
+pub fn sample_fresh(
+    steps: &[Transition],
+    k: usize,
+    tau: f32,
+    rng_state: &mut u64,
+) -> Vec<Transition> {
+    if steps.is_empty() || k == 0 {
+        return Vec::new();
+    }
+    let tau = if tau <= 0.0 { 1.0 } else { tau };
+    let len = steps.len();
+    let weights: Vec<f32> = (0..len)
+        .map(|i| {
+            let age = (len - 1 - i) as f32;
+            (-age / tau).exp()
+        })
+        .collect();
+    let total: f32 = weights.iter().sum();
+    let mut out = Vec::with_capacity(k.min(len));
+    for _ in 0..k {
+        let pick = next_unit(rng_state) * total;
+        let mut acc = 0.0;
+        let mut idx = len - 1;
+        for (i, w) in weights.iter().enumerate() {
+            acc += *w;
+            if acc >= pick {
+                idx = i;
+                break;
+            }
+        }
+        out.push(steps[idx].clone());
+    }
+    out
+}
+
+fn next_unit(state: &mut u64) -> f32 {
+    *state = state
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1);
+    (*state >> 33) as f32 / u32::MAX as f32
+}
+
+/// Uniform `[0.0, 1.0)` draw from an LCG state (full 32-bit upper half).
+fn next_unit_f64(state: &mut u64) -> f64 {
+    *state = state
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1);
+    ((*state >> 32) as f64) / ((u32::MAX as f64) + 1.0)
 }
 
 /// Convenience helper: ring buffer of raw feature vectors from stream frames.
@@ -241,6 +437,381 @@ impl FeatureRingBuffer {
     }
 }
 
+/// One contiguous tick slice loaded from ClickHouse (or synthetic generator)
+/// with replay metadata (tags, sampling weight, benchmark flag).
+#[derive(Debug, Clone)]
+pub struct TaggedTickSlice {
+    pub slice_id: String,
+    pub symbol: String,
+    pub tags: Vec<String>,
+    pub weight: f64,
+    pub is_benchmark: bool,
+    pub notes: String,
+    pub tape: TickTape,
+}
+
+impl TaggedTickSlice {
+    pub fn new(
+        slice_id: impl Into<String>,
+        symbol: impl Into<String>,
+        tape: TickTape,
+    ) -> Self {
+        Self {
+            slice_id: slice_id.into(),
+            symbol: symbol.into().trim().to_ascii_uppercase(),
+            tags: Vec::new(),
+            weight: 1.0,
+            is_benchmark: false,
+            notes: String::new(),
+            tape,
+        }
+    }
+
+    pub fn with_tags<I, S>(mut self, tags: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.tags = normalize_tags(tags);
+        if self.has_tag(TAG_BENCHMARK) {
+            self.is_benchmark = true;
+        }
+        self
+    }
+
+    pub fn with_weight(mut self, weight: f64) -> Self {
+        self.weight = if weight.is_finite() && weight > 0.0 {
+            weight
+        } else {
+            1.0
+        };
+        self
+    }
+
+    pub fn with_benchmark(mut self, is_benchmark: bool) -> Self {
+        self.is_benchmark = is_benchmark;
+        if is_benchmark && !self.has_tag(TAG_BENCHMARK) {
+            self.tags.push(TAG_BENCHMARK.into());
+            self.tags = normalize_tags(&self.tags);
+        }
+        self
+    }
+
+    pub fn with_notes(mut self, notes: impl Into<String>) -> Self {
+        self.notes = notes.into();
+        self
+    }
+
+    pub fn has_tag(&self, tag: &str) -> bool {
+        let needle = tag.trim().to_ascii_lowercase();
+        self.tags.iter().any(|t| t.eq_ignore_ascii_case(&needle))
+    }
+
+    pub fn has_any_tag(&self, tags: &[String]) -> bool {
+        tags.iter().any(|t| self.has_tag(t))
+    }
+}
+
+/// Controls how [`TickSliceReplayBuffer`] filters, weights, and holds out tagged slices.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SliceSamplingPolicy {
+    /// Per-tag sampling multipliers (e.g. `"black-swan" => 3.0`).
+    pub tag_weights: BTreeMap<String, f64>,
+    /// If non-empty, only slices matching at least one tag are sampled for training.
+    pub required_tags: Vec<String>,
+    /// Tags that classify a slice as a benchmark (in addition to `is_benchmark == true`).
+    pub benchmark_tags: Vec<String>,
+    /// When `false` (default), benchmark slices are held out of training updates.
+    pub train_on_benchmarks: bool,
+    /// When `true` (default), normalize per-slice sampling weight by the number of
+    /// training slices sharing the same `symbol` so high-session pairs cannot drown
+    /// out quieter pairs while still honoring tag multipliers.
+    pub balance_by_symbol: bool,
+}
+
+impl Default for SliceSamplingPolicy {
+    fn default() -> Self {
+        Self {
+            tag_weights: BTreeMap::new(),
+            required_tags: Vec::new(),
+            benchmark_tags: vec![TAG_BENCHMARK.into()],
+            train_on_benchmarks: false,
+            balance_by_symbol: true,
+        }
+    }
+}
+
+/// Parse `"black-swan:3.0,live:1.5"` or `"black-swan=3.0"` into normalized tag weights.
+pub fn parse_tag_weights(raw: &str) -> BTreeMap<String, f64> {
+    let mut map = BTreeMap::new();
+    for entry in raw.split(',') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let pair = entry.split_once(':').or_else(|| entry.split_once('='));
+        if let Some((k, v)) = pair {
+            let tag = k.trim().to_ascii_lowercase();
+            if tag.is_empty() {
+                continue;
+            }
+            if let Ok(weight) = v.trim().parse::<f64>() {
+                if weight.is_finite() && weight > 0.0 {
+                    map.insert(tag, weight);
+                }
+            }
+        }
+    }
+    map
+}
+
+/// Serializable overview of the loaded ClickHouse replay buffer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayBufferSummary {
+    pub total_slices: usize,
+    pub train_slices: usize,
+    pub benchmark_slices: usize,
+    pub total_ticks: usize,
+    pub tag_counts: BTreeMap<String, usize>,
+    pub symbol_counts: BTreeMap<String, usize>,
+    pub benchmark_ids: Vec<String>,
+}
+
+/// Deterministic policy evaluation result on one tagged benchmark slice.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SliceBenchmarkResult {
+    pub slice_id: String,
+    pub symbol: String,
+    pub tags: Vec<String>,
+    pub ticks: usize,
+    pub mean_action_reward: f32,
+    pub hold_reward: f32,
+    pub excess_reward: f32,
+    pub mean_abs_inventory: f32,
+    pub trades: usize,
+    pub max_drawdown: f32,
+}
+
+/// ClickHouse-fed, tag-aware replay buffer of tick slices.
+///
+/// Supports oversampling rare tail regimes (e.g. `black-swan`, `flash-crash`)
+/// during GPU training while keeping `benchmark` slices cleanly separated for
+/// repeatable held-out evaluation.
+#[derive(Debug, Clone, Default)]
+pub struct TickSliceReplayBuffer {
+    policy: SliceSamplingPolicy,
+    slices: Vec<TaggedTickSlice>,
+}
+
+impl TickSliceReplayBuffer {
+    pub fn new(policy: SliceSamplingPolicy) -> Self {
+        Self {
+            policy,
+            slices: Vec::new(),
+        }
+    }
+
+    pub fn policy(&self) -> &SliceSamplingPolicy {
+        &self.policy
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slices.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.slices.len()
+    }
+
+    pub fn slices(&self) -> &[TaggedTickSlice] {
+        &self.slices
+    }
+
+    /// Add or replace a slice by `slice_id`. Empty tapes are ignored.
+    pub fn push(&mut self, mut slice: TaggedTickSlice) {
+        if slice.tape.is_empty() {
+            return;
+        }
+        slice.tags = normalize_tags(&slice.tags);
+        if slice.is_benchmark && !slice.has_tag(TAG_BENCHMARK) {
+            slice.tags.push(TAG_BENCHMARK.into());
+            slice.tags = normalize_tags(&slice.tags);
+        }
+        if let Some(existing) = self.slices.iter_mut().find(|s| s.slice_id == slice.slice_id) {
+            *existing = slice;
+        } else {
+            self.slices.push(slice);
+        }
+    }
+
+    pub fn is_benchmark_slice(&self, slice: &TaggedTickSlice) -> bool {
+        slice.is_benchmark
+            || (!self.policy.benchmark_tags.is_empty()
+                && slice.has_any_tag(&self.policy.benchmark_tags))
+    }
+
+    /// Slices eligible for training rollouts under [`SliceSamplingPolicy`].
+    pub fn train_slices(&self) -> Vec<&TaggedTickSlice> {
+        self.slices
+            .iter()
+            .filter(|s| {
+                if !self.policy.train_on_benchmarks && self.is_benchmark_slice(s) {
+                    return false;
+                }
+                if !self.policy.required_tags.is_empty()
+                    && !s.has_any_tag(&self.policy.required_tags)
+                {
+                    return false;
+                }
+                true
+            })
+            .collect()
+    }
+
+    /// Held-out / tagged benchmark slices for repeatable evaluation.
+    pub fn benchmark_slices(&self) -> Vec<&TaggedTickSlice> {
+        self.slices
+            .iter()
+            .filter(|s| self.is_benchmark_slice(s))
+            .collect()
+    }
+
+    /// Effective sampling weight = `slice.weight * max_matching_tag_multiplier`.
+    pub fn effective_weight(&self, slice: &TaggedTickSlice) -> f64 {
+        let base = if slice.weight.is_finite() && slice.weight > 0.0 {
+            slice.weight
+        } else {
+            1.0
+        };
+        let tag_mult = slice
+            .tags
+            .iter()
+            .filter_map(|t| self.policy.tag_weights.get(t).copied())
+            .filter(|w| w.is_finite() && *w > 0.0)
+            .fold(1.0_f64, f64::max);
+        base * tag_mult
+    }
+
+    /// Sample one training slice proportional to [`Self::effective_weight`]
+    /// (optionally balanced across symbols when `policy.balance_by_symbol` is true).
+    pub fn sample_train(&self, rng_state: &mut u64) -> Option<&TaggedTickSlice> {
+        let pool = self.train_slices();
+        if pool.is_empty() {
+            return None;
+        }
+        let symbol_counts: BTreeMap<&str, usize> = if self.policy.balance_by_symbol {
+            let mut counts = BTreeMap::new();
+            for s in &pool {
+                *counts.entry(s.symbol.as_str()).or_insert(0) += 1;
+            }
+            counts
+        } else {
+            BTreeMap::new()
+        };
+        let weights: Vec<f64> = pool
+            .iter()
+            .map(|s| {
+                let w = self.effective_weight(s);
+                if self.policy.balance_by_symbol {
+                    let denom = symbol_counts
+                        .get(s.symbol.as_str())
+                        .copied()
+                        .unwrap_or(1)
+                        .max(1) as f64;
+                    w / denom
+                } else {
+                    w
+                }
+            })
+            .collect();
+        let total: f64 = weights.iter().sum();
+        if total <= 0.0 || !total.is_finite() {
+            return Some(pool[0]);
+        }
+        let pick = next_unit_f64(rng_state) * total;
+        let mut acc = 0.0;
+        for (slice, w) in pool.iter().zip(weights.iter()) {
+            acc += *w;
+            if acc >= pick {
+                return Some(*slice);
+            }
+        }
+        pool.last().copied()
+    }
+
+    /// Sample a training slice and carve a contiguous sub-window of `window_len`
+    /// ticks so long ClickHouse histories yield diverse episodes.
+    pub fn sample_train_window(
+        &self,
+        window_len: usize,
+        rng_state: &mut u64,
+    ) -> Option<(&TaggedTickSlice, TickTape)> {
+        let slice = self.sample_train(rng_state)?;
+        let len = slice.tape.len();
+        if window_len == 0 || len <= window_len {
+            let mut tape = slice.tape.clone();
+            tape.reset();
+            return Some((slice, tape));
+        }
+        let max_start = len - window_len;
+        let u = next_unit_f64(rng_state);
+        let start = (u * ((max_start + 1) as f64))
+            .floor()
+            .clamp(0.0, max_start as f64) as usize;
+        let sub = slice.tape.rows[start..start + window_len].to_vec();
+        Some((slice, TickTape::new(sub)))
+    }
+
+    /// Stable SHA-256 over all loaded slices (IDs, tags, weights, and tick hashes).
+    pub fn data_window_hash(&self) -> String {
+        let mut ordered: Vec<&TaggedTickSlice> = self.slices.iter().collect();
+        ordered.sort_by(|a, b| a.slice_id.cmp(&b.slice_id));
+        let mut bytes = Vec::new();
+        for s in ordered {
+            bytes.extend_from_slice(s.slice_id.as_bytes());
+            bytes.push(b'|');
+            bytes.extend_from_slice(s.symbol.as_bytes());
+            bytes.push(b'|');
+            for tag in &s.tags {
+                bytes.extend_from_slice(tag.as_bytes());
+                bytes.push(b',');
+            }
+            bytes.push(b'|');
+            bytes.extend_from_slice(s.tape.window_hash().as_bytes());
+            bytes.push(b'\n');
+        }
+        crate::fingerprint::hash_bytes(&bytes)
+    }
+
+    pub fn summary(&self) -> ReplayBufferSummary {
+        let mut tag_counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut symbol_counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut total_ticks = 0usize;
+        for s in &self.slices {
+            total_ticks += s.tape.len();
+            *symbol_counts.entry(s.symbol.clone()).or_insert(0) += 1;
+            for tag in &s.tags {
+                *tag_counts.entry(tag.clone()).or_insert(0) += 1;
+            }
+        }
+        let mut benchmark_ids: Vec<String> = self
+            .benchmark_slices()
+            .iter()
+            .map(|s| s.slice_id.clone())
+            .collect();
+        benchmark_ids.sort();
+        ReplayBufferSummary {
+            total_slices: self.slices.len(),
+            train_slices: self.train_slices().len(),
+            benchmark_slices: benchmark_ids.len(),
+            total_ticks,
+            tag_counts,
+            symbol_counts,
+            benchmark_ids,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,5 +845,192 @@ mod tests {
         for action in [Action::Hold, Action::Buy, Action::Sell] {
             assert_eq!(action_from_index(action_index(action)), action);
         }
+    }
+
+    #[test]
+    fn trajectory_fifo_evicts_oldest_and_ages() {
+        let mut replay = TrajectoryReplay::new(2);
+        let mut a = OnPolicyRolloutBuffer::new();
+        a.push_env_step(vec![1.0], Action::Hold, 0.0, 0.0, 1.0, true);
+        replay.push(a.into_trajectory(1.0));
+        let mut b = OnPolicyRolloutBuffer::new();
+        b.push_env_step(vec![2.0], Action::Buy, 0.0, 0.0, 2.0, true);
+        replay.push(b.into_trajectory(2.0));
+        let mut c = OnPolicyRolloutBuffer::new();
+        c.push_env_step(vec![3.0], Action::Sell, 0.0, 0.0, 0.5, true);
+        replay.push(c.into_trajectory(0.5));
+        assert_eq!(replay.len(), 2);
+        assert_eq!(replay.trajectories()[0].steps[0].observation, vec![2.0]);
+        assert_eq!(replay.trajectories()[0].age, 1);
+        assert_eq!(replay.trajectories()[1].age, 0);
+        assert_eq!(replay.best_return().unwrap().episode_return, 2.0);
+        assert_eq!(replay.flatten_steps().len(), 2);
+    }
+
+    #[test]
+    fn n_step_stops_at_done() {
+        let mut buf = ReplayBuffer::new(8);
+        buf.push_step(vec![1.0], Action::Hold, 1.0, false);
+        buf.push_step(vec![2.0], Action::Buy, 1.0, true);
+        buf.push_step(vec![3.0], Action::Sell, 10.0, false);
+        let returns = buf.n_step_returns(3, 1.0);
+        assert!((returns[0].1 - 2.0).abs() < 1e-5);
+        assert!((returns[1].1 - 1.0).abs() < 1e-5);
+        assert!((returns[2].1 - 10.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn sample_fresh_prefers_newer() {
+        let mut buf = ReplayBuffer::new(8);
+        buf.push_step(vec![0.0], Action::Hold, 0.0, false);
+        buf.push_step(vec![1.0], Action::Buy, 0.0, false);
+        let mut rng = 7u64;
+        let samples = buf.sample_fresh(64, 0.25, &mut rng);
+        let newest = samples
+            .iter()
+            .filter(|t| t.observation == vec![1.0])
+            .count();
+        assert!(newest > 32, "fresh samples should lean newest, got {newest}/64");
+    }
+
+    fn make_dummy_tape(prefix: &str, count: usize, mid_base: f64) -> TickTape {
+        use crate::ticks::TickRow;
+        let rows = (0..count)
+            .map(|i| TickRow {
+                ts_ms: 1_000 + (i as i64) * 1000,
+                venue: "sim".into(),
+                symbol: "SYNTHUSDT".into(),
+                event_kind: "depth".into(),
+                side: "book".into(),
+                price: mid_base + i as f64 * 0.1,
+                size: 2.0,
+                bid: mid_base + i as f64 * 0.1 - 0.5,
+                ask: mid_base + i as f64 * 0.1 + 0.5,
+                bid_qty: 1.0,
+                ask_qty: 1.0,
+                mid: mid_base + i as f64 * 0.1,
+                spread: 1.0,
+                update_id: i as u64,
+                source: "sim".into(),
+                session_id: prefix.into(),
+            })
+            .collect();
+        TickTape::new(rows)
+    }
+
+    #[test]
+    fn parse_tag_weights_handles_colon_and_equals() {
+        let parsed = parse_tag_weights("black-swan:3.5, LIVE = 2.0, bad:nope, neg:-1");
+        assert_eq!(parsed.get("black-swan"), Some(&3.5));
+        assert_eq!(parsed.get("live"), Some(&2.0));
+        assert_eq!(parsed.len(), 2);
+    }
+
+    #[test]
+    fn slice_replay_buffer_oversamples_black_swan_and_holds_out_benchmarks() {
+        let policy = SliceSamplingPolicy {
+            tag_weights: parse_tag_weights("black-swan:4.0"),
+            required_tags: Vec::new(),
+            benchmark_tags: vec!["benchmark".into()],
+            train_on_benchmarks: false,
+            balance_by_symbol: true,
+        };
+        let mut buf = TickSliceReplayBuffer::new(policy);
+        buf.push(
+            TaggedTickSlice::new("normal-1", "SYNTHUSDT", make_dummy_tape("n1", 32, 100.0))
+                .with_tags(["recent"])
+                .with_weight(1.0),
+        );
+        buf.push(
+            TaggedTickSlice::new("bs-1", "SYNTHUSDT", make_dummy_tape("bs1", 32, 85.0))
+                .with_tags(["black-swan", "flash-crash"])
+                .with_weight(1.0),
+        );
+        buf.push(
+            TaggedTickSlice::new("bench-bs", "SYNTHUSDT", make_dummy_tape("bench", 32, 80.0))
+                .with_tags(["black-swan", "benchmark"])
+                .with_benchmark(true),
+        );
+
+        let summary = buf.summary();
+        assert_eq!(summary.total_slices, 3);
+        assert_eq!(summary.train_slices, 2);
+        assert_eq!(summary.benchmark_slices, 1);
+        assert_eq!(summary.benchmark_ids, vec!["bench-bs"]);
+        assert_eq!(summary.tag_counts.get("black-swan"), Some(&2));
+
+        let mut rng = 42u64;
+        let mut bs_picks = 0usize;
+        for _ in 0..200 {
+            let (slice, window) = buf.sample_train_window(16, &mut rng).unwrap();
+            assert_ne!(slice.slice_id, "bench-bs", "held-out benchmark must not train");
+            assert_eq!(window.len(), 16);
+            if slice.slice_id == "bs-1" {
+                bs_picks += 1;
+            }
+        }
+        // Expected ~80% (4 / (4+1)) black-swan picks; assert clearly above 50%.
+        assert!(bs_picks > 130, "expected black-swan oversampling, got {bs_picks}/200");
+    }
+
+    #[test]
+    fn slice_replay_buffer_window_hash_is_deterministic_and_tag_sensitive() {
+        let mut a = TickSliceReplayBuffer::new(SliceSamplingPolicy::default());
+        a.push(
+            TaggedTickSlice::new("s1", "BTCUSDT", make_dummy_tape("s1", 10, 100.0))
+                .with_tags(["live"]),
+        );
+        let mut b = TickSliceReplayBuffer::new(SliceSamplingPolicy::default());
+        b.push(
+            TaggedTickSlice::new("s1", "BTCUSDT", make_dummy_tape("s1", 10, 100.0))
+                .with_tags(["live"]),
+        );
+        assert_eq!(a.data_window_hash(), b.data_window_hash());
+
+        let mut c = TickSliceReplayBuffer::new(SliceSamplingPolicy::default());
+        c.push(
+            TaggedTickSlice::new("s1", "BTCUSDT", make_dummy_tape("s1", 10, 100.0))
+                .with_tags(["live", "black-swan"]),
+        );
+        assert_ne!(a.data_window_hash(), c.data_window_hash());
+    }
+
+    #[test]
+    fn slice_replay_buffer_balances_sampling_across_symbols() {
+        let mut buf = TickSliceReplayBuffer::new(SliceSamplingPolicy::default());
+        for i in 0..10 {
+            buf.push(
+                TaggedTickSlice::new(
+                    format!("btc-{i}"),
+                    "BTCUSDT",
+                    make_dummy_tape(&format!("btc-{i}"), 16, 50_000.0),
+                )
+                .with_tags(["live"])
+                .with_weight(1.0),
+            );
+        }
+        buf.push(
+            TaggedTickSlice::new("paxg-0", "PAXGUSDT", make_dummy_tape("paxg-0", 16, 3700.0))
+                .with_tags(["live"])
+                .with_weight(1.0),
+        );
+
+        let summary = buf.summary();
+        assert_eq!(summary.symbol_counts.get("BTCUSDT"), Some(&10));
+        assert_eq!(summary.symbol_counts.get("PAXGUSDT"), Some(&1));
+
+        let mut rng = 77u64;
+        let mut paxg_picks = 0usize;
+        for _ in 0..200 {
+            let s = buf.sample_train(&mut rng).unwrap();
+            if s.symbol == "PAXGUSDT" {
+                paxg_picks += 1;
+            }
+        }
+        // With balance_by_symbol=true, 10 BTC slices and 1 PAXG slice share ~50/50 probability.
+        assert!(
+            (70..=130).contains(&paxg_picks),
+            "expected ~100/200 balanced PAXGUSDT picks, got {paxg_picks}/200"
+        );
     }
 }
