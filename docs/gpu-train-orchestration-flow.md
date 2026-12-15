@@ -1,6 +1,6 @@
 # GPU training ↔ orchestration feedback (committed artifacts)
 
-Host **systemd timer** trains on pop-os; cloud automations edit training tooling on `main` and schedule feature work from the ship branch. Canonical Cursor prompts: [`docs/automations/README.md`](automations/README.md). **Metrics and decisions flow through git commits**, not ad-hoc chat.
+Host **systemd timers** split ticker ingestion (`trolly-tick-feeder.timer`) from GPU training (`trolly-gpu-train.timer`) on pop-os — see [`docs/training-architecture.md`](training-architecture.md) for the sequence diagram and tagged black-swan / benchmark replay slices. Cloud automations edit training tooling on `main` and schedule feature work from the ship branch. Canonical Cursor prompts: [`docs/automations/README.md`](automations/README.md). **Metrics and decisions flow through git commits**, not ad-hoc chat.
 
 ## Diagram
 

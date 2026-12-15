@@ -1,5 +1,5 @@
 [Unit]
-Description=trolly local GPU training orchestrator (weekday working hours)
+Description=trolly local GPU training orchestrator (Job 2: ClickHouse replay buffer training, weekday hours)
 After=graphical-session.target docker.service network-online.target
 Wants=docker.service
 
@@ -7,6 +7,7 @@ Wants=docker.service
 Type=oneshot
 WorkingDirectory=%h/trolly
 Environment=TROLLY_TRAIN_DEVICE=auto
+Environment=TROLLY_TRAIN_DATA_MODE=replay
 Environment=TROLLY_WORK_START=09:00
 Environment=TROLLY_WORK_END=17:00
 Environment=TROLLY_WORK_WEEKDAYS=1-5

@@ -59,10 +59,10 @@ pub use microstructure_completion::{
 };
 pub use smoke::{smoke_train_loop, SmokeTrainConfig};
 pub use gaussian::{
-    evaluate_gaussian_mean_action, is_retired_unit_lot_dir, run_gaussian_ladder_train,
-    ContinuousOnPolicyTransition, GaussianArchitecture, GaussianMeanActionEval,
-    GaussianMicrostructureTrainConfig, GaussianMicrostructureTrainSession, GaussianPolicy,
-    GaussianPpoTrainer, GaussianRolloutCollector, GaussianTrainDriverConfig,
+    evaluate_gaussian_benchmarks, evaluate_gaussian_mean_action, is_retired_unit_lot_dir,
+    run_gaussian_ladder_train, ContinuousOnPolicyTransition, GaussianArchitecture,
+    GaussianMeanActionEval, GaussianMicrostructureTrainConfig, GaussianMicrostructureTrainSession,
+    GaussianPolicy, GaussianPpoTrainer, GaussianRolloutCollector, GaussianTrainDriverConfig,
     GaussianWolfPpoTrainDriver, GaussianWolfPpoTrainer, GAUSSIAN_LIQUID_ARCH, GAUSSIAN_MLP_ARCH,
     RETIRED_UNIT_LOT_MICROSTRUCTURE,
 };

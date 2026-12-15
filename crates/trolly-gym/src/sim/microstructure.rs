@@ -2,17 +2,20 @@
 //!
 //! Stream observations stay on the 7-D [`features_from_event`] extractor used
 //! by the live [`Env`](crate::env::Env). Trading cost is a linear bid/ask
-//! **depth ladder** `α(v) = δ + λ v` (WP-032). Mid is used only to mark
-//! inventory: `r = q_new · Δs − Δcost`. Discrete `{Hold,Buy,Sell}` unit lots
-//! remain the live action set; [`MicrostructureSim::step_target`] walks
-//! continuous inventory `q → a ∈ (-1, 1)` for the WP-033 Gaussian policy.
-//! `λ = 0` is the WP-022 flat-fee compatibility path.
+//! **depth ladder** `α(v) = δ + λ v` (WP-032) expressed in **basis points of
+//! mid (`bps`, `1 bps = 1e-4`)** so observations and rewards are
+//! pair-magnitude agnostic across assets trading from $0.0001 to $100,000+.
+//! Mid is used only to mark inventory in relative bps:
+//! `r_bps = q_new · ((mid - old_mid) / old_mid) · 10_000 − Δcost_bps`.
+//! Discrete `{Hold,Buy,Sell}` unit lots remain the live action set;
+//! [`MicrostructureSim::step_target`] walks continuous inventory `q → a ∈ (-1, 1)`
+//! for the WP-033 Gaussian policy. `λ = 0` is the WP-022 flat-fee compatibility path.
 
 use trolly_strategy::{DepthUpdate, PriceLevel, StreamEvent};
 
 use crate::action::Action;
 use crate::env::StepResult;
-use crate::observation::{features_from_event, ladder_features, ObservationWindow};
+use crate::observation::{features_from_event, ladder_features, ObservationWindow, BPS_SCALE};
 use crate::ticks::{now_ts_ms, TickRow, TickTape};
 
 pub use crate::observation::{DepthLadderSpec, LADDER_FEATURES_PER_RUNG};
@@ -21,6 +24,10 @@ pub use crate::observation::{DepthLadderSpec, LADDER_FEATURES_PER_RUNG};
 pub const FEATURES_PER_FRAME: usize = 7;
 
 /// Configuration for [`MicrostructureSim`].
+///
+/// Return and cost parameters (`mid_drift`, `mid_noise`, `trade_cost`, `lambda`)
+/// are expressed in **basis points of mid (`bps`, `1 bps = 1e-4`)** so the
+/// simulator and trained models are invariant to nominal asset price magnitude.
 #[derive(Debug, Clone)]
 pub struct MicrostructureConfig {
     pub symbol: String,
@@ -29,14 +36,15 @@ pub struct MicrostructureConfig {
     /// Steps until `done` is set.
     pub episode_steps: usize,
     pub initial_mid: f32,
+    /// Quote-unit top-of-book half-spread emitted by synthetic `depth_event`.
     pub half_spread: f32,
-    /// Deterministic mid drift per step (before noise).
+    /// Deterministic mid return drift per step in bps (before noise).
     pub mid_drift: f32,
-    /// Uniform noise amplitude in `[-mid_noise, mid_noise]` per step.
+    /// Uniform return noise amplitude in `[-mid_noise, mid_noise]` bps per step.
     pub mid_noise: f32,
-    /// Ladder intercept δ. WP-022 name: flat unit-lot fee when `lambda == 0`.
+    /// Ladder intercept δ in bps. WP-022 name: flat unit-lot fee when `lambda == 0`.
     pub trade_cost: f32,
-    /// Ladder slope λ. Default is a learnable impact; set `0` for unit-lot snap.
+    /// Ladder slope λ in bps per unit inventory. Default is a learnable impact; set `0` for unit-lot snap.
     pub lambda: f32,
     /// Number of parallel ladder rungs `V`.
     pub rung_count: usize,
@@ -54,11 +62,11 @@ impl Default for MicrostructureConfig {
             window_frames: 1,
             episode_steps: 128,
             initial_mid: 100.0,
-            half_spread: 0.5,
+            half_spread: 0.05,
             mid_drift: 0.0,
-            mid_noise: 0.25,
-            trade_cost: 0.5,
-            lambda: 0.25,
+            mid_noise: 5.0,
+            trade_cost: 5.0,
+            lambda: 2.5,
             rung_count: 8,
             rung_width: 0.25,
             resample_episode_seeds: true,
@@ -125,6 +133,8 @@ pub struct MicrostructureEvalStats {
     pub mean_abs_inventory: f32,
     /// Terminal inventory (continuous).
     pub final_inventory: f32,
+    /// Peak-to-trough drop in cumulative reward during the episode (`>= 0`).
+    pub max_drawdown: f32,
 }
 
 /// Fixed baseline policies for oracle / hold comparisons.
@@ -201,6 +211,9 @@ where
     let mut trades = 0usize;
     let mut step_idx = 0usize;
     let mut abs_q_sum = 0.0_f32;
+    let mut cum_reward = 0.0_f32;
+    let mut peak_reward = 0.0_f32;
+    let mut max_drawdown = 0.0_f32;
 
     loop {
         let action = choose(step_idx, &obs);
@@ -210,10 +223,15 @@ where
             trades += 1;
         }
         abs_q_sum += sim.inventory().abs();
+        cum_reward += result.reward;
+        if cum_reward > peak_reward {
+            peak_reward = cum_reward;
+        }
+        max_drawdown = max_drawdown.max(peak_reward - cum_reward);
         step_idx += 1;
         obs = result.observation.clone();
         if result.done {
-            return finish_eval_stats(&sim, trades, abs_q_sum);
+            return finish_eval_stats(&sim, trades, abs_q_sum, max_drawdown);
         }
     }
 }
@@ -234,9 +252,35 @@ where
     cfg.seed = seed;
     let mut sim = MicrostructureSim::new(cfg);
     let _ = sim.reset();
+    run_sim_with_targets(&mut sim, &mut choose)
+}
+
+/// Run a full episode over a stored [`TickTape`] (e.g. a tagged benchmark or
+/// black-swan slice from ClickHouse) with continuous target inventory `a ∈ (-1, 1)`.
+pub fn run_tape_episode_with_targets<F>(
+    config: &MicrostructureConfig,
+    tape: TickTape,
+    mut choose: F,
+) -> MicrostructureEvalStats
+where
+    F: FnMut(usize, &[f32]) -> f32,
+{
+    let mut cfg = config.clone();
+    cfg.episode_steps = tape.len().max(1);
+    let mut sim = MicrostructureSim::with_tape(cfg, tape);
+    run_sim_with_targets(&mut sim, &mut choose)
+}
+
+fn run_sim_with_targets<F>(sim: &mut MicrostructureSim, choose: &mut F) -> MicrostructureEvalStats
+where
+    F: FnMut(usize, &[f32]) -> f32,
+{
     let mut trades = 0usize;
     let mut step_idx = 0usize;
     let mut abs_q_sum = 0.0_f32;
+    let mut cum_reward = 0.0_f32;
+    let mut peak_reward = 0.0_f32;
+    let mut max_drawdown = 0.0_f32;
 
     loop {
         let ladder = sim.ladder_observation();
@@ -247,10 +291,15 @@ where
             trades += 1;
         }
         abs_q_sum += sim.inventory().abs();
+        cum_reward += result.reward;
+        if cum_reward > peak_reward {
+            peak_reward = cum_reward;
+        }
+        max_drawdown = max_drawdown.max(peak_reward - cum_reward);
         step_idx += 1;
         let _ = result.observation;
         if result.done {
-            return finish_eval_stats(&sim, trades, abs_q_sum);
+            return finish_eval_stats(sim, trades, abs_q_sum, max_drawdown);
         }
     }
 }
@@ -259,6 +308,7 @@ fn finish_eval_stats(
     sim: &MicrostructureSim,
     trades: usize,
     abs_q_sum: f32,
+    max_drawdown: f32,
 ) -> MicrostructureEvalStats {
     let stats = sim.finish_episode();
     MicrostructureEvalStats {
@@ -272,6 +322,7 @@ fn finish_eval_stats(
             abs_q_sum / stats.steps as f32
         },
         final_inventory: sim.inventory(),
+        max_drawdown,
     }
 }
 
@@ -332,13 +383,14 @@ fn baseline_action(config: &MicrostructureConfig, policy: BaselinePolicy, step: 
 pub struct MicrostructureSim {
     config: MicrostructureConfig,
     window: ObservationWindow,
-    mid: f32,
+    mid: f64,
     inventory: f32,
     step: usize,
     rng_state: u64,
     episode_index: u64,
     episode_reward: f32,
     tape: Option<TickTape>,
+    tape_half_spread_bps: Option<f32>,
 }
 
 impl MicrostructureSim {
@@ -353,6 +405,7 @@ impl MicrostructureSim {
             episode_index: 0,
             episode_reward: 0.0,
             tape: None,
+            tape_half_spread_bps: None,
         };
         sim.window = ObservationWindow::new(sim.config.window_frames);
         let _ = sim.reset();
@@ -381,7 +434,7 @@ impl MicrostructureSim {
     }
 
     pub fn mid(&self) -> f32 {
-        self.mid
+        self.mid as f32
     }
 
     pub fn observation(&self) -> Vec<f32> {
@@ -390,11 +443,17 @@ impl MicrostructureSim {
 
     /// Parallel ladder frame (`V × [v, α_ask, α_bid, Δα, q]`). Stream 7-D obs stay separate.
     pub fn ladder_observation(&self) -> Vec<f32> {
-        ladder_features(&self.config.ladder_spec(), self.inventory).0
+        ladder_features(&self.ladder_spec(), self.inventory).0
     }
 
     pub fn ladder_spec(&self) -> DepthLadderSpec {
-        self.config.ladder_spec()
+        let mut spec = self.config.ladder_spec();
+        if let Some(half_bps) = self.tape_half_spread_bps {
+            if half_bps.is_finite() && half_bps > 0.0 {
+                spec.delta = half_bps;
+            }
+        }
+        spec
     }
 
     pub fn episode_seed(&self) -> u64 {
@@ -403,10 +462,11 @@ impl MicrostructureSim {
 
     /// Start a new episode; returns the initial stream observation.
     pub fn reset(&mut self) -> Vec<f32> {
-        self.mid = self.config.initial_mid;
+        self.mid = f64::from(self.config.initial_mid);
         self.inventory = 0.0;
         self.step = 0;
         self.episode_reward = 0.0;
+        self.tape_half_spread_bps = None;
         if self.config.resample_episode_seeds {
             self.rng_state = self.config.seed.wrapping_add(self.episode_index);
             self.episode_index = self.episode_index.wrapping_add(1);
@@ -435,14 +495,16 @@ impl MicrostructureSim {
         self.step_target(target)
     }
 
-    /// Walk inventory `q → a`, pay the WP-032 level integral, then mark mid.
+    /// Walk inventory `q → a`, pay the WP-032 level integral (in bps), then
+    /// mark mid in relative bps.
     ///
-    /// `a` is clamped into `(-1, 1)`. Reward is `q_new · Δs − Δcost`.
+    /// `a` is clamped into `[-1, 1]`. Reward is
+    /// `q_new · ((mid - old_mid) / old_mid) · 10_000 − Δcost_bps`.
     pub fn step_target(&mut self, target: f32) -> StepResult {
         let old_mid = self.mid;
         let old_q = self.inventory;
         let new_q = clamp_inventory_target(target);
-        let delta_cost = self.config.ladder_spec().walk_cost(old_q, new_q);
+        let delta_cost = self.ladder_spec().walk_cost(old_q, new_q);
         self.inventory = new_q;
         if self.tape.is_some() {
             self.advance_from_tape();
@@ -450,7 +512,8 @@ impl MicrostructureSim {
             self.advance_mid();
             self.push_depth_frame();
         }
-        let reward = self.inventory * (self.mid - old_mid) - delta_cost;
+        let return_bps = relative_return_bps_f64(old_mid, self.mid);
+        let reward = self.inventory * return_bps - delta_cost;
         self.episode_reward += reward;
         self.step += 1;
         let tape_done = self
@@ -470,13 +533,16 @@ impl MicrostructureSim {
         MicrostructureStats {
             total_reward: self.episode_reward,
             steps: self.step,
-            final_mid: self.mid,
+            final_mid: self.mid as f32,
             final_position: self.position(),
         }
     }
 
     fn advance_mid(&mut self) {
-        self.mid += self.config.mid_drift + self.config.mid_noise * self.next_unit_noise();
+        let ret_bps = f64::from(self.config.mid_drift)
+            + f64::from(self.config.mid_noise) * f64::from(self.next_unit_noise());
+        let min_mid = (f64::from(self.config.initial_mid).abs() * 1e-8).max(1e-12);
+        self.mid = (self.mid * (1.0 + ret_bps / f64::from(BPS_SCALE))).max(min_mid);
     }
 
     /// Current book as the shared [`TickRow`] (same bag written to ClickHouse).
@@ -494,7 +560,11 @@ impl MicrostructureSim {
     fn advance_from_tape(&mut self) {
         if let Some(tape) = &mut self.tape {
             if let Some(row) = tape.next() {
-                self.mid = row.mid as f32;
+                self.mid = row.mid;
+                if row.spread > 0.0 && row.mid > 0.0 && row.spread.is_finite() && row.mid.is_finite() {
+                    self.tape_half_spread_bps =
+                        Some((((row.spread / 2.0) / row.mid) * f64::from(BPS_SCALE)) as f32);
+                }
                 if let Some(frame) = row.to_features() {
                     self.window.push(frame);
                     return;
@@ -507,7 +577,11 @@ impl MicrostructureSim {
     fn push_depth_frame(&mut self) {
         if let Some(tape) = &mut self.tape {
             if let Some(row) = tape.next() {
-                self.mid = row.mid as f32;
+                self.mid = row.mid;
+                if row.spread > 0.0 && row.mid > 0.0 && row.spread.is_finite() && row.mid.is_finite() {
+                    self.tape_half_spread_bps =
+                        Some((((row.spread / 2.0) / row.mid) * f64::from(BPS_SCALE)) as f32);
+                }
                 if let Some(frame) = row.to_features() {
                     self.window.push(frame);
                     return;
@@ -525,16 +599,18 @@ impl MicrostructureSim {
         let qty = format!("{:.4}", spec.rung_width());
         let mut bids = Vec::with_capacity(spec.rung_count());
         let mut asks = Vec::with_capacity(spec.rung_count());
+        let min_price = (self.mid.abs() * 1e-8).max(1e-12);
         for k in 0..spec.rung_count() {
-            let extra = spec.lambda * spec.rung_v(k);
-            let bid = self.mid - self.config.half_spread - extra;
-            let ask = self.mid + self.config.half_spread + extra;
+            let extra =
+                self.mid * (f64::from(spec.lambda) * f64::from(spec.rung_v(k)) / f64::from(BPS_SCALE));
+            let bid = (self.mid - f64::from(self.config.half_spread) - extra).max(min_price);
+            let ask = self.mid + f64::from(self.config.half_spread) + extra;
             bids.push(PriceLevel {
-                price: format!("{bid:.4}"),
+                price: format!("{bid}"),
                 qty: qty.clone(),
             });
             asks.push(PriceLevel {
-                price: format!("{ask:.4}"),
+                price: format!("{ask}"),
                 qty: qty.clone(),
             });
         }
@@ -555,6 +631,211 @@ impl MicrostructureSim {
     }
 }
 
+fn relative_return_bps_f64(old_mid: f64, new_mid: f64) -> f32 {
+    if old_mid > 0.0 && new_mid > 0.0 && old_mid.is_finite() && new_mid.is_finite() {
+        (((new_mid - old_mid) / old_mid) * f64::from(BPS_SCALE)) as f32
+    } else {
+        0.0
+    }
+}
+
+/// Synthetic tail-event stress regimes for black-swan replay training and benchmarks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlackSwanScenario {
+    /// Sudden gap down (~12%) with 5x spread blowout and violent partial V-bounce.
+    FlashCrash,
+    /// Book depth dries up (8x spread widening) with severe mean-reverting whipsaw.
+    LiquidityFreeze,
+    /// Vertical short-squeeze melt-up (~15%) with widening spread and jump clusters.
+    MeltUpSqueeze,
+}
+
+impl BlackSwanScenario {
+    pub fn as_tag(self) -> &'static str {
+        match self {
+            Self::FlashCrash => "flash-crash",
+            Self::LiquidityFreeze => "liquidity-freeze",
+            Self::MeltUpSqueeze => "melt-up-squeeze",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "flash-crash" | "flash_crash" | "crash" => Some(Self::FlashCrash),
+            "liquidity-freeze" | "liquidity_freeze" | "freeze" => Some(Self::LiquidityFreeze),
+            "melt-up-squeeze" | "melt_up_squeeze" | "melt-up" | "squeeze" => {
+                Some(Self::MeltUpSqueeze)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn all() -> [Self; 3] {
+        [Self::FlashCrash, Self::LiquidityFreeze, Self::MeltUpSqueeze]
+    }
+}
+
+/// Generate a deterministic synthetic black-swan tick tape with shock moves and
+/// spread blowouts so the replay buffer can train and benchmark tail-risk handling.
+pub fn generate_black_swan_ticks(
+    scenario: BlackSwanScenario,
+    symbol: &str,
+    session_id: &str,
+    steps: usize,
+    base_mid: f64,
+    base_half_spread: f64,
+    seed: u64,
+) -> Vec<TickRow> {
+    let steps = steps.max(16);
+    let base_mid = if base_mid > 0.0 { base_mid } else { 100.0 };
+    let base_half_spread = if base_half_spread > 0.0 {
+        base_half_spread
+    } else {
+        0.5
+    };
+    let start_ts = now_ts_ms();
+    let mut state = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut next_noise = || -> f64 {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (((state >> 33) as f64 / u32::MAX as f64) * 2.0) - 1.0
+    };
+
+    let mut mid = base_mid;
+    let mut rows = Vec::with_capacity(steps + 1);
+    let shock_start = steps / 4;
+    let shock_end = steps / 2;
+
+    for i in 0..=steps {
+        let in_shock = i >= shock_start && i <= shock_end;
+        let post_shock = i > shock_end;
+        let (drift_pct, vol_pct, spread_mult, qty_scale) = match scenario {
+            BlackSwanScenario::FlashCrash => {
+                if in_shock {
+                    let shock_len = (shock_end - shock_start).max(1) as f64;
+                    (-0.14 / shock_len, 0.008, 5.0, 0.15)
+                } else if post_shock {
+                    let rec_len = (steps - shock_end).max(1) as f64;
+                    (0.06 / rec_len, 0.005, 2.5, 0.4)
+                } else {
+                    (0.0, 0.001, 1.0, 1.0)
+                }
+            }
+            BlackSwanScenario::LiquidityFreeze => {
+                if in_shock {
+                    let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+                    (sign * 0.015, 0.012, 8.0, 0.05)
+                } else if post_shock {
+                    (0.0, 0.004, 3.0, 0.3)
+                } else {
+                    (0.0, 0.001, 1.0, 1.0)
+                }
+            }
+            BlackSwanScenario::MeltUpSqueeze => {
+                if in_shock {
+                    let shock_len = (shock_end - shock_start).max(1) as f64;
+                    (0.16 / shock_len, 0.009, 4.5, 0.2)
+                } else if post_shock {
+                    let rec_len = (steps - shock_end).max(1) as f64;
+                    (-0.04 / rec_len, 0.005, 2.0, 0.5)
+                } else {
+                    (0.0, 0.001, 1.0, 1.0)
+                }
+            }
+        };
+
+        if i > 0 {
+            let pct_move = drift_pct + vol_pct * next_noise();
+            mid = (mid * (1.0 + pct_move)).max(base_mid * 0.05);
+        }
+        let min_price = (base_mid * 1e-8).max(1e-12);
+        let half_spread = (base_half_spread * spread_mult).max(min_price);
+        let bid = (mid - half_spread).max(min_price);
+        let ask = mid + half_spread;
+        let qty = (1.0_f64 * qty_scale).max(0.01);
+        let event = StreamEvent::Depth(DepthUpdate {
+            symbol: symbol.trim().to_ascii_uppercase(),
+            bids: vec![PriceLevel {
+                price: format!("{bid}"),
+                qty: format!("{qty:.4}"),
+            }],
+            asks: vec![PriceLevel {
+                price: format!("{ask}"),
+                qty: format!("{qty:.4}"),
+            }],
+            update_id: Some(i as u64),
+        });
+        if let Some(row) = TickRow::from_depth_event(
+            &event,
+            "sim",
+            &format!("black-swan:{}", scenario.as_tag()),
+            session_id,
+            start_ts + (i as i64) * 1000,
+        ) {
+            rows.push(row);
+        }
+    }
+    rows
+}
+
+/// Summary when a tick batch crosses black-swan shock or spread thresholds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlackSwanDetection {
+    pub peak_return_bps: f64,
+    pub peak_spread_bps: f64,
+    pub reason: String,
+}
+
+/// Inspect a tick slice for black-swan behavior (large net/range mid shock or
+/// extreme spread blowout). Returns `Some` when either threshold is exceeded.
+pub fn detect_black_swan_anomaly(
+    rows: &[TickRow],
+    return_bps_threshold: f64,
+    spread_bps_threshold: f64,
+) -> Option<BlackSwanDetection> {
+    if rows.len() < 2 {
+        return None;
+    }
+    let mut min_mid = f64::INFINITY;
+    let mut max_mid = 0.0_f64;
+    let mut peak_spread_bps = 0.0_f64;
+
+    for row in rows {
+        if !row.mid.is_finite() || row.mid <= 0.0 {
+            continue;
+        }
+        min_mid = min_mid.min(row.mid);
+        max_mid = max_mid.max(row.mid);
+        if row.spread.is_finite() && row.spread >= 0.0 {
+            let spread_bps = (row.spread / row.mid) * 10_000.0;
+            peak_spread_bps = peak_spread_bps.max(spread_bps);
+        }
+    }
+    if !min_mid.is_finite() || min_mid <= 0.0 || max_mid <= 0.0 {
+        return None;
+    }
+    let peak_return_bps = ((max_mid - min_mid) / min_mid) * 10_000.0;
+    let mut reasons = Vec::new();
+    if return_bps_threshold > 0.0 && peak_return_bps >= return_bps_threshold {
+        reasons.push(format!(
+            "mid_range={peak_return_bps:.1}bps>={return_bps_threshold:.1}bps"
+        ));
+    }
+    if spread_bps_threshold > 0.0 && peak_spread_bps >= spread_bps_threshold {
+        reasons.push(format!(
+            "spread={peak_spread_bps:.1}bps>={spread_bps_threshold:.1}bps"
+        ));
+    }
+    if reasons.is_empty() {
+        None
+    } else {
+        Some(BlackSwanDetection {
+            peak_return_bps,
+            peak_spread_bps,
+            reason: reasons.join(", "),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -571,7 +852,7 @@ mod tests {
     #[test]
     fn long_position_earns_when_mid_rises() {
         let mut sim = MicrostructureSim::new(MicrostructureConfig {
-            mid_drift: 1.0,
+            mid_drift: 5.0,
             mid_noise: 0.0,
             trade_cost: 0.0,
             episode_steps: 4,
@@ -811,5 +1092,151 @@ mod tests {
             mids.len() > 2,
             "expected several mid values from resampled seeds, got {mids:?}"
         );
+    }
+
+    #[test]
+    fn black_swan_generator_triggers_anomaly_detector() {
+        for scenario in BlackSwanScenario::all() {
+            let rows = generate_black_swan_ticks(
+                scenario,
+                "SYNTHUSDT",
+                "bs-test",
+                64,
+                100.0,
+                0.5,
+                42,
+            );
+            assert_eq!(rows.len(), 65);
+            let detected = detect_black_swan_anomaly(&rows, 300.0, 200.0)
+                .unwrap_or_else(|| panic!("scenario {:?} should trigger detector", scenario));
+            assert!(detected.peak_spread_bps >= 200.0 || detected.peak_return_bps >= 300.0);
+        }
+    }
+
+    #[test]
+    fn tape_episode_reflects_spread_blowout_and_drawdown() {
+        let rows = generate_black_swan_ticks(
+            BlackSwanScenario::FlashCrash,
+            "SYNTHUSDT",
+            "bs-eval",
+            48,
+            100.0,
+            0.5,
+            7,
+        );
+        let config = MicrostructureConfig::default();
+        // Holding long through a flash crash should incur positive max_drawdown.
+        let long_stats = run_tape_episode_with_targets(&config, TickTape::new(rows.clone()), |_, _| 1.0);
+        let hold_stats = run_tape_episode_with_targets(&config, TickTape::new(rows), |_, _| 0.0);
+        assert!(long_stats.max_drawdown > 100.0, "expected bps drawdown on long in crash: {:?}", long_stats);
+        assert!(hold_stats.total_reward.abs() < 1e-5);
+        assert!(hold_stats.max_drawdown.abs() < 1e-5);
+    }
+
+    #[test]
+    fn tape_episode_is_pair_price_magnitude_invariant() {
+        let base_rows = generate_black_swan_ticks(
+            BlackSwanScenario::FlashCrash,
+            "SYNTHUSDT",
+            "scale-base",
+            48,
+            100.0,
+            0.05,
+            19,
+        );
+        let scale_rows = |sym: &str, factor: f64| -> Vec<TickRow> {
+            base_rows
+                .iter()
+                .map(|r| {
+                    let mut c = r.clone();
+                    c.symbol = sym.into();
+                    c.price *= factor;
+                    c.bid *= factor;
+                    c.ask *= factor;
+                    c.mid *= factor;
+                    c.spread *= factor;
+                    c
+                })
+                .collect()
+        };
+
+        let cfg = MicrostructureConfig::default();
+        let mut obs_low = Vec::new();
+        let mut obs_mid = Vec::new();
+        let mut obs_high = Vec::new();
+
+        let stats_low = run_tape_episode_with_targets(
+            &cfg,
+            TickTape::new(scale_rows("DOGEUSDT", 0.0015)),
+            |step, ladder| {
+                if step == 20 {
+                    obs_low = ladder.to_vec();
+                }
+                if step < 15 { 0.6 } else { -0.4 }
+            },
+        );
+        let stats_mid = run_tape_episode_with_targets(
+            &cfg,
+            TickTape::new(base_rows.clone()),
+            |step, ladder| {
+                if step == 20 {
+                    obs_mid = ladder.to_vec();
+                }
+                if step < 15 { 0.6 } else { -0.4 }
+            },
+        );
+        let stats_high = run_tape_episode_with_targets(
+            &cfg,
+            TickTape::new(scale_rows("BTCUSDT", 950.0)),
+            |step, ladder| {
+                if step == 20 {
+                    obs_high = ladder.to_vec();
+                }
+                if step < 15 { 0.6 } else { -0.4 }
+            },
+        );
+
+        assert!(!obs_mid.is_empty());
+        for i in 0..obs_mid.len() {
+            assert!((obs_low[i] - obs_mid[i]).abs() < 1e-3, "low vs mid obs[{i}]");
+            assert!((obs_high[i] - obs_mid[i]).abs() < 1e-3, "high vs mid obs[{i}]");
+        }
+        assert!(
+            (stats_low.total_reward - stats_mid.total_reward).abs() < 1e-2,
+            "low {} vs mid {}",
+            stats_low.total_reward,
+            stats_mid.total_reward
+        );
+        assert!(
+            (stats_high.total_reward - stats_mid.total_reward).abs() < 1e-2,
+            "high {} vs mid {}",
+            stats_high.total_reward,
+            stats_mid.total_reward
+        );
+        assert!((stats_low.max_drawdown - stats_mid.max_drawdown).abs() < 1e-2);
+        assert!((stats_high.max_drawdown - stats_mid.max_drawdown).abs() < 1e-2);
+    }
+
+    #[test]
+    fn synthetic_sim_is_initial_mid_invariant() {
+        let run_for_mid = |initial_mid: f32| {
+            let cfg = MicrostructureConfig {
+                initial_mid,
+                half_spread: initial_mid * 0.0005,
+                mid_drift: 2.0,
+                mid_noise: 5.0,
+                trade_cost: 5.0,
+                lambda: 2.5,
+                episode_steps: 32,
+                resample_episode_seeds: false,
+                ..Default::default()
+            };
+            run_episode_with_targets(&cfg, 99, |step, _| if step % 4 == 0 { 0.5 } else { 0.25 })
+        };
+        let s_low = run_for_mid(0.05);
+        let s_mid = run_for_mid(100.0);
+        let s_high = run_for_mid(100_000.0);
+        assert!((s_low.total_reward - s_mid.total_reward).abs() < 1e-3);
+        assert!((s_high.total_reward - s_mid.total_reward).abs() < 1e-3);
     }
 }

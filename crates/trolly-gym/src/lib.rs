@@ -7,12 +7,13 @@
 
 mod action;
 mod env;
+pub mod feeder;
 pub mod fingerprint;
 mod observation;
 pub mod onnx;
 pub mod orchestrator;
 pub mod policy;
-mod replay;
+pub mod replay;
 pub mod sim;
 pub mod ticks;
 
@@ -40,8 +41,9 @@ pub use fingerprint::{
     load_sidecar, write_sidecar_for_checkpoint, ModelFingerprint, FINGERPRINT_SIDECAR,
 };
 pub use observation::{
-    features_from_event, join_feature_frames, zero_stream_features, FeatureVector,
-    ObservationWindow, STREAM_FEATURES,
+    depth_half_spread_bps, features_from_event, join_feature_frames, normalized_depth_features,
+    relative_return_bps, spread_to_bps, zero_stream_features, FeatureVector, ObservationWindow,
+    BPS_SCALE, STREAM_FEATURES,
 };
 pub use onnx::{
     inspect_gaussian_mu_onnx, path_is_retired_unit_lot, write_recorded_mean_mu_onnx,
@@ -57,12 +59,15 @@ pub use policy::{
     GaussianMeanDecodeError, HoldPolicy, PolicyProvider, QuantizeInventoryPolicy,
 };
 pub use replay::{
-    FeatureRingBuffer, OnPolicyRolloutBuffer, OnPolicyStep, ReplayBuffer, Trajectory,
-    TrajectoryReplay, Transition,
+    parse_tag_weights, FeatureRingBuffer, OnPolicyRolloutBuffer, OnPolicyStep, ReplayBuffer,
+    ReplayBufferSummary, SliceBenchmarkResult, SliceSamplingPolicy, TaggedTickSlice,
+    TickSliceReplayBuffer, Trajectory, TrajectoryReplay, Transition,
 };
 pub use ticks::{
-    ensure_local_clickhouse, ingest_and_reload_sim, require_clickhouse_reachable, ClickHouseTicks,
-    TickRow, TickTape, DEFAULT_CLICKHOUSE_URL,
+    ensure_local_clickhouse, ingest_and_reload_sim, normalize_tags, parse_tag_list,
+    require_clickhouse_reachable, ClickHouseTicks, ReplaySlice, TickRow, TickTape,
+    DEFAULT_CLICKHOUSE_URL, DEFAULT_SLICES_TABLE, TAG_BENCHMARK, TAG_BLACK_SWAN, TAG_LIVE,
+    TAG_RECENT, TAG_SIM,
 };
 
 /// Whether the crate was built with libtorch support.

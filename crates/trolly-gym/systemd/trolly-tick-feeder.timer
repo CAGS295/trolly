@@ -1,0 +1,11 @@
+[Unit]
+Description=Run trolly ClickHouse ticker feeder every 15 minutes (24/7)
+
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+RandomizedDelaySec=15s
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

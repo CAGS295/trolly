@@ -63,7 +63,7 @@ fi
 } >"$STAGE/fingerprints.json"
 
 if [[ -f "$RUN_LOG" ]]; then
-  grep -E 'gpu_train_orchestrator:|^ticks:|^git:|^=== |  checkpoint |  done |  fingerprint |progress:|outside working hours|continue training locally|ClickHouse|^steering:|error|warn|bails|panicked|Killed|out of memory' "$RUN_LOG" \
+  grep -E 'gpu_train_orchestrator:|^ticks:|^replay:|^feed:|^seed:|^tagged:|^git:|^=== |  checkpoint |  done |  replay_samples |  benchmark |  fingerprint |progress:|outside working hours|continue training locally|ClickHouse|^steering:|^feeder_steering:|error|warn|bails|panicked|Killed|out of memory' "$RUN_LOG" \
     | grep -vE '^\s*(Compiling|Checking|Downloaded|Downloading) ' \
     | tail -n 400 | scrub >"$STAGE/metrics.log"
   tail -n 40 "$RUN_LOG" | grep -vE '^\s*(Compiling|Checking|Downloaded|Downloading) ' \

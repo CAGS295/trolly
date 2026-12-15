@@ -21,3 +21,19 @@ CREATE TABLE IF NOT EXISTS trolly.ticks
 )
 ENGINE = MergeTree
 ORDER BY (symbol, ts_ms, session_id);
+
+CREATE TABLE IF NOT EXISTS trolly.replay_slices
+(
+    slice_id String,
+    symbol LowCardinality(String),
+    session_id String,
+    start_ts_ms Int64,
+    end_ts_ms Int64,
+    tags Array(LowCardinality(String)),
+    weight Float64,
+    is_benchmark UInt8,
+    notes String,
+    created_at_ms Int64
+)
+ENGINE = ReplacingMergeTree(created_at_ms)
+ORDER BY (slice_id);

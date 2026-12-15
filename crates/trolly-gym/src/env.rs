@@ -197,9 +197,10 @@ pub enum ObservationLayout {
 
 /// Market reward configuration.
 ///
-/// Reward is `inventory * Δmid - spread_cost` where inventory is the unit
-/// position after the action (`-1`, `0`, or `1`) and spread cost is charged
-/// only when the action changes inventory.
+/// Reward is expressed in **basis points (`bps`, `1 bps = 1e-4`)**:
+/// `inventory * return_bps - spread_bps * spread_cost_multiplier`, where
+/// inventory is the unit position after the action (`-1`, `0`, or `1`) and
+/// spread cost is charged only when the action changes inventory.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RewardConfig {
     pub spread_cost_multiplier: f32,
@@ -250,7 +251,7 @@ struct SymbolObs {
     window: ObservationWindow,
     last_depth: Option<DepthUpdate>,
     position: i8,
-    last_mid: Option<f32>,
+    last_mid: Option<f64>,
 }
 
 /// Training gym environment fed by normalized stream events.
@@ -274,7 +275,7 @@ where
 #[derive(Debug, Clone, Default)]
 struct RewardState {
     position: i8,
-    last_mid: Option<f32>,
+    last_mid: Option<f64>,
     last_depth: Option<trolly_strategy::DepthUpdate>,
 }
 
@@ -516,12 +517,28 @@ where
                 .and_then(|slot| slot.last_mid),
             None => self.reward_state.last_mid,
         };
-        let snapshot = MarketSnapshot::from_observation(observation);
-        let (delta_mid, spread) = match snapshot {
+        let last_depth = match extra_symbol {
+            Some(symbol) => self
+                .symbol_obs
+                .iter()
+                .find(|slot| slot.symbol.eq_ignore_ascii_case(symbol))
+                .and_then(|slot| slot.last_depth.as_ref()),
+            None => self.reward_state.last_depth.as_ref(),
+        };
+        let snapshot = last_depth
+            .and_then(MarketSnapshot::from_depth)
+            .or_else(|| MarketSnapshot::from_observation(observation));
+        let (return_bps, spread_bps) = match snapshot {
             Some(snapshot) => {
-                let delta = last_mid
-                    .map(|last_mid| snapshot.mid - last_mid)
+                let ret = last_mid
+                    .filter(|&prev| prev > 0.0 && snapshot.mid > 0.0)
+                    .map(|prev| (((snapshot.mid - prev) / prev) * 10_000.0) as f32)
                     .unwrap_or(0.0);
+                let sp = if snapshot.mid > 0.0 && snapshot.spread >= 0.0 {
+                    ((snapshot.spread / snapshot.mid) * 10_000.0) as f32
+                } else {
+                    0.0
+                };
                 if let Some(symbol) = extra_symbol {
                     if let Some(slot) = self.symbol_slot_mut(symbol) {
                         slot.last_mid = Some(snapshot.mid);
@@ -535,7 +552,7 @@ where
                         slot.position = next_position;
                     }
                 }
-                (delta, snapshot.spread)
+                (ret, sp)
             }
             None => {
                 if let Some(symbol) = extra_symbol {
@@ -549,11 +566,11 @@ where
             }
         };
         let spread_cost = if next_position != previous_position {
-            spread * self.config.reward.spread_cost_multiplier
+            spread_bps * self.config.reward.spread_cost_multiplier
         } else {
             0.0
         };
-        next_position as f32 * delta_mid - spread_cost
+        next_position as f32 * return_bps - spread_cost
     }
 
     fn policy_observation(&self) -> Vec<f32> {
@@ -626,19 +643,32 @@ where
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct MarketSnapshot {
-    mid: f32,
-    spread: f32,
+    mid: f64,
+    spread: f64,
 }
 
 impl MarketSnapshot {
+    fn from_depth(depth: &DepthUpdate) -> Option<Self> {
+        let best_bid = depth.bids.first()?.price.parse::<f64>().ok()?;
+        let best_ask = depth.asks.first()?.price.parse::<f64>().ok()?;
+        if best_bid > 0.0 && best_ask > 0.0 {
+            Some(Self {
+                mid: (best_bid + best_ask) / 2.0,
+                spread: (best_ask - best_bid).max(0.0),
+            })
+        } else {
+            None
+        }
+    }
+
     fn from_observation(observation: &[f32]) -> Option<Self> {
         if observation.len() < 7 {
             return None;
         }
         let frame = &observation[observation.len() - 7..];
         Some(Self {
-            spread: frame[4],
-            mid: frame[5],
+            spread: f64::from(frame[4]),
+            mid: f64::from(frame[5]),
         })
     }
 }
@@ -723,8 +753,8 @@ mod tests {
         };
         let result = env.step(&policy).unwrap();
         assert_eq!(seen.get(), 20);
-        assert!((btc_delta.get() - 2.0).abs() < 1e-6);
-        assert!((eth_delta.get() - 1.0).abs() < 1e-6);
+        assert!((btc_delta.get() - (2.0_f32 / 102.0) * 10_000.0).abs() < 1e-3);
+        assert!((eth_delta.get() - (1.0_f32 / 201.0) * 10_000.0).abs() < 1e-3);
         assert_eq!(result.observation.len(), 20);
         assert_eq!(
             env.egress().dispatched,
@@ -753,7 +783,7 @@ mod tests {
         };
         let result = env.step(&policy).unwrap();
         assert_eq!(seen.get(), 10);
-        assert!((delta.get() - 2.0).abs() < 1e-6);
+        assert!((delta.get() - (2.0_f32 / 102.0) * 10_000.0).abs() < 1e-3);
         assert_eq!(result.observation.len(), 10);
         assert_eq!(
             env.egress().dispatched,
@@ -833,10 +863,11 @@ mod tests {
         config.observe_symbols(["ETHUSDT"]);
         let mut env = Env::new(config, RecordingEgress::default());
         assert!(env.ingest_event(&depth_event("BTCUSDT", "100", "102")));
-        assert!(env.ingest_event(&depth_event("ETHUSDT", "200", "204")));
+        assert!(env.ingest_event(&depth_event("ETHUSDT", "200", "206")));
 
         let result = env.step(Action::Buy.on_symbol("ETHUSDT")).unwrap();
-        assert_eq!(result.reward, -4.0);
+        let expected_eth_spread_bps = -(6.0_f32 / 203.0) * 10_000.0;
+        assert!((result.reward - expected_eth_spread_bps).abs() < 1e-3);
         assert_eq!(env.position(), 0);
         assert_eq!(env.position_for("ETHUSDT"), 1);
         assert_eq!(
@@ -972,7 +1003,8 @@ mod tests {
 
         let result = env.step(Action::Buy).unwrap();
         assert!(!result.observation.is_empty());
-        assert_eq!(result.reward, -2.0);
+        let expected_spread_bps = -(2.0_f32 / 101.0) * 10_000.0;
+        assert!((result.reward - expected_spread_bps).abs() < 1e-3);
         assert_eq!(env.position(), 1);
         assert_eq!(env.replay_buffer().len(), 2); // ingest prefill + step
         assert_eq!(
@@ -992,13 +1024,15 @@ mod tests {
         let buy_policy = |_obs: &[f32]| Action::Buy;
         let first = env.step(&buy_policy).unwrap();
         assert!(!first.done);
-        assert_eq!(first.reward, -1.0);
+        let expected_first = -0.5 * (2.0_f32 / 101.0) * 10_000.0;
+        assert!((first.reward - expected_first).abs() < 1e-3);
 
         env.ingest_event(&depth_event("BTCUSDT", "101", "103"));
         let hold_policy = |_obs: &[f32]| Action::Hold;
         let second = env.step(&hold_policy).unwrap();
         assert!(second.done);
-        assert_eq!(second.reward, 1.0);
+        let expected_second = ((102.0_f32 - 101.0) / 101.0) * 10_000.0;
+        assert!((second.reward - expected_second).abs() < 1e-3);
         assert_eq!(
             env.egress().dispatched,
             vec![
@@ -1006,6 +1040,41 @@ mod tests {
                 Action::Hold.to_outbound("BTCUSDT", "0.01", None),
             ]
         );
+    }
+
+    #[test]
+    fn env_ladder_and_reward_are_pair_magnitude_invariant() {
+        let run = |scale: f64| {
+            let mut config = EnvConfig::new("PAIRUSDT");
+            config.window_frames = 1;
+            config.use_ladder_observation();
+            config.ladder.rung_count = 4;
+            let mut env = Env::new(config, RecordingEgress::default());
+            env.ingest_event(&depth_event(
+                "PAIRUSDT",
+                &format!("{}", 100.0 * scale),
+                &format!("{}", 102.0 * scale),
+            ));
+            let s1 = env.step(Action::Buy).unwrap();
+            env.ingest_event(&depth_event(
+                "PAIRUSDT",
+                &format!("{}", 101.0 * scale),
+                &format!("{}", 103.0 * scale),
+            ));
+            let s2 = env.step(Action::Hold).unwrap();
+            (s1, s2)
+        };
+        let (low1, low2) = run(0.001);
+        let (mid1, mid2) = run(1.0);
+        let (hi1, hi2) = run(1000.0);
+        assert!((low1.reward - mid1.reward).abs() < 1e-3);
+        assert!((hi1.reward - mid1.reward).abs() < 1e-3);
+        assert!((low2.reward - mid2.reward).abs() < 1e-3);
+        assert!((hi2.reward - mid2.reward).abs() < 1e-3);
+        for i in 0..mid1.observation.len() {
+            assert!((low1.observation[i] - mid1.observation[i]).abs() < 1e-3);
+            assert!((hi1.observation[i] - mid1.observation[i]).abs() < 1e-3);
+        }
     }
 
     #[test]
@@ -1028,7 +1097,7 @@ mod tests {
         };
         let result = env.step(&policy).unwrap();
         assert_eq!(seen.get(), 20);
-        assert!((delta.get() - 2.0).abs() < 1e-6);
+        assert!((delta.get() - (2.0_f32 / 102.0) * 10_000.0).abs() < 1e-3);
         assert_eq!(inventory.get(), 0.0);
         assert_eq!(result.observation.len(), 20);
         assert_eq!(env.observation_window().flattened().len(), 7);

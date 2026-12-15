@@ -27,6 +27,7 @@
 //! systemctl --user enable --now trolly-gpu-train.timer
 //! ```
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -40,14 +41,16 @@ use trolly_gym::games::{
 };
 use trolly_gym::orchestrator::{
     checkpoint_interval_from_env, local_weekday_and_minutes, prepare_local_training,
-    select_train_jobs, sync_local_git_upstream, write_progress_log, CheckpointClock, DeviceSpec,
-    LocalTrainPrep, TrainGap, WorkingHours, BROAD_GOAL, CONTINUE_TRAINING_LOCALLY,
+    prepare_replay_training, select_train_jobs, sync_local_git_upstream, write_progress_log,
+    CheckpointClock, DeviceSpec, ReplayLoadConfig, TrainDataMode, TrainGap, WorkingHours,
+    BROAD_GOAL, CONTINUE_TRAINING_LOCALLY,
 };
 use trolly_gym::ppo::{ActorCriticArchitecture, PpoConfig, WolfPpoConfig};
+use trolly_gym::replay::{SliceBenchmarkResult, SliceSamplingPolicy, TaggedTickSlice, TickSliceReplayBuffer};
 use trolly_gym::sim::MicrostructureConfig;
 use trolly_gym::ticks::{
     clickhouse_unreachable_error, ensure_local_clickhouse, require_clickhouse_reachable,
-    ClickHouseTicks,
+    ClickHouseTicks, TAG_SIM,
 };
 use trolly_gym::train::checkpoint::LATEST_CHECKPOINT;
 use trolly_gym::train::{
@@ -57,31 +60,31 @@ use trolly_gym::train::{
 };
 
 fn main() {
-    let mode = parse_mode();
+    let (mode, data_mode) = parse_args();
     let hours = WorkingHours::from_env();
     let spec = DeviceSpec::from_env();
 
     match mode {
         Mode::Probe => {
-            if let Err(err) = probe(&hours, spec) {
+            if let Err(err) = probe(&hours, spec, data_mode) {
                 eprintln!("{err}");
                 std::process::exit(1);
             }
         }
         Mode::Once => {
-            if let Err(err) = run_once(&hours, spec) {
+            if let Err(err) = run_once(&hours, spec, data_mode) {
                 eprintln!("{err}");
                 std::process::exit(1);
             }
         }
         Mode::Continue => {
-            if let Err(err) = run_continue(spec) {
+            if let Err(err) = run_continue(spec, data_mode) {
                 eprintln!("{err}");
                 std::process::exit(1);
             }
         }
         Mode::Daemon => {
-            if let Err(err) = run_daemon(&hours, spec) {
+            if let Err(err) = run_daemon(&hours, spec, data_mode) {
                 eprintln!("{err}");
                 std::process::exit(1);
             }
@@ -97,20 +100,41 @@ enum Mode {
     Probe,
 }
 
-fn parse_mode() -> Mode {
-    if std::env::var("TROLLY_CONTINUE_LOCAL")
+fn parse_args() -> (Mode, TrainDataMode) {
+    let mut mode = if std::env::var("TROLLY_CONTINUE_LOCAL")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false)
     {
-        return Mode::Continue;
-    }
-    let mut mode = Mode::Once;
-    for arg in std::env::args().skip(1) {
-        match arg.as_str() {
+        Mode::Continue
+    } else {
+        Mode::Once
+    };
+    let mut data_mode = TrainDataMode::from_env();
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
             "--once" => mode = Mode::Once,
             "--continue" | "--continue-local" => mode = Mode::Continue,
             "--daemon" => mode = Mode::Daemon,
             "--probe" => mode = Mode::Probe,
+            "--from-clickhouse" | "--replay" => data_mode = TrainDataMode::Replay,
+            "--legacy-sim" => data_mode = TrainDataMode::LegacySim,
+            "--data-mode" => {
+                i += 1;
+                let Some(raw) = args.get(i) else {
+                    eprintln!("--data-mode requires a value (replay|legacy-sim)");
+                    std::process::exit(2);
+                };
+                match TrainDataMode::parse(raw) {
+                    Some(parsed) => data_mode = parsed,
+                    None => {
+                        eprintln!("unknown --data-mode: {raw} (expected replay|legacy-sim)");
+                        std::process::exit(2);
+                    }
+                }
+            }
             "-h" | "--help" => {
                 print_help();
                 std::process::exit(0);
@@ -121,18 +145,20 @@ fn parse_mode() -> Mode {
                 std::process::exit(2);
             }
         }
+        i += 1;
     }
-    mode
+    (mode, data_mode)
 }
 
 fn print_help() {
     eprintln!(
-        "gpu_train_orchestrator [--once|--continue-local|--daemon|--probe]\n\
+        "gpu_train_orchestrator [--once|--continue-local|--daemon|--probe] [--data-mode replay|legacy-sim]\n\
          \n\
          Local weekday GPU training. Defaults: Mon–Fri 09:00–17:00 local.\n\
-         --continue-local (alias --continue, TROLLY_CONTINUE_LOCAL=1): fetch\n\
-         origin (rebase onto git upstream if clean), ingest ticks to ClickHouse, train a\n\
-         daily slice, store hash fingerprints.\n\
+         --data-mode replay (default): load tagged slices + recent ticks from\n\
+         ClickHouse (populated by tick_feeder) into TickSliceReplayBuffer,\n\
+         oversampling black-swan slices and evaluating held-out benchmarks.\n\
+         --data-mode legacy-sim: generate + insert 64 sim ticks per run.\n\
          Goal: {BROAD_GOAL}\n\
          {CONTINUE_TRAINING_LOCALLY}\n\
          Training bails unless HIP sees a discrete RX card (not CPU, not iGPU)\n\
@@ -140,14 +166,32 @@ fn print_help() {
          Env: TROLLY_WORK_START TROLLY_WORK_END TROLLY_WORK_WEEKDAYS\n\
               TROLLY_TRAIN_DEVICE TROLLY_TRAIN_JOBS TROLLY_TRAIN_DURATION_SECS\n\
               TROLLY_TRAIN_GPU_MATCH TROLLY_CONTINUE_LOCAL TROLLY_CLICKHOUSE_URL\n\
-              TROLLY_CHECKPOINT_INTERVAL_SECS CHECKPOINT_DIR"
+              TROLLY_CHECKPOINT_INTERVAL_SECS CHECKPOINT_DIR\n\
+              TROLLY_TRAIN_DATA_MODE TROLLY_REPLAY_SYMBOL TROLLY_REPLAY_TAGS\n\
+              TROLLY_REPLAY_TAG_WEIGHTS TROLLY_REPLAY_RECENT_TICKS\n\
+              TROLLY_BENCHMARK_TAGS TROLLY_TRAIN_ON_BENCHMARKS\n\
+              TROLLY_ALLOW_SEED_IF_EMPTY"
     );
 }
 
-fn probe(hours: &WorkingHours, spec: DeviceSpec) -> Result<(), String> {
+fn probe(hours: &WorkingHours, spec: DeviceSpec, data_mode: TrainDataMode) -> Result<(), String> {
     let (weekday, minutes) = local_weekday_and_minutes().map_err(|e| e.to_string())?;
     let device = require_rx_training_device(spec)?;
     let ch = require_clickhouse_reachable()?;
+    ch.ensure_schema()?;
+    let tick_count = ch.count_ticks(None).unwrap_or(0);
+    let slices = ch.list_slices(None, &[], false).unwrap_or_default();
+    let mut by_tag: BTreeMap<String, usize> = BTreeMap::new();
+    let mut benchmarks = 0usize;
+    for s in &slices {
+        if s.is_benchmark_slice() {
+            benchmarks += 1;
+        }
+        for t in &s.tags {
+            *by_tag.entry(t.clone()).or_insert(0) += 1;
+        }
+    }
+    let replay_cfg = ReplayLoadConfig::from_env();
     let gap = planned_jobs();
     println!("goal: {BROAD_GOAL}");
     println!(
@@ -171,7 +215,24 @@ fn probe(hours: &WorkingHours, spec: DeviceSpec) -> Result<(), String> {
         describe_device(device),
         gpu_available()
     );
-    println!("clickhouse: {} ok", ch.url);
+    println!(
+        "clickhouse: {} ok ticks={} slices={} benchmarks={} tags={:?}",
+        ch.url,
+        tick_count,
+        slices.len(),
+        benchmarks,
+        by_tag
+    );
+    println!(
+        "replay: data_mode={} symbol={:?} recent_ticks={} tag_weights={:?} required_tags={:?} benchmark_tags={:?} train_on_benchmarks={}",
+        data_mode.as_str(),
+        replay_cfg.symbol,
+        replay_cfg.recent_ticks,
+        replay_cfg.policy.tag_weights,
+        replay_cfg.policy.required_tags,
+        replay_cfg.policy.benchmark_tags,
+        replay_cfg.policy.train_on_benchmarks
+    );
     println!(
         "checkpoint_interval={}s (TROLLY_CHECKPOINT_INTERVAL_SECS; 0=every update)",
         checkpoint_interval_from_env().as_secs()
@@ -181,16 +242,16 @@ fn probe(hours: &WorkingHours, spec: DeviceSpec) -> Result<(), String> {
     Ok(())
 }
 
-fn run_continue(spec: DeviceSpec) -> Result<(), String> {
+fn run_continue(spec: DeviceSpec, data_mode: TrainDataMode) -> Result<(), String> {
     let budget = std::env::var("TROLLY_TRAIN_DURATION_SECS")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(120);
-    println!("continue training locally ({budget}s)");
-    train_window(spec, budget)
+    println!("continue training locally ({budget}s data_mode={})", data_mode.as_str());
+    train_window(spec, budget, data_mode)
 }
 
-fn run_once(hours: &WorkingHours, spec: DeviceSpec) -> Result<(), String> {
+fn run_once(hours: &WorkingHours, spec: DeviceSpec, data_mode: TrainDataMode) -> Result<(), String> {
     let (weekday, minutes) = local_weekday_and_minutes().map_err(|e| e.to_string())?;
     let Some(remaining) = hours.remaining_secs(weekday, minutes) else {
         println!(
@@ -200,14 +261,14 @@ fn run_once(hours: &WorkingHours, spec: DeviceSpec) -> Result<(), String> {
         );
         return Ok(());
     };
-    train_window(spec, remaining)
+    train_window(spec, remaining, data_mode)
 }
 
-fn run_daemon(hours: &WorkingHours, spec: DeviceSpec) -> Result<(), String> {
+fn run_daemon(hours: &WorkingHours, spec: DeviceSpec, data_mode: TrainDataMode) -> Result<(), String> {
     loop {
         let (weekday, minutes) = local_weekday_and_minutes().map_err(|e| e.to_string())?;
         if let Some(remaining) = hours.remaining_secs(weekday, minutes) {
-            train_window(spec, remaining)?;
+            train_window(spec, remaining, data_mode)?;
         } else {
             let wait = hours.secs_until_next_window(weekday, minutes).max(1);
             println!("sleeping {wait}s until next working-hours window");
@@ -216,7 +277,79 @@ fn run_daemon(hours: &WorkingHours, spec: DeviceSpec) -> Result<(), String> {
     }
 }
 
-fn train_window(spec: DeviceSpec, remaining_secs: u64) -> Result<(), String> {
+struct PreparedTrainData {
+    buffer: TickSliceReplayBuffer,
+    data_window: String,
+    ticks_loaded: usize,
+    session_label: String,
+    clickhouse_ok: bool,
+    note: String,
+    tags_json: String,
+    symbols_json: String,
+    slices_count: usize,
+    benchmarks_count: usize,
+}
+
+fn prepare_data(data_mode: TrainDataMode) -> Result<PreparedTrainData, String> {
+    match data_mode {
+        TrainDataMode::Replay => {
+            let cfg = ReplayLoadConfig::from_env();
+            let prep = prepare_replay_training(&cfg)?;
+            let tags_json = serde_json::to_string(&prep.summary.tag_counts)
+                .unwrap_or_else(|_| "{}".into());
+            let symbols_json = serde_json::to_string(&prep.summary.symbol_counts)
+                .unwrap_or_else(|_| "{}".into());
+            Ok(PreparedTrainData {
+                ticks_loaded: prep.summary.total_ticks,
+                slices_count: prep.summary.total_slices,
+                benchmarks_count: prep.summary.benchmark_slices,
+                session_label: format!(
+                    "replay:{}slices/{}ticks",
+                    prep.summary.total_slices, prep.summary.total_ticks
+                ),
+                data_window: prep.data_window,
+                clickhouse_ok: prep.clickhouse_ok,
+                note: prep.note,
+                tags_json,
+                symbols_json,
+                buffer: prep.buffer,
+            })
+        }
+        TrainDataMode::LegacySim => {
+            let prep = prepare_local_training()?;
+            let mut buffer = TickSliceReplayBuffer::new(SliceSamplingPolicy::default());
+            if let Some(tape) = prep.tape {
+                buffer.push(
+                    TaggedTickSlice::new(prep.session_id.clone(), "SYNTHUSDT", tape)
+                        .with_tags([TAG_SIM]),
+                );
+            }
+            let summary = buffer.summary();
+            let tags_json =
+                serde_json::to_string(&summary.tag_counts).unwrap_or_else(|_| "{}".into());
+            let symbols_json =
+                serde_json::to_string(&summary.symbol_counts).unwrap_or_else(|_| "{}".into());
+            Ok(PreparedTrainData {
+                ticks_loaded: prep.ticks_written,
+                slices_count: summary.total_slices,
+                benchmarks_count: summary.benchmark_slices,
+                session_label: prep.session_id,
+                data_window: prep.data_window,
+                clickhouse_ok: prep.clickhouse_ok,
+                note: prep.note,
+                tags_json,
+                symbols_json,
+                buffer,
+            })
+        }
+    }
+}
+
+fn train_window(
+    spec: DeviceSpec,
+    remaining_secs: u64,
+    data_mode: TrainDataMode,
+) -> Result<(), String> {
     let device = require_rx_training_device(spec)?;
     ensure_local_clickhouse()
         .map_err(|err| clickhouse_unreachable_error(&ClickHouseTicks::default().url, err))?;
@@ -228,27 +361,37 @@ fn train_window(spec: DeviceSpec, remaining_secs: u64) -> Result<(), String> {
         .unwrap_or(remaining_secs);
     let budget = remaining_secs.min(cap).max(1);
     let gap = planned_jobs();
-    let prep = prepare_local_training()?;
+    let prep = prepare_data(data_mode)?;
     let slice = (budget / gap.jobs.len() as u64).max(1);
     println!("goal: {BROAD_GOAL}");
     println!(
-        "gpu_train_orchestrator: device={} spec={spec} budget={budget}s jobs={:?} reason={} checkpoint_interval={}s",
+        "gpu_train_orchestrator: device={} spec={spec} budget={budget}s data_mode={} jobs={:?} reason={} checkpoint_interval={}s",
         describe_device(device),
+        data_mode.as_str(),
         gap.jobs,
         gap.reason,
         checkpoint_interval_from_env().as_secs()
     );
     println!(
         "ticks: {} ch_ok={} {}",
-        prep.ticks_written, prep.clickhouse_ok, prep.note
+        prep.ticks_loaded, prep.clickhouse_ok, prep.note
+    );
+    println!(
+        "replay: slices={} benchmarks={} total_ticks={} symbols={} tags={}",
+        prep.slices_count, prep.benchmarks_count, prep.ticks_loaded, prep.symbols_json, prep.tags_json
     );
 
     let mut extras = vec![
         ("budget_secs", budget.to_string()),
-        ("ticks_written", prep.ticks_written.to_string()),
+        ("data_mode", data_mode.as_str().to_string()),
+        ("ticks_written", prep.ticks_loaded.to_string()),
+        ("replay_slices", prep.slices_count.to_string()),
+        ("replay_benchmarks", prep.benchmarks_count.to_string()),
+        ("replay_symbols", prep.symbols_json.clone()),
+        ("replay_tags", prep.tags_json.clone()),
         ("clickhouse_ok", prep.clickhouse_ok.to_string()),
         ("data_window", prep.data_window.clone()),
-        ("session_id", prep.session_id.clone()),
+        ("session_id", prep.session_label.clone()),
         ("git_sync", git_note),
     ];
     for job in &gap.jobs {
@@ -258,8 +401,12 @@ fn train_window(spec: DeviceSpec, remaining_secs: u64) -> Result<(), String> {
                 extras.push(("matrix_last_nes_dist", last));
             }
             "microstructure" => {
-                let last = train_microstructure(device, Duration::from_secs(slice), &prep)?;
+                let (last, bench_json) =
+                    train_microstructure(device, Duration::from_secs(slice), &prep)?;
                 extras.push(("microstructure_mean_action_vs_hold", last));
+                if !bench_json.is_empty() {
+                    extras.push(("benchmark_results", bench_json));
+                }
             }
             other => return Err(format!("unknown TROLLY_TRAIN_JOBS entry: {other}")),
         }
@@ -387,8 +534,8 @@ fn train_matrix(device: tch::Device, duration: Duration) -> Result<String, Strin
 fn train_microstructure(
     device: tch::Device,
     duration: Duration,
-    prep: &LocalTrainPrep,
-) -> Result<String, String> {
+    prep: &PreparedTrainData,
+) -> Result<(String, String), String> {
     let retired = checkpoint_root().join(RETIRED_UNIT_LOT_MICROSTRUCTURE);
     if retired.exists() {
         println!(
@@ -399,6 +546,7 @@ fn train_microstructure(
     let sim = MicrostructureConfig::default();
     let per = duration / 2;
     let mut last_eval = String::from("n/a");
+    let mut all_benchmarks: BTreeMap<String, Vec<SliceBenchmarkResult>> = BTreeMap::new();
     for (architecture, arch_name) in [
         (GaussianArchitecture::Mlp, GAUSSIAN_MLP_ARCH),
         (GaussianArchitecture::LiquidRungs, GAUSSIAN_LIQUID_ARCH),
@@ -418,12 +566,15 @@ fn train_microstructure(
             checkpoint_dir: Some(out_dir.clone()),
             device,
             data_window: prep.data_window.clone(),
+            replay_buffer: Some(prep.buffer.clone()),
             ..Default::default()
         };
         let mut session = GaussianMicrostructureTrainSession::resume_from(&out_dir, &config);
         println!(
-            "=== microstructure {arch_name} {}s (ladder tanh-Gaussian; do not resume {}) ===",
+            "=== microstructure {arch_name} {}s (ladder tanh-Gaussian; replay_slices={} benchmarks={}; do not resume {}) ===",
             per.as_secs(),
+            prep.slices_count,
+            prep.benchmarks_count,
             RETIRED_UNIT_LOT_MICROSTRUCTURE
         );
         let mut clock = CheckpointClock::from_env();
@@ -458,6 +609,30 @@ fn train_microstructure(
             eval.mean_abs_inventory,
             start.elapsed().as_secs_f64()
         );
+        println!(
+            "  replay_samples arch={arch_name} updates={} tags={:?} symbols={:?}",
+            session.update_count,
+            session.tag_sample_counts(),
+            session.symbol_sample_counts()
+        );
+        let benchmarks = session.evaluate_benchmarks();
+        for b in &benchmarks {
+            println!(
+                "  benchmark arch={arch_name} slice={} tags=[{}] ticks={} mean_action={:.3} hold={:.3} excess={:.3} mean_|q|={:.3} trades={} max_dd={:.3}",
+                b.slice_id,
+                b.tags.join(","),
+                b.ticks,
+                b.mean_action_reward,
+                b.hold_reward,
+                b.excess_reward,
+                b.mean_abs_inventory,
+                b.trades,
+                b.max_drawdown
+            );
+        }
+        if !benchmarks.is_empty() {
+            all_benchmarks.insert(arch_name.to_string(), benchmarks);
+        }
         if let Some(fp) = load_sidecar(&out_dir) {
             println!(
                 "  fingerprint weights={} data={}",
@@ -466,5 +641,10 @@ fn train_microstructure(
             );
         }
     }
-    Ok(last_eval)
+    let bench_json = if all_benchmarks.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string(&all_benchmarks).unwrap_or_default()
+    };
+    Ok((last_eval, bench_json))
 }
