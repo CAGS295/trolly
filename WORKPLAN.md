@@ -21,7 +21,7 @@ Shipped so far (not the destination): global book CLI; stream-native spot/USDM b
 ## Meta
 
 - owner: Daily workplan orchestrator
-- last_run: 2026-12-14
+- last_run: 2026-12-15
 - max_parallel: 3
 - ship_branch: integrate/orchestrator-branches
 
@@ -2997,7 +2997,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 
 ### WP-218 — Continue Env after twenty-seventh-continued-tape live fills
 
-- status: todo
+- status: done
 - repos: trolly
 - depends_on: [WP-212, WP-217]
 - scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
@@ -3006,6 +3006,45 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - default dry-run, first-tape continue, and earlier continue paths without a twenty-eighth wait stay unchanged
   - offline tests; no live orders; do not train
 - notes: WP-212 continues after twenty-sixth-continue fills. WP-217 confirms the twenty-eighth hop on the live socket, but the runner still ends there, so the next `act()` cannot consume twenty-eighth-hop inventory.
+- worker/orchestrator (2026-12-15): trainer guidance generated_at 2026-12-11T09:00:58Z recommended WP-212 (already done). Ready set was WP-218. `--twenty-eighth-continued-depth-json` steps the same Env after twenty-seventh-continued-tape live/mock fills so the next act() sees twenty-eighth-hop `q`. Unset / earlier continues stay unchanged. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 329 pass; `cargo +stable test -p trolly-gym --lib --locked` 84 pass. trainer/metrics 20261212T212414Z mean_action_vs_hold 316.870/0.000.
+
+### WP-219 — Drain twenty-eighth-continued-tape Action::dispatch onto the report
+
+- status: done
+- repos: trolly
+- depends_on: [WP-056, WP-218]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs
+- acceptance:
+  - Buy/Sell emitted on the post-twenty-eighth-fill tape appear on `PolicyDemoReport.orders` with the next deterministic `newClientOrderId`
+  - default dry-run and paths without `--twenty-eighth-continued-depth-json` stay unchanged; twenty-eighth-continued orders are not placed
+  - offline tests; no live orders; do not train
+- notes: WP-218 steps the twenty-eighth-continued tape through `Action::dispatch` but those OrderRequests sit in the channel after the twenty-seventh-continue drain. gym←exec→gym→strategy needs the twenty-ninth-hop orders on the same report.
+- worker/orchestrator (2026-12-15): trainer guidance generated_at 2026-12-11T09:00:58Z recommended WP-212 (this hop shares policy-demo files). After the twenty-eighth-continued tape, leftover spot/USDM channel orders append with the next `newClientOrderId` (`*-0029`). Dry-run and earlier placement stay unchanged.
+
+### WP-220 — Guarded placement of twenty-eighth-continued-tape orders
+
+- status: done
+- repos: trolly
+- depends_on: [WP-058, WP-219]
+- scope: src/policy_demo.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - when `--execute-demo-orders` is set, OrderRequests drained from the post-twenty-eighth-fill tape can be placed through the same guarded spot/USDM adapters (offline mock placer is enough)
+  - default dry-run records twenty-eighth-continued orders without placing; first-tape and earlier continue receipts stay first
+  - offline tests; no live network; do not train
+- notes: WP-219 records twenty-ninth-hop `Action::dispatch` on the report but only the twenty-seventh-continue tape is placed. The gym←exec→gym→exec loop still drops the twenty-eighth-continued hop.
+- worker/orchestrator (2026-12-15): trainer guidance generated_at 2026-12-11T09:00:58Z recommended WP-212 (this hop shares policy-demo files). After the twenty-eighth-continued tape, leftover spot/USDM orders place through the same mock/live adapters; earlier receipts stay first. Dry-run still records only. Clone live credentials through extra28 so extra29 can place.
+
+### WP-221 — Reconcile twenty-eighth-continued-tape placement receipts
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-059, WP-220]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
+- acceptance:
+  - after twenty-eighth-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
+  - extra-symbol FILLED rows from that twenty-ninth hop update the same harness Env; earlier hops stay on the report
+  - default paths without `--twenty-eighth-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
+- notes: WP-220 places the twenty-ninth hop. Twenty-seventh-continue captured/wait reconcile still runs before the twenty-eighth-continued tape, so the gym←exec→gym→exec loop cannot confirm the twenty-eighth-continued receipts.
 
 ## Integration test reference
 
@@ -3127,4 +3166,4 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
   5. After WP-023 + metrics: tighten policy-demo default checkpoint path (WP-025 harness) so orchestrator does not schedule duplicate inference chores.
 - do_not_schedule: cloud-hosted training or CPU-faked slices without `/dev/kfd`; “train longer” without `mean_action_vs_hold` from metrics; re-open WP-209–211; matrix-only NES ahead of stream microstructure; GPU training chores on cloud agents.
 - trainer_notes: Host gate: no `/dev/kfd`, no `checkpoints/gpu_train_orchestrator/`, no local ClickHouse. Clean git on `integrate/orchestrator-branches` after fetch/rebase. Do not fake training success on this VM.
-- orchestrator_last_read: 2026-12-14T09:03:00Z
+- orchestrator_last_read: 2026-12-15T09:03:00Z
