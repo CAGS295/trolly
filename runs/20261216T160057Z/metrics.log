@@ -1,0 +1,33 @@
+steering: TROLLY_TRAIN_JOBS=microstructure(repo) TROLLY_TRAIN_DURATION_SECS=3600(repo) TROLLY_CHECKPOINT_INTERVAL_SECS=300(repo) TROLLY_TRAIN_DEVICE=auto(host) TROLLY_TRAIN_GPU_MATCH=RX(host) TROLLY_CLICKHOUSE_WAIT_SECS=180(host) TROLLY_TRAIN_DATA_MODE=replay(host) TROLLY_REPLAY_TAG_WEIGHTS=black-swan:3.0,live:1.5(repo) TROLLY_REPLAY_RECENT_TICKS=8192(repo) TROLLY_REPLAY_BALANCE_BY_SYMBOL=1(repo) TROLLY_BENCHMARK_TAGS=benchmark(repo) TROLLY_TRAIN_ON_BENCHMARKS=0(repo) TROLLY_ALLOW_SEED_IF_EMPTY=1(repo)
+ClickHouse reachable at http://127.0.0.1:8123 (after 0s)
+git: warn: uncommitted changes; fetched but skipping rebase so local work is not destroyed
+gpu_train_orchestrator: device=cuda:0 AMD Radeon Graphics gfx1102 (libtorch CUDA API; ROCm/HIP on AMD) spec=auto budget=3600s data_mode=replay jobs=["microstructure"] reason=TROLLY_TRAIN_JOBS override checkpoint_interval=300s
+ticks: 8800 ch_ok=true loaded 230 slices (train=226 benchmark=4) total_ticks=8800 symbols=17 tags={"benchmark": 4, "black-swan": 11, "flash-crash": 2, "liquidity-freeze": 2, "live": 223, "melt-up-squeeze": 2, "normal": 1, "recent": 218, "sim": 7}
+replay: slices=230 benchmarks=4 total_ticks=8800 symbols={"AAVEUSDT":14,"ARBUSDT":11,"BNBUSDT":10,"BTCFDUSD":13,"BTCUSDC":10,"BTCUSDT":9,"DOGEUSDT":11,"ETHBTC":11,"ETHUSDT":9,"FDUSDUSDT":52,"LINKUSDT":12,"NEARUSDT":10,"PAXGUSDT":14,"PEPEUSDT":17,"SOLUSDT":10,"SYNTHUSDT":7,"USDCUSDT":10} tags={"benchmark":4,"black-swan":11,"flash-crash":2,"liquidity-freeze":2,"live":223,"melt-up-squeeze":2,"normal":1,"recent":218,"sim":7}
+=== microstructure gaussian_mlp 1800s (ladder tanh-Gaussian; replay_slices=230 benchmarks=4; do not resume _retired_unit_lot_microstructure) ===
+  checkpoint loss=0.0282 mean_action=-12.355 hold=0.000 mean_|q|=0.984 elapsed=300.1s
+  checkpoint loss=0.0367 mean_action=-12.605 hold=0.000 mean_|q|=0.967 elapsed=600.1s
+  checkpoint loss=0.0395 mean_action=-11.589 hold=0.000 mean_|q|=0.975 elapsed=900.1s
+  checkpoint loss=0.0279 mean_action=-11.348 hold=0.000 mean_|q|=0.946 elapsed=1200.2s
+  checkpoint loss=0.3993 mean_action=-11.685 hold=0.000 mean_|q|=0.957 elapsed=1500.2s
+  done gaussian_mlp updates=49623 mean_action=-11.509 vs hold=0.000 mean_|q|=0.978 elapsed=1800.1s
+  replay_samples arch=gaussian_mlp updates=49623 tags={"black-swan": 16486, "flash-crash": 4296, "liquidity-freeze": 4213, "live": 36869, "melt-up-squeeze": 4245, "recent": 33137, "sim": 12754} symbols={"AAVEUSDT": 2159, "ARBUSDT": 2125, "BNBUSDT": 2086, "BTCFDUSD": 2137, "BTCUSDC": 2125, "BTCUSDT": 2108, "DOGEUSDT": 2091, "ETHBTC": 2053, "ETHUSDT": 2038, "FDUSDUSDT": 2158, "LINKUSDT": 2115, "NEARUSDT": 2127, "PAXGUSDT": 2118, "PEPEUSDT": 5180, "SOLUSDT": 2141, "SYNTHUSDT": 12754, "USDCUSDT": 2108}
+  benchmark arch=gaussian_mlp slice=bench-black-swan-melt-up-squeeze-SYNTHUSDT tags=[benchmark,black-swan,melt-up-squeeze,sim] ticks=129 mean_action=919.474 hold=0.000 excess=919.474 mean_|q|=0.978 trades=128 max_dd=414.348
+  benchmark arch=gaussian_mlp slice=bench-black-swan-liquidity-freeze-SYNTHUSDT tags=[benchmark,black-swan,liquidity-freeze,sim] ticks=129 mean_action=164.384 hold=0.000 excess=164.384 mean_|q|=0.978 trades=128 max_dd=371.401
+  benchmark arch=gaussian_mlp slice=bench-black-swan-flash-crash-SYNTHUSDT tags=[benchmark,black-swan,flash-crash,sim] ticks=129 mean_action=-681.894 hold=0.000 excess=-681.894 mean_|q|=0.979 trades=128 max_dd=1351.215
+  benchmark arch=gaussian_mlp slice=bench-normal-baseline-SYNTHUSDT tags=[benchmark,normal,sim] ticks=136 mean_action=6.050 hold=0.000 excess=6.050 mean_|q|=0.978 trades=135 max_dd=27.151
+  fingerprint weights=5fbd459a0954 data=e4d279b33764
+=== microstructure gaussian_liquid 1800s (ladder tanh-Gaussian; replay_slices=230 benchmarks=4; do not resume _retired_unit_lot_microstructure) ===
+  checkpoint loss=0.0146 mean_action=-9.356 hold=0.000 mean_|q|=0.746 elapsed=300.3s
+  checkpoint loss=0.6575 mean_action=-0.315 hold=0.000 mean_|q|=0.974 elapsed=600.3s
+  checkpoint loss=0.0261 mean_action=-0.547 hold=0.000 mean_|q|=0.979 elapsed=900.4s
+  checkpoint loss=0.0112 mean_action=-11.362 hold=0.000 mean_|q|=0.976 elapsed=1200.5s
+  checkpoint loss=0.0211 mean_action=-0.853 hold=0.000 mean_|q|=0.985 elapsed=1500.6s
+  done gaussian_liquid updates=15779 mean_action=-0.094 vs hold=0.000 mean_|q|=0.991 elapsed=1800.3s
+  replay_samples arch=gaussian_liquid updates=15779 tags={"black-swan": 5194, "flash-crash": 1369, "liquidity-freeze": 1272, "live": 11753, "melt-up-squeeze": 1385, "recent": 10585, "sim": 4026} symbols={"AAVEUSDT": 707, "ARBUSDT": 699, "BNBUSDT": 637, "BTCFDUSD": 691, "BTCUSDC": 697, "BTCUSDT": 697, "DOGEUSDT": 666, "ETHBTC": 640, "ETHUSDT": 621, "FDUSDUSDT": 625, "LINKUSDT": 700, "NEARUSDT": 668, "PAXGUSDT": 707, "PEPEUSDT": 1614, "SOLUSDT": 700, "SYNTHUSDT": 4026, "USDCUSDT": 684}
+  benchmark arch=gaussian_liquid slice=bench-black-swan-melt-up-squeeze-SYNTHUSDT tags=[benchmark,black-swan,melt-up-squeeze,sim] ticks=129 mean_action=-1057.950 hold=0.000 excess=-1057.950 mean_|q|=0.987 trades=128 max_dd=1424.778
+  benchmark arch=gaussian_liquid slice=bench-black-swan-liquidity-freeze-SYNTHUSDT tags=[benchmark,black-swan,liquidity-freeze,sim] ticks=129 mean_action=-333.823 hold=0.000 excess=-333.823 mean_|q|=0.987 trades=128 max_dd=643.752
+  benchmark arch=gaussian_liquid slice=bench-black-swan-flash-crash-SYNTHUSDT tags=[benchmark,black-swan,flash-crash,sim] ticks=129 mean_action=550.044 hold=0.000 excess=550.044 mean_|q|=0.986 trades=127 max_dd=686.235
+  benchmark arch=gaussian_liquid slice=bench-normal-baseline-SYNTHUSDT tags=[benchmark,normal,sim] ticks=136 mean_action=-18.373 hold=0.000 excess=-18.373 mean_|q|=0.991 trades=135 max_dd=27.010
+  fingerprint weights=ac0e9673858a data=e4d279b33764
+progress: checkpoints/gpu_train_orchestrator/progress.json

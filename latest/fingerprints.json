@@ -1,14 +1,14 @@
 [
 {"sidecar":"microstructure/gaussian_liquid/latest.fingerprint.json","fingerprint":{
-  "weights_sha256": "4639cbd645ffa5062507b262119b764db4a8b59445c986758ea599f17ac9f4ae",
-  "data_window_sha256": "ec69a144ec482e5a2f3a4568415b53f39813144600e9db0b9cc31f9ac58c7614",
-  "config_sha256": "0f9acffadcc4c2b256ef3e62bec047e8d34a27ff20961b9052ec667135a9445a",
+  "weights_sha256": "ac0e9673858a1a65f2f3fa48d28f0050c28487a2ac3efb8605a8e3a1aa00f518",
+  "data_window_sha256": "e4d279b337640f337e31e54f59e48195004dd69c41e30f954837f1019863c98e",
+  "config_sha256": "4ed56bf8735048dd04287fc85c54e080de17632c558d533e5171a481036c61da",
   "checkpoint": "checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid/latest.safetensors"
 }},
 {"sidecar":"microstructure/gaussian_mlp/latest.fingerprint.json","fingerprint":{
-  "weights_sha256": "d9a9ecf9378b5eefa351260c9d112eeb4951766576d5ef9914330c250f2f0ff4",
-  "data_window_sha256": "ec69a144ec482e5a2f3a4568415b53f39813144600e9db0b9cc31f9ac58c7614",
-  "config_sha256": "f150928929018c2e5e22119c98407eef178a00d263225d729aa76e163334ac31",
+  "weights_sha256": "5fbd459a09546e19482a0e0c32ac1c078ccd9dda1e9b7579ca91b4966d05a5ff",
+  "data_window_sha256": "e4d279b337640f337e31e54f59e48195004dd69c41e30f954837f1019863c98e",
+  "config_sha256": "c03551f7ac6110d4a619a32a494ab04f4a03f0c09fb8958e6cd509091d5aa080",
   "checkpoint": "checkpoints/gpu_train_orchestrator/microstructure/gaussian_mlp/latest.safetensors"
 }},
 {"sidecar":"_retired_unit_lot_microstructure/liquid/latest.fingerprint.json","fingerprint":{

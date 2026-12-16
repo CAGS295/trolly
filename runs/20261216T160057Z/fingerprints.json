@@ -1,0 +1,26 @@
+[
+{"sidecar":"microstructure/gaussian_liquid/latest.fingerprint.json","fingerprint":{
+  "weights_sha256": "ac0e9673858a1a65f2f3fa48d28f0050c28487a2ac3efb8605a8e3a1aa00f518",
+  "data_window_sha256": "e4d279b337640f337e31e54f59e48195004dd69c41e30f954837f1019863c98e",
+  "config_sha256": "4ed56bf8735048dd04287fc85c54e080de17632c558d533e5171a481036c61da",
+  "checkpoint": "checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid/latest.safetensors"
+}},
+{"sidecar":"microstructure/gaussian_mlp/latest.fingerprint.json","fingerprint":{
+  "weights_sha256": "5fbd459a09546e19482a0e0c32ac1c078ccd9dda1e9b7579ca91b4966d05a5ff",
+  "data_window_sha256": "e4d279b337640f337e31e54f59e48195004dd69c41e30f954837f1019863c98e",
+  "config_sha256": "c03551f7ac6110d4a619a32a494ab04f4a03f0c09fb8958e6cd509091d5aa080",
+  "checkpoint": "checkpoints/gpu_train_orchestrator/microstructure/gaussian_mlp/latest.safetensors"
+}},
+{"sidecar":"_retired_unit_lot_microstructure/liquid/latest.fingerprint.json","fingerprint":{
+  "weights_sha256": "6812b671051acee9b1596f5068a8e2893a0239287db14656eb9580038e347609",
+  "data_window_sha256": "d5188dece4b1fe65aae2510bcd60bcaff9771bda35195b0718cc1d8d99ed4e5d",
+  "config_sha256": "8f33266cf133bc2ceea5b1ba023ce1ef204b789b4f4b1a03d1794152ae743270",
+  "checkpoint": "checkpoints/gpu_train_orchestrator/microstructure/liquid/latest.safetensors"
+}},
+{"sidecar":"_retired_unit_lot_microstructure/mlp/latest.fingerprint.json","fingerprint":{
+  "weights_sha256": "7f842c61f2c1d411492ea795099f5446a46402f21adf0e404c4704e03e8ced9b",
+  "data_window_sha256": "d5188dece4b1fe65aae2510bcd60bcaff9771bda35195b0718cc1d8d99ed4e5d",
+  "config_sha256": "dbd47f33b508ae1a2a3e645673a1a1075d719905d56fcb62d08adbef7e6cc876",
+  "checkpoint": "checkpoints/gpu_train_orchestrator/microstructure/mlp/latest.safetensors"
+}}
+]
