@@ -944,6 +944,21 @@ pub fn seed_default_black_swan_slices(
             is_benchmark: true,
             notes: "held-out liquidity-freeze black-swan benchmark slice".into(),
         },
+        SeedSpec {
+            slice_id: format!("bench-black-swan-melt-up-squeeze-{sym}"),
+            scenario: Some(BlackSwanScenario::MeltUpSqueeze),
+            seed: 7004,
+            steps: 128,
+            tags: vec![
+                TAG_BENCHMARK.into(),
+                TAG_BLACK_SWAN.into(),
+                "melt-up-squeeze".into(),
+                TAG_SIM.into(),
+            ],
+            weight: 1.0,
+            is_benchmark: true,
+            notes: "held-out melt-up short-squeeze black-swan benchmark slice".into(),
+        },
     ];
 
     for spec in specs {

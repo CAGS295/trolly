@@ -6,7 +6,8 @@ use trolly_stream::Message;
 use crate::action::{Action, ActionDecision};
 use crate::observation::{
     features_from_event, join_feature_frames, ladder_features, ladder_features_from_depth,
-    zero_stream_features, DepthLadderSpec, ObservationWindow,
+    ladder_features_from_depth_with_context, ladder_features_with_context, zero_stream_features,
+    DepthLadderSpec, MarketContextState, ObservationWindow,
 };
 use crate::policy::PolicyProvider;
 use crate::replay::ReplayBuffer;
@@ -179,20 +180,33 @@ impl EnvConfig {
         self.observation_layout = ObservationLayout::Ladder;
     }
 
+    /// Feed `PolicyProvider::act` the `V×5 + 6` ladder + market-context frame
+    /// consumed by the Gaussian ladder policies.
+    pub fn use_ladder_with_context_observation(&mut self) {
+        self.observation_layout = ObservationLayout::LadderWithContext;
+    }
+
     pub fn uses_ladder_observation(&self) -> bool {
-        matches!(self.observation_layout, ObservationLayout::Ladder)
+        matches!(
+            self.observation_layout,
+            ObservationLayout::Ladder | ObservationLayout::LadderWithContext
+        )
     }
 }
 
 /// Observation vector handed to a [`PolicyProvider`].
 ///
 /// [`ObservationLayout::Stream`] is the live 7-D depth window (Hold / ONNX /
-/// 3-logit). [`ObservationLayout::Ladder`] is the Gaussian FA layout.
+/// 3-logit). [`ObservationLayout::Ladder`] is the WP-032 `V×5` ladder frame.
+/// [`ObservationLayout::LadderWithContext`] appends the 6-D market-context tail
+/// (`[ret_1, ret_ema_fast, ret_ema_slow, vol_ema, spread_norm, book_imbalance]`)
+/// consumed by Gaussian ladder policies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ObservationLayout {
     #[default]
     Stream,
     Ladder,
+    LadderWithContext,
 }
 
 /// Market reward configuration.
@@ -252,6 +266,7 @@ struct SymbolObs {
     last_depth: Option<DepthUpdate>,
     position: i8,
     last_mid: Option<f64>,
+    market_context: MarketContextState,
 }
 
 /// Training gym environment fed by normalized stream events.
@@ -277,6 +292,7 @@ struct RewardState {
     position: i8,
     last_mid: Option<f64>,
     last_depth: Option<trolly_strategy::DepthUpdate>,
+    market_context: MarketContextState,
 }
 
 impl<E> Env<E>
@@ -295,6 +311,7 @@ where
                 last_depth: None,
                 position: 0,
                 last_mid: None,
+                market_context: MarketContextState::default(),
             })
             .collect();
         Self {
@@ -404,9 +421,11 @@ where
             if let StreamEvent::Depth(depth) = event {
                 if is_primary {
                     self.reward_state.last_depth = Some(depth.clone());
+                    self.reward_state.market_context.update_from_depth(depth);
                 }
                 if let Some(slot) = self.symbol_slot_mut(event.routing_id()) {
                     slot.last_depth = Some(depth.clone());
+                    slot.market_context.update_from_depth(depth);
                 }
             }
             if let Some(slot) = self.symbol_slot_mut(event.routing_id()) {
@@ -588,6 +607,24 @@ where
                     None => ladder_features(&self.config.ladder, q).0,
                 }
             }
+            ObservationLayout::LadderWithContext => {
+                let q = self.reward_state.position as f32;
+                match &self.reward_state.last_depth {
+                    Some(depth) => ladder_features_from_depth_with_context(
+                        depth,
+                        &self.config.ladder,
+                        q,
+                        &self.reward_state.market_context,
+                    )
+                    .0,
+                    None => ladder_features_with_context(
+                        &self.config.ladder,
+                        q,
+                        &self.reward_state.market_context,
+                    )
+                    .0,
+                }
+            }
         }
     }
 
@@ -603,6 +640,19 @@ where
                 ObservationLayout::Ladder => match &slot.last_depth {
                     Some(depth) => ladder_features_from_depth(depth, &self.config.ladder, q),
                     None => ladder_features(&self.config.ladder, q),
+                },
+                ObservationLayout::LadderWithContext => match &slot.last_depth {
+                    Some(depth) => ladder_features_from_depth_with_context(
+                        depth,
+                        &self.config.ladder,
+                        q,
+                        &slot.market_context,
+                    ),
+                    None => ladder_features_with_context(
+                        &self.config.ladder,
+                        q,
+                        &slot.market_context,
+                    ),
                 },
             }
         });
@@ -1101,6 +1151,22 @@ mod tests {
         assert_eq!(inventory.get(), 0.0);
         assert_eq!(result.observation.len(), 20);
         assert_eq!(env.observation_window().flattened().len(), 7);
+    }
+
+    #[test]
+    fn ladder_with_context_layout_appends_market_context_features() {
+        let mut config = EnvConfig::new("BTCUSDT");
+        config.window_frames = 1;
+        config.use_ladder_with_context_observation();
+        config.ladder.rung_count = 4;
+        let mut env = Env::new(config, RecordingEgress::default());
+        env.ingest_event(&depth_event("BTCUSDT", "100", "102"));
+        env.ingest_event(&depth_event("BTCUSDT", "95", "97"));
+
+        let result = env.step(Action::Hold).unwrap();
+        assert_eq!(result.observation.len(), 26);
+        assert!(result.observation[20] < -0.5, "negative 1-step return in context");
+        assert!(result.observation[23] > 0.2, "positive vol in context");
     }
 
     #[test]

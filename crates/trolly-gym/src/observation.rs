@@ -254,6 +254,117 @@ fn kind_tag_features(kind: EventKind) -> FeatureVector {
 /// the inventory ladder read this layout instead.
 pub const LADDER_FEATURES_PER_RUNG: usize = 5;
 
+/// Pair-magnitude-agnostic market-state context features appended to the ladder frame:
+/// `[ret_1, ret_ema_fast, ret_ema_slow, vol_ema, spread_norm, book_imbalance]`.
+///
+/// Every channel is strictly bounded in `[-1, 1]` and invariant to nominal asset
+/// price scale so policies can detect crashes, squeezes, and liquidity freezes
+/// without saturating neural activations.
+pub const MARKET_CONTEXT_FEATURES: usize = 6;
+
+const RET_NORM_BPS: f32 = 25.0;
+const VOL_NORM_BPS: f32 = 50.0;
+const SPREAD_NORM_BPS: f32 = 50.0;
+const EMA_FAST_ALPHA: f32 = 0.35;
+const EMA_SLOW_ALPHA: f32 = 0.10;
+const VOL_EMA_ALPHA: f32 = 0.20;
+
+/// Online O(1) tracker for pair-magnitude-agnostic market regime features
+/// (returns, fast/slow momentum, volatility, spread stress, and book imbalance).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MarketContextState {
+    prev_mid: Option<f64>,
+    last_ret_bps: f32,
+    ema_fast_bps: f32,
+    ema_slow_bps: f32,
+    vol_ema_bps: f32,
+    half_spread_bps: f32,
+    book_imbalance: f32,
+}
+
+impl MarketContextState {
+    /// Reset all rolling market state (called on episode reset).
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Update rolling return/momentum/volatility/spread/imbalance from one book tick.
+    pub fn update(&mut self, mid: f64, half_spread_bps: f32, bid_qty: f64, ask_qty: f64) {
+        if mid.is_finite() && mid > 0.0 {
+            if let Some(prev) = self.prev_mid {
+                if prev.is_finite() && prev > 0.0 {
+                    let ret = (((mid - prev) / prev) * f64::from(BPS_SCALE)) as f32;
+                    if ret.is_finite() {
+                        self.last_ret_bps = ret;
+                        self.ema_fast_bps =
+                            EMA_FAST_ALPHA * ret + (1.0 - EMA_FAST_ALPHA) * self.ema_fast_bps;
+                        self.ema_slow_bps =
+                            EMA_SLOW_ALPHA * ret + (1.0 - EMA_SLOW_ALPHA) * self.ema_slow_bps;
+                        self.vol_ema_bps = VOL_EMA_ALPHA * ret.abs()
+                            + (1.0 - VOL_EMA_ALPHA) * self.vol_ema_bps;
+                    }
+                }
+            }
+            self.prev_mid = Some(mid);
+        }
+        if half_spread_bps.is_finite() && half_spread_bps >= 0.0 {
+            self.half_spread_bps = half_spread_bps;
+        }
+        let bq = if bid_qty.is_finite() {
+            bid_qty.max(0.0)
+        } else {
+            0.0
+        };
+        let aq = if ask_qty.is_finite() {
+            ask_qty.max(0.0)
+        } else {
+            0.0
+        };
+        let total = bq + aq;
+        self.book_imbalance = if total > 0.0 {
+            (((bq - aq) / total) as f32).clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// Update rolling market state directly from a normalized [`DepthUpdate`].
+    pub fn update_from_depth(&mut self, depth: &DepthUpdate) {
+        let (best_bid, bid_qty) = depth
+            .bids
+            .first()
+            .map(|l| parse_level_f64(&l.price, &l.qty))
+            .unwrap_or((0.0, 0.0));
+        let (best_ask, ask_qty) = depth
+            .asks
+            .first()
+            .map(|l| parse_level_f64(&l.price, &l.qty))
+            .unwrap_or((0.0, 0.0));
+        if best_bid > 0.0 && best_ask > 0.0 {
+            let mid = (best_bid + best_ask) / 2.0;
+            let half_bps = if best_ask > best_bid {
+                ((((best_ask - best_bid) / 2.0) / mid) * f64::from(BPS_SCALE)) as f32
+            } else {
+                0.0
+            };
+            self.update(mid, half_bps, bid_qty, ask_qty);
+        }
+    }
+
+    /// Bounded `[-1, 1]` market-context vector:
+    /// `[ret_1, ret_ema_fast, ret_ema_slow, vol_ema, spread_norm, book_imbalance]`.
+    pub fn to_features(&self) -> [f32; MARKET_CONTEXT_FEATURES] {
+        [
+            (self.last_ret_bps / RET_NORM_BPS).tanh(),
+            (self.ema_fast_bps / RET_NORM_BPS).tanh(),
+            (self.ema_slow_bps / RET_NORM_BPS).tanh(),
+            (self.vol_ema_bps.max(0.0) / VOL_NORM_BPS).tanh(),
+            (self.half_spread_bps.max(0.0) / SPREAD_NORM_BPS).tanh(),
+            self.book_imbalance.clamp(-1.0, 1.0),
+        ]
+    }
+}
+
 /// Linear bid/ask depth ladder `α(v) = δ + λ v` expressed in **basis points of mid (`bps`)**.
 ///
 /// `v` is cumulative size already taken on that side (inventory depth), not
@@ -391,6 +502,29 @@ pub fn ladder_features(spec: &DepthLadderSpec, inventory: f32) -> FeatureVector 
     FeatureVector(values)
 }
 
+/// Flattened ladder frame (`V×5`, with bps spread/impact channels compressed into
+/// `[0, 1)` via `tanh`) plus bounded 6-D [`MarketContextState`] tail:
+/// `[v_0, tanh(α/50), tanh(α/50), tanh(Δα/10), q, ..., ret_1, ret_ema_fast, ret_ema_slow, vol_ema, spread_norm, book_imbalance]`.
+///
+/// Compressing `α` and `Δα` keeps all `V×5 + 6` inputs `O(1)` so extreme
+/// liquidity-freeze spreads (200–400 bps) cannot saturate the first hidden layer
+/// and drown out the `[-1, 1]` market-context features.
+pub fn ladder_features_with_context(
+    spec: &DepthLadderSpec,
+    inventory: f32,
+    context: &MarketContextState,
+) -> FeatureVector {
+    let d_alpha_norm = (spec.d_alpha() / 10.0).tanh();
+    let mut values = Vec::with_capacity(spec.obs_dim() + MARKET_CONTEXT_FEATURES);
+    for k in 0..spec.rung_count() {
+        let v = spec.rung_v(k);
+        let alpha_norm = (spec.alpha(v) / SPREAD_NORM_BPS).tanh();
+        values.extend_from_slice(&[v, alpha_norm, alpha_norm, d_alpha_norm, inventory]);
+    }
+    values.extend_from_slice(&context.to_features());
+    FeatureVector(values)
+}
+
 /// Pair-magnitude-agnostic half-spread in basis points of mid:
 /// `((best_ask - best_bid) / 2) / mid * 10_000`.
 pub fn depth_half_spread_bps(depth: &DepthUpdate) -> Option<f32> {
@@ -424,6 +558,20 @@ pub fn ladder_features_from_depth(
         spec.delta = half_bps;
     }
     ladder_features(&spec, inventory)
+}
+
+/// Ladder frame plus [`MarketContextState`] tail from an ingested depth tick.
+pub fn ladder_features_from_depth_with_context(
+    depth: &DepthUpdate,
+    spec: &DepthLadderSpec,
+    inventory: f32,
+    context: &MarketContextState,
+) -> FeatureVector {
+    let mut spec = spec.clone();
+    if let Some(half_bps) = depth_half_spread_bps(depth) {
+        spec.delta = half_bps;
+    }
+    ladder_features_with_context(&spec, inventory, context)
 }
 
 #[cfg(test)]
@@ -588,6 +736,48 @@ mod tests {
         for i in 0..STREAM_FEATURES {
             assert!((s_low.0[i] - s_mid.0[i]).abs() < 1e-3, "stream low vs mid idx {i}");
             assert!((s_high.0[i] - s_mid.0[i]).abs() < 1e-3, "stream high vs mid idx {i}");
+        }
+    }
+
+    #[test]
+    fn market_context_tracks_regime_and_is_pair_magnitude_invariant() {
+        let run = |scale: f64, qty_scale: f64| {
+            let mut ctx = MarketContextState::default();
+            let mids = [100.0, 99.0, 97.5, 95.0];
+            for (i, m) in mids.iter().enumerate() {
+                let half = m * 0.002;
+                let depth = DepthUpdate {
+                    symbol: "PAIR".into(),
+                    bids: vec![PriceLevel {
+                        price: format!("{}", (m - half) * scale),
+                        qty: format!("{}", (1.0 + i as f64) * qty_scale),
+                    }],
+                    asks: vec![PriceLevel {
+                        price: format!("{}", (m + half) * scale),
+                        qty: format!("{}", 5.0 * qty_scale),
+                    }],
+                    update_id: Some(i as u64),
+                };
+                ctx.update_from_depth(&depth);
+            }
+            ctx.to_features()
+        };
+
+        let low = run(0.0001, 100_000.0);
+        let mid = run(1.0, 1.0);
+        let high = run(1_000.0, 0.001);
+
+        // Down-move yields negative returns/momentum, positive volatility & spread, bounded in [-1, 1].
+        assert!(mid[0] < -0.5, "ret_1 should be strongly negative: {}", mid[0]);
+        assert!(mid[1] < -0.5, "ret_fast should be negative: {}", mid[1]);
+        assert!(mid[2] < -0.2, "ret_slow should be negative: {}", mid[2]);
+        assert!(mid[3] > 0.3, "vol_ema should be positive: {}", mid[3]);
+        assert!(mid[4] > 0.2, "spread_norm should be positive: {}", mid[4]);
+        assert!(mid[5] < 0.0, "ask-heavy book should have negative imbalance: {}", mid[5]);
+        for i in 0..MARKET_CONTEXT_FEATURES {
+            assert!(mid[i].abs() <= 1.0 && mid[i].is_finite());
+            assert!((low[i] - mid[i]).abs() < 1e-3, "low vs mid ctx[{i}]");
+            assert!((high[i] - mid[i]).abs() < 1e-3, "high vs mid ctx[{i}]");
         }
     }
 }

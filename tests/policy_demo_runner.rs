@@ -420,11 +420,11 @@ async fn policy_demo_gaussian_multi_symbol_keeps_primary_ladder() {
     assert_eq!(report.symbol, "BTCUSDT");
     assert_eq!(report.observation_symbols, vec!["BTCUSDT", "ETHUSDT"]);
     let last = obs.last.borrow();
-    assert_eq!(last.len(), 40, "primary V×5 (V=8), not 80-D join");
-    let expected_delta_bps = (2.0_f32 / 102.0) * 10_000.0;
+    assert_eq!(last.len(), 46, "primary V×5+6 (V=8), not joined");
+    let expected_delta_norm = (((2.0_f32 / 102.0) * 10_000.0) / 50.0).tanh();
     assert!(
-        (last[1] - expected_delta_bps).abs() < 1e-3,
-        "btc half-spread δ_bps {}",
+        (last[1] - expected_delta_norm).abs() < 1e-3,
+        "btc normalized half-spread {}",
         last[1]
     );
 }
@@ -878,7 +878,7 @@ async fn policy_demo_gaussian_source_feeds_ladder_observation() {
         .unwrap();
 
     assert_eq!(report.steps, 1);
-    assert_eq!(policy.len.get(), 40);
+    assert_eq!(policy.len.get(), 46);
 }
 
 #[tokio::test]
@@ -894,7 +894,7 @@ async fn policy_demo_onnx_gaussian_path_feeds_ladder_observation() {
         .unwrap();
 
     assert_eq!(report.steps, 1);
-    assert_eq!(policy.len.get(), 40);
+    assert_eq!(policy.len.get(), 46);
 }
 
 #[tokio::test]
@@ -924,7 +924,7 @@ async fn policy_demo_exported_gaussian_mu_onnx_stays_offline() {
             .as_nanos()
     ));
     let info = write_recorded_mean_mu_onnx(&path, DEFAULT_GAUSSIAN_MU_ONNX_OBS_DIM, 0.8).unwrap();
-    assert_eq!(info.obs_dim, 40);
+    assert_eq!(info.obs_dim, DEFAULT_GAUSSIAN_MU_ONNX_OBS_DIM);
     assert_eq!(info.input_name, GAUSSIAN_MU_ONNX_INPUT);
     assert_eq!(info.output_name, GAUSSIAN_MU_ONNX_OUTPUT);
     assert!((info.mean_bias - 0.8).abs() < f32::EPSILON);

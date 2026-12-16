@@ -208,11 +208,11 @@ fn split_feeder_and_tagged_replay_buffer_end_to_end() {
 
     // Job 1a: seed baseline black-swan training + held-out benchmark slices (idempotent).
     let seed1 = seed_default_black_swan_slices(&ch, "SYNTHUSDT").expect("seed 1");
-    assert_eq!(seed1.slices_created.len(), 6);
-    assert!(seed1.ticks_inserted > 700);
+    assert_eq!(seed1.slices_created.len(), 7);
+    assert!(seed1.ticks_inserted > 800);
     let seed2 = seed_default_black_swan_slices(&ch, "SYNTHUSDT").expect("seed 2");
     assert!(seed2.slices_created.is_empty());
-    assert_eq!(seed2.slices_existing.len(), 6);
+    assert_eq!(seed2.slices_existing.len(), 7);
 
     // Job 1b: feed regular sim ticks (representing the recurring ticker feeder).
     let feed_cfg = FeedConfig {
@@ -243,7 +243,7 @@ fn split_feeder_and_tagged_replay_buffer_end_to_end() {
     let prep = load_replay_buffer_from_clickhouse(&ch, &load_cfg).expect("load replay buffer");
 
     assert!(prep.clickhouse_ok);
-    assert_eq!(prep.summary.benchmark_slices, 4); // 3 seeded + 1 custom operator benchmark
+    assert_eq!(prep.summary.benchmark_slices, 5); // 4 seeded + 1 custom operator benchmark
     assert!(prep.summary.train_slices >= 3); // 3 black-swan train slices (+ any unclaimed recent)
     assert!(prep
         .summary
@@ -255,7 +255,7 @@ fn split_feeder_and_tagged_replay_buffer_end_to_end() {
         .get(TAG_BLACK_SWAN)
         .copied()
         .unwrap_or(0)
-        >= 5);
+        >= 6);
 
     // Ensure held-out benchmarks are NEVER sampled during training rollouts.
     let mut rng = 12345u64;
