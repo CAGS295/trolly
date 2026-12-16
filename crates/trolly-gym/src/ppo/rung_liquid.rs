@@ -13,31 +13,36 @@ use crate::observation::LADDER_FEATURES_PER_RUNG;
 use super::config::PpoConfig;
 use super::gaussian_actor_critic::{atanh, gaussian_log_prob, tanh_jacobian};
 
-/// Tanh-Gaussian readout after a rung-unrolled liquid cell.
+/// Tanh-Gaussian readout after a rung-unrolled liquid cell with a decoupled critic trunk.
 pub struct RungLiquidGaussian {
     input_drive: nn::Linear,
     recurrent_drive: nn::Linear,
     input_gate: nn::Linear,
     tau_log: Tensor,
     readout: Vec<nn::Linear>,
+    critic: Vec<nn::Linear>,
     mu_head: nn::Linear,
     log_std_head: nn::Linear,
     value_head: nn::Linear,
     hidden_size: i64,
     rung_count: i64,
     features_per_rung: i64,
+    context_dim: i64,
 }
 
 impl RungLiquidGaussian {
-    /// `obs_dim` must equal `rung_count * LADDER_FEATURES_PER_RUNG`.
+    /// `obs_dim` must be at least `rung_count * LADDER_FEATURES_PER_RUNG`; any
+    /// trailing dimensions (`context_dim`) are concatenated into the actor
+    /// readout alongside the liquid ladder state.
     pub fn new(vs: &nn::VarStore, obs_dim: i64, rung_count: i64, config: &PpoConfig) -> Self {
         let features_per_rung = LADDER_FEATURES_PER_RUNG as i64;
         let rung_count = rung_count.max(1);
-        assert_eq!(
-            obs_dim,
-            rung_count * features_per_rung,
-            "rung liquid obs_dim must be V×{features_per_rung}"
+        let ladder_dim = rung_count * features_per_rung;
+        assert!(
+            obs_dim >= ladder_dim,
+            "rung liquid obs_dim ({obs_dim}) must be >= V×{features_per_rung} ({ladder_dim})"
         );
+        let context_dim = obs_dim - ladder_dim;
         let p = vs.root();
         let hidden_size = config
             .hidden_sizes
@@ -70,7 +75,7 @@ impl RungLiquidGaussian {
         );
 
         let mut readout = Vec::new();
-        let mut in_dim = hidden_size;
+        let mut in_dim = hidden_size + context_dim;
         for (i, &h) in config.hidden_sizes.iter().skip(1).enumerate() {
             readout.push(nn::linear(
                 &p / format!("rung_liquid_readout_{i}"),
@@ -81,18 +86,40 @@ impl RungLiquidGaussian {
             in_dim = h;
         }
 
+        let mut critic = Vec::new();
+        let mut critic_in = obs_dim;
+        for (i, &h) in config.hidden_sizes.iter().enumerate() {
+            critic.push(nn::linear(
+                &p / format!("rung_liquid_critic_{i}"),
+                critic_in,
+                h,
+                Default::default(),
+            ));
+            critic_in = h;
+        }
+
+        let small_head = nn::LinearConfig {
+            ws_init: nn::Init::Randn {
+                mean: 0.0,
+                stdev: 0.01,
+            },
+            bs_init: Some(nn::Init::Const(0.0)),
+            ..Default::default()
+        };
         Self {
             input_drive,
             recurrent_drive,
             input_gate,
             tau_log,
             readout,
-            mu_head: nn::linear(&p / "rung_liquid_mu", in_dim, 1, Default::default()),
-            log_std_head: nn::linear(&p / "rung_liquid_log_std", in_dim, 1, Default::default()),
-            value_head: nn::linear(&p / "rung_liquid_value", in_dim, 1, Default::default()),
+            critic,
+            mu_head: nn::linear(&p / "rung_liquid_mu", in_dim, 1, small_head),
+            log_std_head: nn::linear(&p / "rung_liquid_log_std", in_dim, 1, small_head),
+            value_head: nn::linear(&p / "rung_liquid_value", critic_in, 1, Default::default()),
             hidden_size,
             rung_count,
             features_per_rung,
+            context_dim,
         }
     }
 
@@ -100,10 +127,20 @@ impl RungLiquidGaussian {
         self.mu_head.ws.device()
     }
 
-    fn rungs(&self, obs: &Tensor) -> Tensor {
+    fn split_obs(&self, obs: &Tensor) -> (Tensor, Option<Tensor>) {
         let x = obs.to_kind(Kind::Float);
         let batch = x.size()[0];
-        x.view([batch, self.rung_count, self.features_per_rung])
+        let ladder_dim = self.rung_count * self.features_per_rung;
+        let rungs = x
+            .narrow(1, 0, ladder_dim)
+            .contiguous()
+            .view([batch, self.rung_count, self.features_per_rung]);
+        let context = if self.context_dim > 0 {
+            Some(x.narrow(1, ladder_dim, self.context_dim))
+        } else {
+            None
+        };
+        (rungs, context)
     }
 
     /// Rung width `Δv` from adjacent `v` coordinates (feature 0). Defaults to 1.
@@ -117,8 +154,8 @@ impl RungLiquidGaussian {
         (v1 - v0).abs().mean(Kind::Float).clamp(1e-6, 10.0)
     }
 
-    fn encode(&self, obs: &Tensor) -> Tensor {
-        let rungs = self.rungs(obs);
+    fn encode_actor(&self, obs: &Tensor) -> Tensor {
+        let (rungs, context) = self.split_obs(obs);
         let batch = rungs.size()[0];
         let mut state = Tensor::zeros(&[batch, self.hidden_size], (Kind::Float, rungs.device()));
         let tau = self.tau_log.exp() + 1.0;
@@ -137,23 +174,35 @@ impl RungLiquidGaussian {
             state = &state + &alpha * (candidate - &state);
         }
 
-        let mut features = state;
+        let mut features = match context {
+            Some(ctx) => Tensor::cat(&[state, ctx], 1),
+            None => state,
+        };
         for layer in &self.readout {
             features = layer.forward(&features).tanh();
         }
         features
     }
 
+    fn encode_critic(&self, obs: &Tensor) -> Tensor {
+        let mut x = obs.to_kind(Kind::Float);
+        for layer in &self.critic {
+            x = layer.forward(&x).tanh();
+        }
+        x
+    }
+
     /// `(mu [batch], log_std [batch], values [batch])`.
     pub fn forward(&self, obs: &Tensor) -> (Tensor, Tensor, Tensor) {
-        let h = self.encode(obs);
-        let mu = self.mu_head.forward(&h).squeeze_dim(-1);
+        let h_actor = self.encode_actor(obs);
+        let h_critic = self.encode_critic(obs);
+        let mu = self.mu_head.forward(&h_actor).squeeze_dim(-1);
         let log_std = self
             .log_std_head
-            .forward(&h)
+            .forward(&h_actor)
             .squeeze_dim(-1)
-            .clamp(-5.0, 2.0);
-        let value = self.value_head.forward(&h).squeeze_dim(-1);
+            .clamp(-2.0, 0.5);
+        let value = self.value_head.forward(&h_critic).squeeze_dim(-1);
         (mu, log_std, value)
     }
 
@@ -221,5 +270,28 @@ mod tests {
         let (eval_lp, entropy) = ac.evaluate_actions(&obs, &action);
         assert!(eval_lp.isfinite().all().int64_value(&[]) != 0);
         assert!(entropy.isfinite().all().int64_value(&[]) != 0);
+    }
+
+    #[test]
+    fn rung_liquid_consumes_trailing_market_context() {
+        let vs = nn::VarStore::new(Device::Cpu);
+        let rungs = 4_i64;
+        let obs_dim = rungs * LADDER_FEATURES_PER_RUNG as i64 + 6;
+        let ac = RungLiquidGaussian::new(&vs, obs_dim, rungs, &PpoConfig::default());
+        let mut a = vec![0.0_f32; obs_dim as usize];
+        let mut b = vec![0.0_f32; obs_dim as usize];
+        // Identical ladder, opposite market-context momentum.
+        a[20] = 0.9;
+        a[21] = 0.8;
+        b[20] = -0.9;
+        b[21] = -0.8;
+        let ta = Tensor::from_slice(&a).view([1, obs_dim]);
+        let tb = Tensor::from_slice(&b).view([1, obs_dim]);
+        let ma = ac.mean_action(&ta).double_value(&[]);
+        let mb = ac.mean_action(&tb).double_value(&[]);
+        assert!(
+            (ma - mb).abs() > 1e-6,
+            "mean action must react to market context: {ma} vs {mb}"
+        );
     }
 }

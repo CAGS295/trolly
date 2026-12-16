@@ -562,7 +562,7 @@ fn train_microstructure(
                 rung_count: sim.rung_count as i64,
                 ..Default::default()
             },
-            wolf: WolfPpoConfig::default(),
+            wolf: trolly_gym::train::gaussian_microstructure_wolf_config(),
             checkpoint_dir: Some(out_dir.clone()),
             device,
             data_window: prep.data_window.clone(),

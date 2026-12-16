@@ -28,7 +28,7 @@ import sys
 from pathlib import Path
 
 RETIRED = "_retired_unit_lot_microstructure"
-DEFAULT_OBS_DIM = 40
+DEFAULT_OBS_DIM = 46
 PRODUCER = "trolly-gym"
 IR_VERSION = 8
 OPSET = 17
@@ -248,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
         "--obs-dim",
         type=int,
         default=DEFAULT_OBS_DIM,
-        help="Flattened ladder size V×5 (default 40)",
+        help="Flattened ladder + market-context size V×5+6 (default 46)",
     )
     parser.add_argument(
         "--mean",

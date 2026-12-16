@@ -4173,8 +4173,8 @@ where
         env_config.set_dispatch_symbol(symbol);
     }
     if uses_gaussian_source(config) {
-        env_config.use_ladder_observation();
-        // Weekday μ / gaussian_mlp stay `[1, V×5]` on the primary book.
+        env_config.use_ladder_with_context_observation();
+        // Weekday μ / gaussian_mlp stay `[1, V×5 + 6]` on the primary book.
         env_config.join_ladder_symbols = false;
     } else if config.use_ladder_observation {
         env_config.use_ladder_observation();

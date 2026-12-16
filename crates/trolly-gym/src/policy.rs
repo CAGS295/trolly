@@ -435,7 +435,7 @@ impl GaussianCheckpointPolicy {
         let sim = crate::sim::MicrostructureConfig::default();
         let obs_dim = sim.ladder_obs_dim();
         let mut vs = tch::nn::VarStore::new(tch::Device::Cpu);
-        let config = crate::ppo::PpoConfig::default();
+        let config = crate::train::gaussian_microstructure_wolf_config().ppo;
         let model = match architecture {
             crate::train::GaussianArchitecture::Mlp => crate::train::GaussianPolicy::Mlp(
                 crate::ppo::GaussianActorCritic::new(&vs, obs_dim, &config),
@@ -631,14 +631,18 @@ mod tests {
     #[cfg(feature = "torch")]
     #[test]
     fn gaussian_checkpoint_policy_loads_mlp_and_quantizes() {
-        use crate::ppo::{GaussianActorCritic, PpoConfig};
+        use crate::ppo::GaussianActorCritic;
         use crate::train::{save_checkpoint, LATEST_CHECKPOINT};
         use tch::{nn, Device};
 
         let sim = crate::sim::MicrostructureConfig::default();
         let obs_dim = sim.ladder_obs_dim();
         let vs = nn::VarStore::new(Device::Cpu);
-        let _model = GaussianActorCritic::new(&vs, obs_dim, &PpoConfig::default());
+        let _model = GaussianActorCritic::new(
+            &vs,
+            obs_dim,
+            &crate::train::gaussian_microstructure_wolf_config().ppo,
+        );
 
         let dir = std::env::temp_dir().join(format!(
             "trolly_gym_gaussian_mlp_{}",

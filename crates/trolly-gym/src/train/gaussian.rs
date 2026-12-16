@@ -18,11 +18,47 @@ use crate::sim::{
 };
 
 use super::checkpoint::{
-    load_checkpoint_if_exists, resolve_resume_checkpoint, save_checkpoint,
-    save_checkpoint_with_fingerprint, FINAL_CHECKPOINT, LATEST_CHECKPOINT,
+    load_checkpoint, resolve_resume_checkpoint, save_checkpoint, save_checkpoint_with_fingerprint,
+    FINAL_CHECKPOINT, LATEST_CHECKPOINT,
 };
 use super::driver::TrainMetrics;
 use super::rollout::{compute_gae, OnPolicyTransition, StepOutput};
+
+/// Scale factor mapping raw bps rewards into percentage points (`100 bps = 1.0`)
+/// for GAE / critic stability. Evaluation rewards remain in unscaled bps.
+pub const GAUSSIAN_REWARD_SCALE: f32 = 0.01;
+
+/// Global gradient-norm clip threshold for continuous Gaussian PPO updates.
+pub const GAUSSIAN_MAX_GRAD_NORM: f64 = 0.5;
+
+/// Gentle L2 penalty on pre-tanh `μ` so `tanh(μ)` cannot saturate into dead
+/// boundary plateaus (`|μ| >> 5`, `d(tanh)/dμ ≈ 0`).
+pub const GAUSSIAN_MU_REG_COEF: f64 = 5e-3;
+
+/// Recommended WoLF-PPO hyperparameters for the continuous Gaussian ladder policy.
+///
+/// Uses Adam (essential for continuous-action PPO), standard continuous-PPO
+/// learning rates (`alpha_lose = 3e-4`, `alpha_win = 7.5e-5`), a 64×64 hidden
+/// trunk, and an entropy bonus of `0.02` so the policy explores across calm and
+/// black-swan regimes without collapsing to `±1`.
+pub fn gaussian_microstructure_wolf_config() -> WolfPpoConfig {
+    let alpha_lose = 3e-4;
+    WolfPpoConfig {
+        ppo: PpoConfig {
+            clip_epsilon: 0.2,
+            entropy_coef: 0.02,
+            value_coef: 0.5,
+            ppo_epochs: 4,
+            hidden_sizes: vec![64, 64],
+            lr: alpha_lose,
+            use_adam: true,
+            ..Default::default()
+        },
+        alpha_lose,
+        alpha_win: alpha_lose / 4.0,
+        payoff_window: 100,
+    }
+}
 
 /// Host fossils of the old 3-logit unit-lot microstructure policy.
 ///
@@ -164,12 +200,12 @@ impl GaussianRolloutCollector {
                 action: action_f,
                 log_prob: log_prob_f,
                 value: value_f,
-                reward: out.reward,
+                reward: out.reward * GAUSSIAN_REWARD_SCALE,
                 done: out.done,
             });
 
             current_obs = out.next_observation;
-            if out.done {
+            if current_obs.len() != obs_dim as usize {
                 current_obs = vec![0.0_f32; obs_dim as usize];
             }
         }
@@ -278,28 +314,41 @@ impl GaussianPpoTrainer {
     }
 
     pub fn policy_update(&mut self, batch: &RolloutBatch) -> f64 {
+        // Normalize advantages per batch so policy gradients stay unit-scaled
+        // across both quiet stablecoin episodes (~1 bps) and black-swan shocks (~1000 bps).
+        let adv = if batch.advantages.size().first().copied().unwrap_or(0) > 1 {
+            let mean = batch.advantages.mean(Kind::Float);
+            let std = batch.advantages.std(false);
+            (&batch.advantages - mean) / (std + 1e-8)
+        } else {
+            batch.advantages.shallow_clone()
+        };
+
         let mut total_loss = 0.0_f64;
         for _ in 0..self.config.ppo_epochs {
             let (log_probs, entropy) = self
                 .actor_critic
                 .evaluate_actions(&batch.observations, &batch.actions);
-            let (_, _, values) = self.actor_critic.forward(&batch.observations);
+            let (mu, _, values) = self.actor_critic.forward(&batch.observations);
 
             let ratio = (&log_probs - &batch.old_log_probs).exp();
-            let surr1 = &ratio * &batch.advantages;
+            let surr1 = &ratio * &adv;
             let surr2 = ratio.clamp(
                 1.0 - self.config.clip_epsilon,
                 1.0 + self.config.clip_epsilon,
-            ) * &batch.advantages;
+            ) * &adv;
             let policy_loss = -surr1.min_other(&surr2).mean(Kind::Float);
-            let value_loss = (&values - &batch.returns)
-                .pow_tensor_scalar(2)
-                .mean(Kind::Float);
+            // Smooth L1 (Huber) critic loss keeps value gradients bounded during
+            // extreme black-swan episodes instead of exploding like raw MSE.
+            let value_loss = values.smooth_l1_loss(&batch.returns, tch::Reduction::Mean, 1.0);
             let entropy_bonus = entropy.mean(Kind::Float);
+            let mu_reg = mu.square().mean(Kind::Float) * GAUSSIAN_MU_REG_COEF;
             let loss = &policy_loss + self.config.value_coef * &value_loss
-                - self.config.entropy_coef * &entropy_bonus;
+                - self.config.entropy_coef * &entropy_bonus
+                + mu_reg;
 
-            self.optimizer.backward_step(&loss);
+            self.optimizer
+                .backward_step_clip_norm(&loss, GAUSSIAN_MAX_GRAD_NORM);
             total_loss += f64::try_from(loss.detach()).unwrap_or(f64::NAN);
         }
         total_loss / self.config.ppo_epochs as f64
@@ -383,7 +432,7 @@ pub struct GaussianTrainDriverConfig {
 impl Default for GaussianTrainDriverConfig {
     fn default() -> Self {
         Self {
-            obs_dim: 40,
+            obs_dim: crate::sim::ladder_obs_dim(8),
             horizon: 64,
             gamma: 0.99,
             gae_lambda: 0.95,
@@ -464,9 +513,8 @@ fn gaussian_diagnostics(ac: &GaussianPolicy, batch: &RolloutBatch) -> (f64, f64)
     let _g = tch::no_grad_guard();
     let (_, entropy) = ac.evaluate_actions(&batch.observations, &batch.actions);
     let (_, _, values) = ac.forward(&batch.observations);
-    let value_loss = (&values - &batch.returns)
-        .pow_tensor_scalar(2)
-        .mean(Kind::Float)
+    let value_loss = values
+        .smooth_l1_loss(&batch.returns, tch::Reduction::Mean, 1.0)
         .double_value(&[]);
     let entropy_mean = entropy.mean(Kind::Float).double_value(&[]);
     (value_loss, entropy_mean)
@@ -498,7 +546,7 @@ impl Default for GaussianMicrostructureTrainConfig {
                 ..Default::default()
             },
             sim,
-            wolf: WolfPpoConfig::default(),
+            wolf: gaussian_microstructure_wolf_config(),
             num_updates: 3,
             checkpoint_dir: None,
             device: Device::Cpu,
@@ -567,7 +615,12 @@ impl GaussianMicrostructureTrainSession {
         }
         if let Some(path) = resolve_resume_checkpoint(checkpoint_dir) {
             if !is_retired_unit_lot_dir(&path) {
-                load_checkpoint_if_exists(&mut session.driver.trainer.inner.vs, &path);
+                if let Err(err) = load_checkpoint(&mut session.driver.trainer.inner.vs, &path) {
+                    eprintln!(
+                        "warn: starting fresh gaussian weights because checkpoint {} is incompatible ({err})",
+                        path.display()
+                    );
+                }
             }
         }
         session
@@ -905,5 +958,75 @@ mod tests {
         assert!(eval.hold_mean_abs_inventory.abs() < 1e-5);
         assert!(dir.join(LATEST_CHECKPOINT).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn black_swan_training_stays_bounded_and_unsatisfied_from_saturation() {
+        use crate::replay::{SliceSamplingPolicy, TaggedTickSlice, TickSliceReplayBuffer};
+        use crate::sim::{generate_black_swan_ticks, BlackSwanScenario};
+        use crate::ticks::TickTape;
+
+        let mut buf = TickSliceReplayBuffer::new(SliceSamplingPolicy::default());
+        for (idx, scenario) in BlackSwanScenario::all().into_iter().enumerate() {
+            let rows = generate_black_swan_ticks(
+                scenario,
+                "SYNTHUSDT",
+                &format!("stab-{idx}"),
+                64,
+                100.0,
+                0.5,
+                100 + idx as u64,
+            );
+            buf.push(
+                TaggedTickSlice::new(
+                    format!("train-bs-{idx}"),
+                    "SYNTHUSDT",
+                    TickTape::new(rows),
+                )
+                .with_tags(["black-swan"]),
+            );
+        }
+
+        let sim = MicrostructureConfig {
+            episode_steps: 64,
+            ..Default::default()
+        };
+        for arch in [GaussianArchitecture::Mlp, GaussianArchitecture::LiquidRungs] {
+            let cfg = GaussianMicrostructureTrainConfig {
+                sim: sim.clone(),
+                driver: GaussianTrainDriverConfig {
+                    obs_dim: sim.ladder_obs_dim(),
+                    horizon: sim.episode_steps,
+                    architecture: arch,
+                    rung_count: sim.rung_count as i64,
+                    ..Default::default()
+                },
+                wolf: gaussian_microstructure_wolf_config(),
+                num_updates: 12,
+                checkpoint_dir: None,
+                device: Device::Cpu,
+                data_window: "test:bs-stability".into(),
+                replay_buffer: Some(buf.clone()),
+            };
+            let mut session = GaussianMicrostructureTrainSession::new(&cfg);
+            let mut max_loss = 0.0_f64;
+            for _ in 0..cfg.num_updates {
+                let (m, _) = session.train_step();
+                assert!(m.policy_loss.is_finite(), "{arch:?} non-finite loss");
+                assert!(m.value_loss.is_finite(), "{arch:?} non-finite value_loss");
+                max_loss = max_loss.max(m.policy_loss.abs());
+            }
+            // Previously exploded to 50,000–178,000 with raw MSE + unnormalized advantages.
+            assert!(
+                max_loss < 200.0,
+                "{arch:?} loss exploded on black-swan slices: {max_loss}"
+            );
+            let eval = session.evaluate_mean_action(&[1000, 1001, 1002]);
+            assert!(
+                eval.mean_abs_inventory < 0.99,
+                "{arch:?} saturated to boundary ±1: mean_|q|={}",
+                eval.mean_abs_inventory
+            );
+        }
     }
 }

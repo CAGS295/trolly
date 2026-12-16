@@ -377,7 +377,7 @@ fn next_unit(state: &mut u64) -> f32 {
     *state = state
         .wrapping_mul(6364136223846793005)
         .wrapping_add(1);
-    (*state >> 33) as f32 / u32::MAX as f32
+    (*state >> 32) as f32 / u32::MAX as f32
 }
 
 /// Uniform `[0.0, 1.0)` draw from an LCG state (full 32-bit upper half).
