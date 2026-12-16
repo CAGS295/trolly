@@ -8,6 +8,7 @@ REMOTE="${TROLLY_METRICS_REMOTE:-origin}"
 BRANCH="${TROLLY_METRICS_BRANCH:-trainer/metrics}"
 ROWS="${1:-15}"
 REF="refs/remotes/$REMOTE/$BRANCH"
+EXPECTED_TRAIN_BRANCH="${TROLLY_EXPECTED_TRAIN_BRANCH:-integrate/orchestrator-branches}"
 
 if ! git fetch -q "$REMOTE" "+refs/heads/$BRANCH:$REF" 2>/dev/null; then
   echo "no $BRANCH on $REMOTE yet: the host has not published a run since publish-train-metrics.sh landed" >&2
@@ -16,11 +17,12 @@ fi
 
 echo "## $BRANCH @ $(git log -1 --format='%h %cI %s' "$REF")"
 if git cat-file -e "$REF:latest/run.json" 2>/dev/null; then
-  export REF
+  export REF EXPECTED_TRAIN_BRANCH
   meta="$(python3 <<'PY'
 import json, os, subprocess
 
 ref = os.environ["REF"]
+expected = os.environ.get("EXPECTED_TRAIN_BRANCH", "integrate/orchestrator-branches")
 r = json.loads(subprocess.check_output(["git", "show", f"{ref}:latest/run.json"], text=True))
 extra = {}
 try:
@@ -36,10 +38,27 @@ mode = r.get("mode", "?")
 dm = extra.get("data_mode", "?")
 ticks = extra.get("ticks_written", "?")
 micro = extra.get("microstructure_mean_action_vs_hold", "?")
-print(
+lines = [
     f"host_branch={branch} exit={exit_code} {mode} device={dev} "
     f"data_mode={dm} ticks={ticks} micro={micro}"
-)
+]
+if branch not in ("?", expected):
+    lines.append(
+        f"warn: host_branch={branch} != {expected} — cloud train.env on ship "
+        "branch may not apply until pop-os checks out with upstream set"
+    )
+bench = extra.get("benchmark_results") or {}
+if isinstance(bench, dict) and bench:
+    parts = []
+    for arch, rows in sorted(bench.items()):
+        if not isinstance(rows, list):
+            continue
+        excess = [row.get("excess_reward") for row in rows if isinstance(row, dict)]
+        if excess:
+            parts.append(f"{arch} excess={','.join(f'{x:.1f}' for x in excess)}")
+    if parts:
+        lines.append("benchmarks: " + "; ".join(parts))
+print("\n".join(lines))
 PY
 )" || true
   [[ -n "${meta:-}" ]] && echo "$meta"
