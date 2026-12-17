@@ -43,8 +43,8 @@ pub mod smoke;
 
 pub use checkpoint::{
     load_checkpoint, load_checkpoint_if_exists, resolve_resume_checkpoint, save_checkpoint,
-    save_checkpoint_with_fingerprint, FINAL_CHECKPOINT, FINAL_ROW_CHECKPOINT, LATEST_CHECKPOINT,
-    LATEST_OPPONENT_CHECKPOINT,
+    save_checkpoint_with_fingerprint, BEST_CHECKPOINT, FINAL_CHECKPOINT, FINAL_ROW_CHECKPOINT,
+    LATEST_CHECKPOINT, LATEST_OPPONENT_CHECKPOINT,
 };
 pub use driver::{TrainDriverConfig, TrainMetrics, WolfPpoTrainDriver};
 pub use rollout::{OnPolicyTransition, RolloutCollector, StepOutput, compute_gae};
@@ -60,11 +60,12 @@ pub use microstructure_completion::{
 pub use smoke::{smoke_train_loop, SmokeTrainConfig};
 pub use gaussian::{
     evaluate_gaussian_benchmarks, evaluate_gaussian_mean_action,
-    gaussian_microstructure_wolf_config, is_retired_unit_lot_dir, run_gaussian_ladder_train,
-    ContinuousOnPolicyTransition, GaussianArchitecture, GaussianMeanActionEval,
-    GaussianMicrostructureTrainConfig, GaussianMicrostructureTrainSession, GaussianPolicy,
-    GaussianPpoTrainer, GaussianRolloutCollector, GaussianTrainDriverConfig,
-    GaussianWolfPpoTrainDriver, GaussianWolfPpoTrainer, GAUSSIAN_LIQUID_ARCH,
-    GAUSSIAN_MAX_GRAD_NORM, GAUSSIAN_MLP_ARCH, GAUSSIAN_MU_REG_COEF, GAUSSIAN_REWARD_SCALE,
+    gaussian_microstructure_wolf_config, inventory_risk_penalty_bps, is_retired_unit_lot_dir,
+    run_gaussian_ladder_train, ContinuousOnPolicyTransition, GaussianArchitecture,
+    GaussianMeanActionEval, GaussianMicrostructureTrainConfig, GaussianMicrostructureTrainSession,
+    GaussianPolicy, GaussianPpoTrainer, GaussianRolloutCollector, GaussianTrainDriverConfig,
+    GaussianWolfPpoTrainDriver, GaussianWolfPpoTrainer, DEFAULT_EPISODES_PER_UPDATE,
+    DEFAULT_INVENTORY_RISK_AVERSION, GAUSSIAN_LIQUID_ARCH, GAUSSIAN_MAX_GRAD_NORM,
+    GAUSSIAN_MLP_ARCH, GAUSSIAN_MU_REG_COEF, GAUSSIAN_REWARD_SCALE,
     RETIRED_UNIT_LOT_MICROSTRUCTURE,
 };

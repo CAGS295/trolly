@@ -363,6 +363,16 @@ impl MarketContextState {
             self.book_imbalance.clamp(-1.0, 1.0),
         ]
     }
+
+    /// Current EMA of absolute step returns in basis points (`>= 0`).
+    pub fn vol_ema_bps(&self) -> f32 {
+        self.vol_ema_bps.max(0.0)
+    }
+
+    /// Current book half-spread in basis points (`>= 0`).
+    pub fn half_spread_bps(&self) -> f32 {
+        self.half_spread_bps.max(0.0)
+    }
 }
 
 /// Linear bid/ask depth ladder `α(v) = δ + λ v` expressed in **basis points of mid (`bps`)**.

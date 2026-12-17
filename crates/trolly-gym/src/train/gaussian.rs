@@ -19,7 +19,7 @@ use crate::sim::{
 
 use super::checkpoint::{
     load_checkpoint, resolve_resume_checkpoint, save_checkpoint, save_checkpoint_with_fingerprint,
-    FINAL_CHECKPOINT, LATEST_CHECKPOINT,
+    BEST_CHECKPOINT, FINAL_CHECKPOINT, LATEST_CHECKPOINT,
 };
 use super::driver::TrainMetrics;
 use super::rollout::{compute_gae, OnPolicyTransition, StepOutput};
@@ -34,6 +34,36 @@ pub const GAUSSIAN_MAX_GRAD_NORM: f64 = 0.5;
 /// Gentle L2 penalty on pre-tanh `μ` so `tanh(μ)` cannot saturate into dead
 /// boundary plateaus (`|μ| >> 5`, `d(tanh)/dμ ≈ 0`).
 pub const GAUSSIAN_MU_REG_COEF: f64 = 5e-3;
+
+/// Default number of episodes pooled into each PPO batch so every update
+/// normalizes advantages and gradients across a mix of calm and tail regimes.
+pub const DEFAULT_EPISODES_PER_UPDATE: usize = 8;
+
+/// Default volatility-scaled quadratic inventory risk aversion applied during
+/// training reward shaping (`r_train = r_pnl - c * q^2 * risk_bps`).
+///
+/// Gives a Merton-style interior target `q* = clamp(drift / (2 * c * risk_bps), -1, 1)`
+/// so policies flatten during zero-drift whipsaw / liquidity freezes while still
+/// sizing into sustained crash or squeeze trends. Evaluations remain pure PnL.
+pub const DEFAULT_INVENTORY_RISK_AVERSION: f32 = 0.25;
+
+/// Compute the volatility/spread-scaled quadratic inventory penalty in bps
+/// used for training reward shaping (evaluation rewards stay unshaped PnL).
+pub fn inventory_risk_penalty_bps(
+    inventory: f32,
+    vol_ema_bps: f32,
+    half_spread_bps: f32,
+    risk_aversion: f32,
+) -> f32 {
+    if risk_aversion <= 0.0 || !risk_aversion.is_finite() {
+        return 0.0;
+    }
+    let risk_bps = vol_ema_bps.max(0.0).max(half_spread_bps.max(0.0) * 0.25);
+    if !risk_bps.is_finite() || risk_bps <= 0.0 {
+        return 0.0;
+    }
+    risk_aversion * inventory * inventory * risk_bps
+}
 
 /// Recommended WoLF-PPO hyperparameters for the continuous Gaussian ladder policy.
 ///
@@ -167,6 +197,10 @@ impl GaussianRolloutCollector {
         }
     }
 
+    pub fn clear(&mut self) {
+        self.transitions.clear();
+    }
+
     pub fn collect<F>(
         &mut self,
         actor_critic: &GaussianPolicy,
@@ -209,6 +243,63 @@ impl GaussianRolloutCollector {
                 current_obs = vec![0.0_f32; obs_dim as usize];
             }
         }
+    }
+
+    /// Append one complete episode (up to `max_steps`, stopping early on `done`)
+    /// into the current rollout buffer.
+    ///
+    /// Marks the final transition of the episode `done = true` so GAE resets
+    /// cleanly across episode boundaries in multi-episode batches.
+    pub fn append_episode<F>(
+        &mut self,
+        actor_critic: &GaussianPolicy,
+        initial_obs: Vec<f32>,
+        max_steps: usize,
+        mut env_step: F,
+    ) -> usize
+    where
+        F: FnMut(Vec<f32>, f32) -> StepOutput,
+    {
+        let steps_cap = max_steps.max(1);
+        let obs_dim = initial_obs.len();
+        let mut current_obs = initial_obs;
+        let mut collected = 0usize;
+
+        for step_idx in 0..steps_cap {
+            let obs_t = Tensor::from_slice(&current_obs)
+                .unsqueeze(0)
+                .to_kind(Kind::Float)
+                .to_device(actor_critic.device());
+
+            let (action, log_prob, value_t) = {
+                let _no_grad = tch::no_grad_guard();
+                actor_critic.action_and_log_prob(&obs_t)
+            };
+
+            let action_f = clamp_inventory_target(action.double_value(&[]) as f32);
+            let log_prob_f = log_prob.double_value(&[]) as f32;
+            let value_f = value_t.double_value(&[]) as f32;
+
+            let out = env_step(current_obs.clone(), action_f);
+            let is_last = out.done || step_idx + 1 >= steps_cap;
+            self.transitions.push(ContinuousOnPolicyTransition {
+                observation: current_obs,
+                action: action_f,
+                log_prob: log_prob_f,
+                value: value_f,
+                reward: out.reward * GAUSSIAN_REWARD_SCALE,
+                done: is_last,
+            });
+            collected += 1;
+            if out.done {
+                break;
+            }
+            current_obs = out.next_observation;
+            if current_obs.len() != obs_dim {
+                current_obs = vec![0.0_f32; obs_dim];
+            }
+        }
+        collected
     }
 
     pub fn into_batch_on(&self, bootstrap_value: f32, device: Device) -> RolloutBatch {
@@ -507,6 +598,34 @@ impl GaussianWolfPpoTrainDriver {
             steps_collected: steps,
         }
     }
+
+    /// Collect `episodes` independent episodes into one mixed-regime PPO batch
+    /// and apply a single WoLF-PPO update across all collected transitions.
+    pub fn train_episodes<F>(&mut self, episodes: usize, mut collect_one: F) -> TrainMetrics
+    where
+        F: FnMut(&GaussianPolicy, &mut GaussianRolloutCollector),
+    {
+        self.collector.clear();
+        let ac = &self.trainer.inner.actor_critic;
+        for _ in 0..episodes.max(1) {
+            collect_one(ac, &mut self.collector);
+        }
+        let steps = self.collector.len();
+        self.total_steps += steps;
+        let batch = self.collector.into_batch_on(0.0, self.trainer.device());
+        let (value_loss, entropy) = gaussian_diagnostics(&self.trainer.inner.actor_critic, &batch);
+        let episode_return = batch.returns.mean(Kind::Float).double_value(&[]);
+        let active_lr = self.trainer.active_lr();
+        let policy_loss = self.trainer.policy_update(&batch, episode_return);
+        TrainMetrics {
+            policy_loss,
+            value_loss,
+            entropy,
+            nes_distance: None,
+            active_lr,
+            steps_collected: steps,
+        }
+    }
 }
 
 fn gaussian_diagnostics(ac: &GaussianPolicy, batch: &RolloutBatch) -> (f64, f64) {
@@ -533,6 +652,11 @@ pub struct GaussianMicrostructureTrainConfig {
     /// Optional ClickHouse-fed tagged slice replay buffer (oversamples
     /// `black-swan` slices and holds out `benchmark` slices).
     pub replay_buffer: Option<TickSliceReplayBuffer>,
+    /// Number of independent episodes pooled into each PPO batch (mixed-regime updates).
+    pub episodes_per_update: usize,
+    /// Volatility-scaled quadratic inventory risk aversion for training shaping
+    /// (`0.0` disables shaping; evaluations remain pure unshaped PnL in bps).
+    pub risk_aversion: f32,
 }
 
 impl Default for GaussianMicrostructureTrainConfig {
@@ -552,6 +676,8 @@ impl Default for GaussianMicrostructureTrainConfig {
             device: Device::Cpu,
             data_window: "sim:gaussian-ladder".into(),
             replay_buffer: None,
+            episodes_per_update: DEFAULT_EPISODES_PER_UPDATE,
+            risk_aversion: DEFAULT_INVENTORY_RISK_AVERSION,
         }
     }
 }
@@ -569,6 +695,9 @@ pub struct GaussianMeanActionEval {
 pub struct GaussianMicrostructureTrainSession {
     driver: GaussianWolfPpoTrainDriver,
     sim_config: MicrostructureConfig,
+    horizon: usize,
+    episodes_per_update: usize,
+    risk_aversion: f32,
     data_window: String,
     config_fingerprint: String,
     replay_buffer: Option<TickSliceReplayBuffer>,
@@ -580,6 +709,12 @@ pub struct GaussianMicrostructureTrainSession {
 
 impl GaussianMicrostructureTrainSession {
     pub fn new(config: &GaussianMicrostructureTrainConfig) -> Self {
+        let episodes_per_update = config.episodes_per_update.max(1);
+        let risk_aversion = if config.risk_aversion.is_finite() {
+            config.risk_aversion.max(0.0)
+        } else {
+            0.0
+        };
         Self {
             driver: GaussianWolfPpoTrainDriver::new_on_device(
                 config.driver.clone(),
@@ -587,13 +722,18 @@ impl GaussianMicrostructureTrainSession {
                 config.device,
             ),
             sim_config: config.sim.clone(),
+            horizon: config.driver.horizon.max(1),
+            episodes_per_update,
+            risk_aversion,
             data_window: config.data_window.clone(),
             config_fingerprint: format!(
-                "gaussian {:?} hidden={:?} seed={} lambda={}",
+                "gaussian {:?} hidden={:?} seed={} lambda={} ep={} risk={:.3}",
                 config.driver.architecture,
                 config.wolf.ppo.hidden_sizes,
                 config.sim.seed,
-                config.sim.lambda
+                config.sim.lambda,
+                episodes_per_update,
+                risk_aversion
             ),
             replay_buffer: config.replay_buffer.clone(),
             rng_state: config.sim.seed.wrapping_add(0x517C_C1B7_2722_0A95),
@@ -630,55 +770,72 @@ impl GaussianMicrostructureTrainSession {
         self.driver.actor_critic()
     }
 
-    /// Number of training updates sampled from slices carrying each tag.
+    /// Number of training episodes sampled from slices carrying each tag.
     pub fn tag_sample_counts(&self) -> &BTreeMap<String, usize> {
         &self.tag_sample_counts
     }
 
-    /// Number of training updates sampled from slices for each pair symbol.
+    /// Number of training episodes sampled from slices for each pair symbol.
     pub fn symbol_sample_counts(&self) -> &BTreeMap<String, usize> {
         &self.symbol_sample_counts
     }
 
     pub fn train_step(&mut self) -> (TrainMetrics, MicrostructureStats) {
-        let mut sim = if let Some(buf) = &self.replay_buffer {
-            if let Some((slice, window_tape)) =
-                buf.sample_train_window(self.sim_config.episode_steps + 1, &mut self.rng_state)
-            {
-                *self
-                    .symbol_sample_counts
-                    .entry(slice.symbol.clone())
-                    .or_insert(0) += 1;
-                for tag in &slice.tags {
-                    *self.tag_sample_counts.entry(tag.clone()).or_insert(0) += 1;
-                }
-                MicrostructureSim::with_tape(self.sim_config.clone(), window_tape)
-            } else {
-                MicrostructureSim::new(self.sim_config.clone())
-            }
-        } else {
-            MicrostructureSim::new(self.sim_config.clone())
-        };
-        let _ = sim.reset();
+        let sim_config = &self.sim_config;
+        let horizon = self.horizon;
+        let risk_aversion = self.risk_aversion;
+        let episodes = self.episodes_per_update.max(1);
+        let replay_buffer = &self.replay_buffer;
+        let rng_state = &mut self.rng_state;
+        let symbol_sample_counts = &mut self.symbol_sample_counts;
+        let tag_sample_counts = &mut self.tag_sample_counts;
         let mut last_stats = MicrostructureStats::default();
 
-        let metrics = self.driver.train_step(
-            sim.ladder_observation(),
-            |current_obs, action| {
-                let _ = current_obs;
+        let metrics = self.driver.train_episodes(episodes, |ac, collector| {
+            let mut sim = if let Some(buf) = replay_buffer {
+                if let Some((slice, window_tape)) =
+                    buf.sample_train_window(sim_config.episode_steps + 1, rng_state)
+                {
+                    *symbol_sample_counts
+                        .entry(slice.symbol.clone())
+                        .or_insert(0) += 1;
+                    for tag in &slice.tags {
+                        *tag_sample_counts.entry(tag.clone()).or_insert(0) += 1;
+                    }
+                    MicrostructureSim::with_tape(sim_config.clone(), window_tape)
+                } else {
+                    MicrostructureSim::new(sim_config.clone())
+                }
+            } else {
+                let mut ep_cfg = sim_config.clone();
+                if ep_cfg.resample_episode_seeds {
+                    *rng_state = rng_state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1);
+                    ep_cfg.seed = *rng_state;
+                }
+                MicrostructureSim::new(ep_cfg)
+            };
+            let _ = sim.reset();
+            collector.append_episode(ac, sim.ladder_observation(), horizon, |_, action| {
                 let result = sim.step_target(action);
+                let penalty = inventory_risk_penalty_bps(
+                    sim.inventory(),
+                    sim.current_vol_ema_bps(),
+                    sim.ladder_spec().delta,
+                    risk_aversion,
+                );
+                let shaped_reward = result.reward - penalty;
                 if result.done {
                     last_stats = sim.finish_episode();
-                    let _ = sim.reset();
                 }
                 StepOutput {
                     next_observation: sim.ladder_observation(),
-                    reward: result.reward,
+                    reward: shaped_reward,
                     done: result.done,
                 }
-            },
-            0.0,
-        );
+            });
+        });
 
         self.update_count += 1;
         (metrics, last_stats)
@@ -716,6 +873,35 @@ impl GaussianMicrostructureTrainSession {
             &self.config_fingerprint,
         )
         .expect("save latest gaussian checkpoint + fingerprint");
+    }
+
+    /// Save the current weights as `best.safetensors` (+ fingerprint sidecar).
+    pub fn save_best_checkpoint(&self, checkpoint_dir: &Path) {
+        if is_retired_unit_lot_dir(checkpoint_dir) {
+            return;
+        }
+        std::fs::create_dir_all(checkpoint_dir).expect("create checkpoint dir");
+        let best = checkpoint_dir.join(BEST_CHECKPOINT);
+        save_checkpoint_with_fingerprint(
+            &self.driver.trainer.inner.vs,
+            &best,
+            &self.data_window,
+            &self.config_fingerprint,
+        )
+        .expect("save best gaussian checkpoint + fingerprint");
+    }
+
+    /// Restore `best.safetensors` into the active model weights if present.
+    pub fn load_best_checkpoint(&mut self, checkpoint_dir: &Path) -> Result<bool, String> {
+        if is_retired_unit_lot_dir(checkpoint_dir) {
+            return Ok(false);
+        }
+        let best = checkpoint_dir.join(BEST_CHECKPOINT);
+        if !best.exists() {
+            return Ok(false);
+        }
+        load_checkpoint(&mut self.driver.trainer.inner.vs, &best).map_err(|e| e.to_string())?;
+        Ok(true)
     }
 
     pub fn finalize_checkpoints(&self, checkpoint_dir: &Path) {
@@ -880,6 +1066,8 @@ mod tests {
             device: Device::Cpu,
             data_window: "test:gaussian".into(),
             replay_buffer: None,
+            episodes_per_update: 2,
+            risk_aversion: DEFAULT_INVENTORY_RISK_AVERSION,
         };
         let (metrics, eval, _) = run_gaussian_ladder_train(config);
         assert_eq!(metrics.len(), 2);
@@ -950,6 +1138,8 @@ mod tests {
             device: Device::Cpu,
             data_window: "test:gaussian-liquid".into(),
             replay_buffer: None,
+            episodes_per_update: 2,
+            risk_aversion: DEFAULT_INVENTORY_RISK_AVERSION,
         };
         let (metrics, eval, _) = run_gaussian_ladder_train(config);
         assert_eq!(metrics.len(), 2);
@@ -1007,6 +1197,8 @@ mod tests {
                 device: Device::Cpu,
                 data_window: "test:bs-stability".into(),
                 replay_buffer: Some(buf.clone()),
+                episodes_per_update: 4,
+                risk_aversion: DEFAULT_INVENTORY_RISK_AVERSION,
             };
             let mut session = GaussianMicrostructureTrainSession::new(&cfg);
             let mut max_loss = 0.0_f64;
@@ -1014,6 +1206,7 @@ mod tests {
                 let (m, _) = session.train_step();
                 assert!(m.policy_loss.is_finite(), "{arch:?} non-finite loss");
                 assert!(m.value_loss.is_finite(), "{arch:?} non-finite value_loss");
+                assert_eq!(m.steps_collected, sim.episode_steps * cfg.episodes_per_update);
                 max_loss = max_loss.max(m.policy_loss.abs());
             }
             // Previously exploded to 50,000–178,000 with raw MSE + unnormalized advantages.
@@ -1028,5 +1221,68 @@ mod tests {
                 eval.mean_abs_inventory
             );
         }
+    }
+
+    #[test]
+    fn inventory_risk_penalty_scales_quadratically_and_penalizes_high_vol() {
+        assert_eq!(inventory_risk_penalty_bps(1.0, 100.0, 50.0, 0.0), 0.0);
+        assert_eq!(inventory_risk_penalty_bps(0.0, 160.0, 400.0, 0.25), 0.0);
+        // Quadratic in q: q=0.5 pays 1/4 of q=1.0.
+        let p_full = inventory_risk_penalty_bps(1.0, 80.0, 50.0, 0.25);
+        let p_half = inventory_risk_penalty_bps(0.5, 80.0, 50.0, 0.25);
+        assert!((p_full - 20.0).abs() < 1e-5);
+        assert!((p_half - 5.0).abs() < 1e-5);
+        // Spread blowout floor applies even before vol_ema ramps up.
+        let p_spread = inventory_risk_penalty_bps(-1.0, 0.0, 400.0, 0.25);
+        assert!((p_spread - 25.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn best_checkpoint_save_and_restore_round_trips_exact_weights() {
+        let sim = MicrostructureConfig {
+            episode_steps: 8,
+            rung_count: 4,
+            ..Default::default()
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "trolly_gym_gaussian_best_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = GaussianMicrostructureTrainConfig {
+            sim: sim.clone(),
+            driver: GaussianTrainDriverConfig {
+                obs_dim: sim.ladder_obs_dim(),
+                horizon: 8,
+                rung_count: 4,
+                ..Default::default()
+            },
+            checkpoint_dir: Some(dir.clone()),
+            episodes_per_update: 2,
+            ..Default::default()
+        };
+        let mut session = GaussianMicrostructureTrainSession::new(&cfg);
+        let probe_obs = Tensor::zeros(&[1, sim.ladder_obs_dim()], (Kind::Float, Device::Cpu));
+        let action_before = {
+            let _g = tch::no_grad_guard();
+            session.actor_critic().mean_action(&probe_obs).double_value(&[])
+        };
+        session.save_best_checkpoint(&dir);
+        assert!(dir.join(BEST_CHECKPOINT).exists());
+
+        // Mutate weights with several updates, then verify load_best_checkpoint restores them.
+        for _ in 0..4 {
+            let _ = session.train_step();
+        }
+        assert!(session.load_best_checkpoint(&dir).unwrap());
+        let action_restored = {
+            let _g = tch::no_grad_guard();
+            session.actor_critic().mean_action(&probe_obs).double_value(&[])
+        };
+        assert!(
+            (action_before - action_restored).abs() < 1e-6,
+            "best checkpoint did not restore weights: {action_before} vs {action_restored}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

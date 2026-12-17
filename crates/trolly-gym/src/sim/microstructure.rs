@@ -452,6 +452,11 @@ impl MicrostructureSim {
         ladder_features_with_context(&self.ladder_spec(), self.inventory, &self.market_context).0
     }
 
+    /// Current rolling volatility estimate (`EMA(|ret_bps|)`) in basis points.
+    pub fn current_vol_ema_bps(&self) -> f32 {
+        self.market_context.vol_ema_bps()
+    }
+
     pub fn ladder_spec(&self) -> DepthLadderSpec {
         let mut spec = self.config.ladder_spec();
         if let Some(half_bps) = self.tape_half_spread_bps {

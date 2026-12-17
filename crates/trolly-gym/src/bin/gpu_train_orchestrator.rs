@@ -55,8 +55,8 @@ use trolly_gym::ticks::{
 use trolly_gym::train::checkpoint::LATEST_CHECKPOINT;
 use trolly_gym::train::{
     GaussianArchitecture, GaussianMicrostructureTrainConfig, GaussianMicrostructureTrainSession,
-    GaussianTrainDriverConfig, GAUSSIAN_LIQUID_ARCH, GAUSSIAN_MLP_ARCH,
-    RETIRED_UNIT_LOT_MICROSTRUCTURE,
+    GaussianTrainDriverConfig, DEFAULT_EPISODES_PER_UPDATE, DEFAULT_INVENTORY_RISK_AVERSION,
+    GAUSSIAN_LIQUID_ARCH, GAUSSIAN_MLP_ARCH, RETIRED_UNIT_LOT_MICROSTRUCTURE,
 };
 
 fn main() {
@@ -170,7 +170,10 @@ fn print_help() {
               TROLLY_TRAIN_DATA_MODE TROLLY_REPLAY_SYMBOL TROLLY_REPLAY_TAGS\n\
               TROLLY_REPLAY_TAG_WEIGHTS TROLLY_REPLAY_RECENT_TICKS\n\
               TROLLY_BENCHMARK_TAGS TROLLY_TRAIN_ON_BENCHMARKS\n\
-              TROLLY_ALLOW_SEED_IF_EMPTY"
+              TROLLY_ALLOW_SEED_IF_EMPTY TROLLY_MICROSTRUCTURE_ARCHS\n\
+              TROLLY_EPISODES_PER_UPDATE TROLLY_INVENTORY_RISK_AVERSION\n\
+              TROLLY_PLATEAU_PATIENCE TROLLY_PLATEAU_MIN_DELTA\n\
+              TROLLY_PLATEAU_WARMUP_SECS"
     );
 }
 
@@ -597,6 +600,45 @@ impl PlateauConfig {
     }
 }
 
+fn episodes_per_update_from_env() -> usize {
+    std::env::var("TROLLY_EPISODES_PER_UPDATE")
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|&n| n >= 1)
+        .unwrap_or(DEFAULT_EPISODES_PER_UPDATE)
+}
+
+fn inventory_risk_aversion_from_env() -> f32 {
+    std::env::var("TROLLY_INVENTORY_RISK_AVERSION")
+        .ok()
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(DEFAULT_INVENTORY_RISK_AVERSION)
+}
+
+/// Composite held-out validation score across tagged benchmark slices:
+/// `(score, mean_excess_bps, min_excess_bps)` where
+/// `score = mean_excess + 0.5 * min(0, min_excess)`.
+///
+/// Rewards strong average excess PnL while penalizing one-sided bang-bang
+/// policies that only profit on one tail by blowing up on the opposite tail.
+fn benchmark_validation_score(benchmarks: &[SliceBenchmarkResult]) -> Option<(f64, f64, f64)> {
+    if benchmarks.is_empty() {
+        return None;
+    }
+    let mean_excess = benchmarks
+        .iter()
+        .map(|b| f64::from(b.excess_reward))
+        .sum::<f64>()
+        / benchmarks.len() as f64;
+    let min_excess = benchmarks
+        .iter()
+        .map(|b| f64::from(b.excess_reward))
+        .fold(f64::INFINITY, f64::min);
+    let score = mean_excess + 0.5 * min_excess.min(0.0);
+    Some((score, mean_excess, min_excess))
+}
+
 fn train_microstructure(
     device: tch::Device,
     duration: Duration,
@@ -613,6 +655,8 @@ fn train_microstructure(
     let archs = selected_microstructure_archs();
     let per = duration / (archs.len().max(1) as u32);
     let plateau = PlateauConfig::from_env();
+    let episodes_per_update = episodes_per_update_from_env();
+    let risk_aversion = inventory_risk_aversion_from_env();
     let mut last_eval = String::from("n/a");
     let mut all_benchmarks: BTreeMap<String, Vec<SliceBenchmarkResult>> = BTreeMap::new();
     for (architecture, arch_name) in archs {
@@ -632,14 +676,18 @@ fn train_microstructure(
             device,
             data_window: prep.data_window.clone(),
             replay_buffer: Some(prep.buffer.clone()),
+            episodes_per_update,
+            risk_aversion,
             ..Default::default()
         };
         let mut session = GaussianMicrostructureTrainSession::resume_from(&out_dir, &config);
         println!(
-            "=== microstructure {arch_name} max={}s (ladder tanh-Gaussian; replay_slices={} benchmarks={} plateau_patience={} min_delta={:.4} warmup={}s; do not resume {}) ===",
+            "=== microstructure {arch_name} max={}s (ladder tanh-Gaussian; replay_slices={} benchmarks={} ep_per_update={} risk_aversion={:.3} plateau_patience={} min_delta={:.4} warmup={}s; do not resume {}) ===",
             per.as_secs(),
             prep.slices_count,
             prep.benchmarks_count,
+            episodes_per_update,
+            risk_aversion,
             plateau.patience,
             plateau.min_delta,
             plateau.warmup.as_secs(),
@@ -651,6 +699,9 @@ fn train_microstructure(
         let mut win_vloss_sum = 0.0_f64;
         let mut win_updates = 0usize;
         let mut best_loss = f64::INFINITY;
+        let mut best_bench_score = f64::NEG_INFINITY;
+        let mut best_updates = 0usize;
+        let mut has_best_checkpoint = false;
         let mut stale_windows = 0usize;
         while start.elapsed() < per {
             let (metrics, _stats) = session.train_step();
@@ -672,15 +723,47 @@ fn train_microstructure(
                 win_updates = 0;
 
                 let eval = session.evaluate_mean_action(&[1000, 1001, 1002]);
+                let ckpt_benchmarks = session.evaluate_benchmarks();
+                let bench_summary = benchmark_validation_score(&ckpt_benchmarks);
+
+                let loss_improved = mean_loss + plateau.min_delta < best_loss;
+                if loss_improved {
+                    best_loss = mean_loss;
+                }
+                let mut bench_improved = false;
+                let mut saved_best = false;
+                if let Some((score, _mean_ex, _min_ex)) = bench_summary {
+                    if !has_best_checkpoint || score > best_bench_score {
+                        bench_improved = !has_best_checkpoint || score > best_bench_score + 1.0;
+                        best_bench_score = score;
+                        best_updates = session.update_count;
+                        session.save_best_checkpoint(&out_dir);
+                        has_best_checkpoint = true;
+                        saved_best = true;
+                    }
+                } else if !has_best_checkpoint || loss_improved {
+                    best_updates = session.update_count;
+                    session.save_best_checkpoint(&out_dir);
+                    has_best_checkpoint = true;
+                    saved_best = true;
+                }
+
+                let bench_tag = match bench_summary {
+                    Some((score, mean_ex, min_ex)) => format!(
+                        " bench_score={score:.1} best_bench={best_bench_score:.1} bench_mean={mean_ex:.1} bench_min={min_ex:.1}{}",
+                        if saved_best { " [BEST]" } else { "" }
+                    ),
+                    None => if saved_best { " [BEST]".into() } else { String::new() },
+                };
+
                 if plateau.patience > 0 {
-                    if mean_loss + plateau.min_delta < best_loss {
-                        best_loss = mean_loss;
+                    if loss_improved || bench_improved {
                         stale_windows = 0;
                     } else if start.elapsed() >= plateau.warmup {
                         stale_windows += 1;
                     }
                     println!(
-                        "  checkpoint updates={} loss={:.4} vloss={:.4} best_loss={:.4} stale={}/{} mean_action={:.3} hold={:.3} mean_|q|={:.3} elapsed={:.1}s",
+                        "  checkpoint updates={} loss={:.4} vloss={:.4} best_loss={:.4} stale={}/{} mean_action={:.3} hold={:.3} mean_|q|={:.3}{} elapsed={:.1}s",
                         session.update_count,
                         mean_loss,
                         mean_vloss,
@@ -690,13 +773,15 @@ fn train_microstructure(
                         eval.mean_action_reward,
                         eval.hold_reward,
                         eval.mean_abs_inventory,
+                        bench_tag,
                         start.elapsed().as_secs_f64()
                     );
                     if stale_windows >= plateau.patience {
                         println!(
-                            "  plateau reached arch={arch_name} updates={} best_loss={:.4} window_loss={:.4} window_vloss={:.4} stale={}/{} elapsed={:.1}s",
+                            "  plateau reached arch={arch_name} updates={} best_loss={:.4} best_bench={:.1} window_loss={:.4} window_vloss={:.4} stale={}/{} elapsed={:.1}s",
                             session.update_count,
                             best_loss,
+                            best_bench_score,
                             mean_loss,
                             mean_vloss,
                             stale_windows,
@@ -707,27 +792,62 @@ fn train_microstructure(
                     }
                 } else {
                     println!(
-                        "  checkpoint updates={} loss={:.4} vloss={:.4} mean_action={:.3} hold={:.3} mean_|q|={:.3} elapsed={:.1}s",
+                        "  checkpoint updates={} loss={:.4} vloss={:.4} mean_action={:.3} hold={:.3} mean_|q|={:.3}{} elapsed={:.1}s",
                         session.update_count,
                         mean_loss,
                         mean_vloss,
                         eval.mean_action_reward,
                         eval.hold_reward,
                         eval.mean_abs_inventory,
+                        bench_tag,
                         start.elapsed().as_secs_f64()
                     );
                 }
             }
         }
+        // Check if the final weights beat our saved best checkpoint; otherwise restore best.safetensors.
+        let end_benchmarks = session.evaluate_benchmarks();
+        let end_score = benchmark_validation_score(&end_benchmarks);
+        let final_is_new_best = match end_score {
+            Some((score, _, _)) => !has_best_checkpoint || score >= best_bench_score,
+            None => !has_best_checkpoint,
+        };
+        if final_is_new_best {
+            if let Some((score, _, _)) = end_score {
+                best_bench_score = score;
+            }
+            best_updates = session.update_count;
+            session.save_best_checkpoint(&out_dir);
+        } else if has_best_checkpoint {
+            match session.load_best_checkpoint(&out_dir) {
+                Ok(true) => {
+                    println!(
+                        "  restored best.safetensors arch={arch_name} from updates={best_updates} best_bench={best_bench_score:.1} best_loss={best_loss:.4}"
+                    );
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    eprintln!("warn: failed to restore best.safetensors for {arch_name}: {err}");
+                }
+            }
+        }
         session.save_checkpoint(&out_dir, false);
+        session.finalize_checkpoints(&out_dir);
         let eval = session.evaluate_mean_action(&[1000, 1001, 1002]);
         last_eval = format!(
             "{:.3}/{:.3}",
             eval.mean_action_reward, eval.hold_reward
         );
+        let best_bench_note = if best_bench_score.is_finite() {
+            format!(" best_bench={best_bench_score:.1}")
+        } else {
+            String::new()
+        };
         println!(
-            "  done {arch_name} updates={} mean_action={:.3} vs hold={:.3} mean_|q|={:.3} elapsed={:.1}s",
+            "  done {arch_name} updates={} best_updates={}{} mean_action={:.3} vs hold={:.3} mean_|q|={:.3} elapsed={:.1}s",
             session.update_count,
+            best_updates,
+            best_bench_note,
             eval.mean_action_reward,
             eval.hold_reward,
             eval.mean_abs_inventory,
@@ -771,4 +891,35 @@ fn train_microstructure(
         serde_json::to_string(&all_benchmarks).unwrap_or_default()
     };
     Ok((last_eval, bench_json))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_bench(excess: f32) -> SliceBenchmarkResult {
+        SliceBenchmarkResult {
+            slice_id: "s".into(),
+            symbol: "SYNTHUSDT".into(),
+            tags: vec!["benchmark".into()],
+            ticks: 129,
+            mean_action_reward: excess,
+            hold_reward: 0.0,
+            excess_reward: excess,
+            mean_abs_inventory: 0.5,
+            trades: 10,
+            max_drawdown: 10.0,
+        }
+    }
+
+    #[test]
+    fn benchmark_validation_score_prefers_all_weather_over_one_sided_bang_bang() {
+        assert!(benchmark_validation_score(&[]).is_none());
+        let hold = benchmark_validation_score(&[mk_bench(0.0), mk_bench(0.0), mk_bench(0.0), mk_bench(0.0)]).unwrap().0;
+        let one_sided_long = benchmark_validation_score(&[mk_bench(6.0), mk_bench(195.0), mk_bench(958.0), mk_bench(-675.0)]).unwrap().0;
+        let all_weather = benchmark_validation_score(&[mk_bench(5.0), mk_bench(0.0), mk_bench(400.0), mk_bench(350.0)]).unwrap().0;
+        assert!((hold - 0.0).abs() < 1e-6);
+        assert!(one_sided_long < hold, "one-sided tail blowup must score below hold: {one_sided_long}");
+        assert!(all_weather > hold, "all-weather policy must beat hold: {all_weather}");
+    }
 }
