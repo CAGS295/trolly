@@ -36766,6 +36766,355 @@ async fn policy_demo_twenty_eighth_continued_tape_drains_dispatch_orders() {
 }
 
 #[tokio::test]
+async fn policy_demo_twenty_ninth_continued_tape_drains_dispatch_orders() {
+    let mut config = PolicyDemoConfig::new(DemoVenue::Spot, "BTCUSDT,ETHUSDT");
+    config.set_dispatch_symbol("ETHUSDT");
+    config.max_steps = 3;
+    config.window_frames = 1;
+    config.qty = "0.03".into();
+    config.execute_demo_orders = false;
+    config.client_order_id_prefix = "unit-spot-hop29".into();
+    config.captured_user_data_json = Some(format!(
+        "{}\n{}",
+        spot_execution_report_json("ETHUSDT", "unit-spot-hop30-spot-0000", 861, "BUY", "FILLED"),
+        spot_execution_report_json("ETHUSDT", "unit-spot-hop30-spot-0001", 862, "SELL", "FILLED"),
+    ));
+    config.continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"210.00","qty":"1.0"}],"asks":[{"price":"212.00","qty":"1.0"}],"update_id":9}"#
+            .into(),
+    );
+    config.continued_user_data_json = Some(spot_execution_report_json(
+        "ETHUSDT",
+        "unit-spot-hop30-spot-0002",
+        863,
+        "BUY",
+        "FILLED",
+    ));
+    config.second_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"211.00","qty":"1.0"}],"asks":[{"price":"213.00","qty":"1.0"}],"update_id":10}"#
+            .into(),
+    );
+    config.second_continued_user_data_json = Some(spot_execution_report_json(
+        "ETHUSDT",
+        "unit-spot-hop30-spot-0003",
+        864,
+        "SELL",
+        "FILLED",
+    ));
+    config.third_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"212.00","qty":"1.0"}],"asks":[{"price":"214.00","qty":"1.0"}],"update_id":11}"#
+            .into(),
+    );
+    config.third_continued_user_data_json = Some(spot_execution_report_json(
+        "ETHUSDT",
+        "unit-spot-hop30-spot-0004",
+        865,
+        "BUY",
+        "FILLED",
+    ));
+    config.fourth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"213.00","qty":"1.0"}],"asks":[{"price":"215.00","qty":"1.0"}],"update_id":12}"#
+            .into(),
+    );
+    config.fourth_continued_user_data_json = Some(spot_execution_report_json(
+        "ETHUSDT",
+        "unit-spot-hop30-spot-0005",
+        866,
+        "SELL",
+        "FILLED",
+    ));
+    config.fifth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"214.00","qty":"1.0"}],"asks":[{"price":"216.00","qty":"1.0"}],"update_id":13}"#
+            .into(),
+    );
+    config.fifth_continued_user_data_json = Some(spot_execution_report_json(
+        "ETHUSDT",
+        "unit-spot-hop30-spot-0006",
+        867,
+        "BUY",
+        "FILLED",
+    ));
+    config.sixth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"215.00","qty":"1.0"}],"asks":[{"price":"217.00","qty":"1.0"}],"update_id":14}"#
+            .into(),
+    );
+    config.sixth_continued_user_data_json = Some(spot_execution_report_json(
+        "ETHUSDT",
+        "unit-spot-hop30-spot-0007",
+        868,
+        "SELL",
+        "FILLED",
+    ));
+    config.seventh_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"216.00","qty":"1.0"}],"asks":[{"price":"218.00","qty":"1.0"}],"update_id":15}"#
+            .into(),
+    );
+    config.seventh_continued_user_data_json = Some(spot_execution_report_json(
+        "ETHUSDT",
+        "unit-spot-hop30-spot-0008",
+        869,
+        "BUY",
+        "FILLED",
+    ));
+    config.eighth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"217.00","qty":"1.0"}],"asks":[{"price":"219.00","qty":"1.0"}],"update_id":16}"#
+            .into(),
+    );
+    config.eighth_continued_user_data_json = Some(spot_execution_report_json(
+        "ETHUSDT",
+        "unit-spot-hop30-spot-0009",
+        870,
+        "SELL",
+        "FILLED",
+    ));
+    config.ninth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"218.00","qty":"1.0"}],"asks":[{"price":"220.00","qty":"1.0"}],"update_id":17}"#
+            .into(),
+    );
+    config.ninth_continued_user_data_json = Some(spot_execution_report_json(
+        "ETHUSDT",
+        "unit-spot-hop30-spot-0010",
+        871,
+        "BUY",
+        "FILLED",
+    ));
+    config.tenth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"219.00","qty":"1.0"}],"asks":[{"price":"221.00","qty":"1.0"}],"update_id":18}"#
+            .into(),
+    );
+    config.tenth_continued_user_data_json = Some(spot_execution_report_json(
+        "ETHUSDT",
+        "unit-spot-hop30-spot-0011",
+        872,
+        "SELL",
+        "FILLED",
+    ));
+    config.eleventh_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"220.00","qty":"1.0"}],"asks":[{"price":"222.00","qty":"1.0"}],"update_id":19}"#
+            .into(),
+    );
+    config.eleventh_continued_user_data_json = Some(spot_execution_report_json(
+        "ETHUSDT",
+        "unit-spot-hop30-spot-0012",
+        873,
+        "BUY",
+        "FILLED",
+    ));
+    config.twelfth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"221.00","qty":"1.0"}],"asks":[{"price":"223.00","qty":"1.0"}],"update_id":20}"#
+            .into(),
+    );
+    config.twelfth_continued_user_data_json = Some(spot_execution_report_json(
+        "ETHUSDT",
+        "unit-spot-hop30-spot-0013",
+        874,
+        "SELL",
+        "FILLED",
+    ));
+    config.thirteenth_continued_user_data_json = Some(spot_execution_report_json(
+        "ETHUSDT",
+        "unit-spot-hop30-spot-0014",
+        875,
+        "BUY",
+        "FILLED",
+    ));
+    config.thirteenth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"222.00","qty":"1.0"}],"asks":[{"price":"224.00","qty":"1.0"}],"update_id":21}"#
+            .into(),
+    );
+    config.fourteenth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"223.00","qty":"1.0"}],"asks":[{"price":"225.00","qty":"1.0"}],"update_id":22}"#
+            .into(),
+    );
+    config.fourteenth_continued_user_data_json = Some(spot_execution_report_json(
+        "ETHUSDT",
+        "unit-spot-hop30-spot-0015",
+        876,
+        "SELL",
+        "FILLED",
+    ));
+    config.fifteenth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"224.00","qty":"1.0"}],"asks":[{"price":"226.00","qty":"1.0"}],"update_id":23}"#
+            .into(),
+    );
+    config.fifteenth_continued_user_data_json = Some(spot_execution_report_json(
+        "ETHUSDT",
+        "unit-spot-hop30-spot-0016",
+        877,
+        "BUY",
+        "FILLED",
+    ));
+    config.sixteenth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"225.00","qty":"1.0"}],"asks":[{"price":"227.00","qty":"1.0"}],"update_id":24}"#
+            .into(),
+    );
+    config.sixteenth_continued_user_data_json = Some(spot_execution_report_json(
+        "ETHUSDT",
+        "unit-spot-hop30-spot-0017",
+        878,
+        "SELL",
+        "FILLED",
+    ));
+    config.seventeenth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"226.00","qty":"1.0"}],"asks":[{"price":"228.00","qty":"1.0"}],"update_id":25}"#
+            .into(),
+    );
+    config.eighteenth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"227.00","qty":"1.0"}],"asks":[{"price":"229.00","qty":"1.0"}],"update_id":26}"#
+            .into(),
+    );
+    config.nineteenth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"228.00","qty":"1.0"}],"asks":[{"price":"230.00","qty":"1.0"}],"update_id":27}"#
+            .into(),
+    );
+    config.twentieth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"229.00","qty":"1.0"}],"asks":[{"price":"231.00","qty":"1.0"}],"update_id":28}"#
+            .into(),
+    );
+    config.twenty_first_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"230.00","qty":"1.0"}],"asks":[{"price":"232.00","qty":"1.0"}],"update_id":29}"#
+            .into(),
+    );
+    config.twenty_second_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"231.00","qty":"1.0"}],"asks":[{"price":"233.00","qty":"1.0"}],"update_id":30}"#
+            .into(),
+    );
+    config.twenty_third_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"232.00","qty":"1.0"}],"asks":[{"price":"234.00","qty":"1.0"}],"update_id":31}"#
+            .into(),
+    );
+    config.twenty_fourth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"233.00","qty":"1.0"}],"asks":[{"price":"235.00","qty":"1.0"}],"update_id":32}"#
+            .into(),
+    );
+    config.twenty_fifth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"234.00","qty":"1.0"}],"asks":[{"price":"236.00","qty":"1.0"}],"update_id":33}"#
+            .into(),
+    );
+    config.twenty_sixth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"235.00","qty":"1.0"}],"asks":[{"price":"237.00","qty":"1.0"}],"update_id":34}"#
+            .into(),
+    );
+    config.twenty_seventh_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"236.00","qty":"1.0"}],"asks":[{"price":"238.00","qty":"1.0"}],"update_id":35}"#
+            .into(),
+    );
+    config.twenty_eighth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"237.00","qty":"1.0"}],"asks":[{"price":"239.00","qty":"1.0"}],"update_id":36}"#
+            .into(),
+    );
+    config.twenty_ninth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"238.00","qty":"1.0"}],"asks":[{"price":"240.00","qty":"1.0"}],"update_id":37}"#
+            .into(),
+    );
+    config.seventeenth_continued_user_data_json = Some(spot_execution_report_json(
+        "ETHUSDT",
+        "unit-spot-hop30-spot-0018",
+        879,
+        "BUY",
+        "FILLED",
+    ));
+    config.eighteenth_continued_user_data_json = Some(spot_execution_report_json(
+        "ETHUSDT",
+        "unit-spot-hop30-spot-0019",
+        880,
+        "SELL",
+        "FILLED",
+    ));
+    config.nineteenth_continued_user_data_json = Some(spot_execution_report_json(
+        "ETHUSDT",
+        "unit-spot-hop30-spot-0020",
+        881,
+        "BUY",
+        "FILLED",
+    ));
+    let policy = SequencePolicy::with_actions(vec![
+        Action::Hold,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+            Action::Sell,
+        Action::Buy,
+    ]);
+
+    let report =
+        run_spot_policy_demo_with_placer(config, &policy, "twenty-ninth-continue-drain", |_| async {
+            panic!("dry-run must not place")
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(report.steps, 3);
+    assert_eq!(report.continued_steps, 1);
+    assert_eq!(report.second_continued_steps, 1);
+    assert_eq!(report.third_continued_steps, 1);
+    assert_eq!(report.fourth_continued_steps, 1);
+    assert_eq!(report.fifth_continued_steps, 1);
+    assert_eq!(report.sixth_continued_steps, 1);
+    assert_eq!(report.seventh_continued_steps, 1);
+    assert_eq!(report.eighth_continued_steps, 1);
+    assert_eq!(report.ninth_continued_steps, 1);
+    assert_eq!(report.tenth_continued_steps, 1);
+    assert_eq!(report.eleventh_continued_steps, 1);
+    assert_eq!(report.twelfth_continued_steps, 1);
+    assert_eq!(report.thirteenth_continued_steps, 1);
+    assert_eq!(report.fourteenth_continued_steps, 1);
+    assert_eq!(report.fifteenth_continued_steps, 1);
+    assert_eq!(report.sixteenth_continued_steps, 1);
+    assert_eq!(report.seventeenth_continued_steps, 1);
+    assert_eq!(report.eighteenth_continued_steps, 1);
+    assert_eq!(report.nineteenth_continued_steps, 1);
+    assert_eq!(report.twentieth_continued_steps, 1);
+    assert_eq!(report.twenty_first_continued_steps, 1);
+    assert_eq!(report.twenty_second_continued_steps, 1);
+    assert_eq!(report.twenty_third_continued_steps, 1);
+    assert_eq!(report.twenty_fourth_continued_steps, 1);
+    assert_eq!(report.twenty_fifth_continued_steps, 1);
+    assert_eq!(report.twenty_sixth_continued_steps, 1);
+    assert_eq!(report.twenty_seventh_continued_steps, 1);
+    assert_eq!(report.twenty_eighth_continued_steps, 1);
+    assert_eq!(report.twenty_ninth_continued_steps, 1);
+    assert_eq!(report.placed_orders, 0);
+    assert_eq!(report.order_count(), 31);
+    let PolicyDemoOrders::Spot(orders) = &report.orders else {
+        panic!("expected spot orders");
+    };
+    assert_eq!(orders[30].symbol, "ETHUSDT");
+    assert_eq!(orders[30].quantity, "0.03");
+    assert_eq!(orders[30].side, SpotOrderSide::Buy);
+    assert_eq!(
+        orders[30].new_client_order_id.as_deref(),
+        Some("unit-spot-hop29-spot-0030")
+    );
+}
+
+#[tokio::test]
 async fn policy_demo_twenty_eighth_continued_tape_places_orders_when_guarded() {
     let mut config = PolicyDemoConfig::new(DemoVenue::Spot, "BTCUSDT,ETHUSDT");
     config.set_dispatch_symbol("ETHUSDT");
@@ -37095,6 +37444,362 @@ async fn policy_demo_twenty_eighth_continued_tape_places_orders_when_guarded() {
         Some("unit-spot-hop29p-spot-0029")
     );
     assert_eq!(orders[29].side, SpotOrderSide::Sell);
+}
+
+#[tokio::test]
+async fn policy_demo_twenty_ninth_continued_tape_places_orders_when_guarded() {
+    let mut config = PolicyDemoConfig::new(DemoVenue::Spot, "BTCUSDT,ETHUSDT");
+    config.set_dispatch_symbol("ETHUSDT");
+    config.max_steps = 3;
+    config.window_frames = 1;
+    config.qty = "0.03".into();
+    config.execute_demo_orders = true;
+    config.wait_for_user_data = true;
+    config.client_order_id_prefix = "unit-spot-hop30p".into();
+    config.continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"210.00","qty":"1.0"}],"asks":[{"price":"212.00","qty":"1.0"}],"update_id":9}"#
+            .into(),
+    );
+    config.second_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"211.00","qty":"1.0"}],"asks":[{"price":"213.00","qty":"1.0"}],"update_id":10}"#
+            .into(),
+    );
+    config.third_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"212.00","qty":"1.0"}],"asks":[{"price":"214.00","qty":"1.0"}],"update_id":11}"#
+            .into(),
+    );
+    config.fourth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"213.00","qty":"1.0"}],"asks":[{"price":"215.00","qty":"1.0"}],"update_id":12}"#
+            .into(),
+    );
+    config.fifth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"214.00","qty":"1.0"}],"asks":[{"price":"216.00","qty":"1.0"}],"update_id":13}"#
+            .into(),
+    );
+    config.sixth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"215.00","qty":"1.0"}],"asks":[{"price":"217.00","qty":"1.0"}],"update_id":14}"#
+            .into(),
+    );
+    config.seventh_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"216.00","qty":"1.0"}],"asks":[{"price":"218.00","qty":"1.0"}],"update_id":15}"#
+            .into(),
+    );
+    config.eighth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"217.00","qty":"1.0"}],"asks":[{"price":"219.00","qty":"1.0"}],"update_id":16}"#
+            .into(),
+    );
+    config.ninth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"218.00","qty":"1.0"}],"asks":[{"price":"220.00","qty":"1.0"}],"update_id":17}"#
+            .into(),
+    );
+    config.tenth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"219.00","qty":"1.0"}],"asks":[{"price":"221.00","qty":"1.0"}],"update_id":18}"#
+            .into(),
+    );
+    config.eleventh_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"220.00","qty":"1.0"}],"asks":[{"price":"222.00","qty":"1.0"}],"update_id":19}"#
+            .into(),
+    );
+    config.twelfth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"221.00","qty":"1.0"}],"asks":[{"price":"223.00","qty":"1.0"}],"update_id":20}"#
+            .into(),
+    );
+    config.thirteenth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"222.00","qty":"1.0"}],"asks":[{"price":"224.00","qty":"1.0"}],"update_id":21}"#
+            .into(),
+    );
+    config.fourteenth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"223.00","qty":"1.0"}],"asks":[{"price":"225.00","qty":"1.0"}],"update_id":22}"#
+            .into(),
+    );
+    config.fifteenth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"224.00","qty":"1.0"}],"asks":[{"price":"226.00","qty":"1.0"}],"update_id":23}"#
+            .into(),
+    );
+    config.sixteenth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"225.00","qty":"1.0"}],"asks":[{"price":"227.00","qty":"1.0"}],"update_id":24}"#
+            .into(),
+    );
+    config.seventeenth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"226.00","qty":"1.0"}],"asks":[{"price":"228.00","qty":"1.0"}],"update_id":25}"#
+            .into(),
+    );
+    config.eighteenth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"227.00","qty":"1.0"}],"asks":[{"price":"229.00","qty":"1.0"}],"update_id":26}"#
+            .into(),
+    );
+    config.nineteenth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"228.00","qty":"1.0"}],"asks":[{"price":"230.00","qty":"1.0"}],"update_id":27}"#
+            .into(),
+    );
+    config.twentieth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"229.00","qty":"1.0"}],"asks":[{"price":"231.00","qty":"1.0"}],"update_id":28}"#
+            .into(),
+    );
+    config.twenty_first_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"230.00","qty":"1.0"}],"asks":[{"price":"232.00","qty":"1.0"}],"update_id":29}"#
+            .into(),
+    );
+    config.twenty_second_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"231.00","qty":"1.0"}],"asks":[{"price":"233.00","qty":"1.0"}],"update_id":30}"#
+            .into(),
+    );
+    config.twenty_third_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"232.00","qty":"1.0"}],"asks":[{"price":"234.00","qty":"1.0"}],"update_id":31}"#
+            .into(),
+    );
+    config.twenty_fourth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"233.00","qty":"1.0"}],"asks":[{"price":"235.00","qty":"1.0"}],"update_id":32}"#
+            .into(),
+    );
+    config.twenty_fifth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"234.00","qty":"1.0"}],"asks":[{"price":"236.00","qty":"1.0"}],"update_id":33}"#
+            .into(),
+    );
+    config.twenty_sixth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"235.00","qty":"1.0"}],"asks":[{"price":"237.00","qty":"1.0"}],"update_id":34}"#
+            .into(),
+    );
+    config.twenty_seventh_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"236.00","qty":"1.0"}],"asks":[{"price":"238.00","qty":"1.0"}],"update_id":35}"#
+            .into(),
+    );
+    config.twenty_eighth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"237.00","qty":"1.0"}],"asks":[{"price":"239.00","qty":"1.0"}],"update_id":36}"#
+            .into(),
+    );
+    config.twenty_ninth_continued_depth_json = Some(
+        r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"238.00","qty":"1.0"}],"asks":[{"price":"240.00","qty":"1.0"}],"update_id":37}"#
+            .into(),
+    );
+    let policy = SequencePolicy::with_actions(vec![
+        Action::Hold,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+            Action::Sell,
+        Action::Buy,
+    ]);
+    let frames = policy_demo_user_data_messages_from_json(&format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        spot_execution_report_json("ETHUSDT", "unit-spot-hop30p-spot-0000", 881, "BUY", "FILLED"),
+        spot_execution_report_json(
+            "ETHUSDT",
+            "unit-spot-hop30p-spot-0001",
+            882,
+            "SELL",
+            "FILLED"
+        ),
+        spot_execution_report_json("ETHUSDT", "unit-spot-hop30p-spot-0002", 883, "BUY", "FILLED"),
+        spot_execution_report_json(
+            "ETHUSDT",
+            "unit-spot-hop30p-spot-0003",
+            884,
+            "SELL",
+            "FILLED"
+        ),
+        spot_execution_report_json("ETHUSDT", "unit-spot-hop30p-spot-0004", 885, "BUY", "FILLED"),
+        spot_execution_report_json(
+            "ETHUSDT",
+            "unit-spot-hop30p-spot-0005",
+            886,
+            "SELL",
+            "FILLED"
+        ),
+        spot_execution_report_json("ETHUSDT", "unit-spot-hop30p-spot-0006", 887, "BUY", "FILLED"),
+        spot_execution_report_json(
+            "ETHUSDT",
+            "unit-spot-hop30p-spot-0007",
+            888,
+            "SELL",
+            "FILLED"
+        ),
+        spot_execution_report_json("ETHUSDT", "unit-spot-hop30p-spot-0008", 889, "BUY", "FILLED"),
+        spot_execution_report_json(
+            "ETHUSDT",
+            "unit-spot-hop30p-spot-0009",
+            890,
+            "SELL",
+            "FILLED"
+        ),
+        spot_execution_report_json("ETHUSDT", "unit-spot-hop30p-spot-0010", 891, "BUY", "FILLED"),
+        spot_execution_report_json(
+            "ETHUSDT",
+            "unit-spot-hop30p-spot-0011",
+            892,
+            "SELL",
+            "FILLED"
+        ),
+        spot_execution_report_json("ETHUSDT", "unit-spot-hop30p-spot-0012", 893, "BUY", "FILLED"),
+        spot_execution_report_json(
+            "ETHUSDT",
+            "unit-spot-hop30p-spot-0013",
+            894,
+            "SELL",
+            "FILLED"
+        ),
+        spot_execution_report_json(
+            "ETHUSDT",
+            "unit-spot-hop30p-spot-0014",
+            895,
+            "BUY",
+            "FILLED"
+        ),
+        spot_execution_report_json(
+            "ETHUSDT",
+            "unit-spot-hop30p-spot-0015",
+            896,
+            "SELL",
+            "FILLED"
+        ),
+    ))
+    .unwrap();
+
+    let report = run_spot_policy_demo_with_live_user_data_source(
+        config,
+        &policy,
+        "twenty-ninth-continue-place",
+        |order| async move {
+            let client_order_id = order
+                .new_client_order_id
+                .clone()
+                .expect("client order id assigned before placement");
+            Ok(SpotPlaceOrderResponse {
+                symbol: order.symbol.clone(),
+                order_id: match client_order_id.as_str() {
+                    "unit-spot-hop30p-spot-0000" => 881,
+                    "unit-spot-hop30p-spot-0001" => 882,
+                    "unit-spot-hop30p-spot-0002" => 883,
+                    "unit-spot-hop30p-spot-0003" => 884,
+                    "unit-spot-hop30p-spot-0004" => 885,
+                    "unit-spot-hop30p-spot-0005" => 886,
+                    "unit-spot-hop30p-spot-0006" => 887,
+                    "unit-spot-hop30p-spot-0007" => 888,
+                    "unit-spot-hop30p-spot-0008" => 889,
+                    "unit-spot-hop30p-spot-0009" => 890,
+                    "unit-spot-hop30p-spot-0010" => 891,
+                    "unit-spot-hop30p-spot-0011" => 892,
+                    "unit-spot-hop30p-spot-0012" => 893,
+                    "unit-spot-hop30p-spot-0013" => 894,
+                    "unit-spot-hop30p-spot-0014" => 895,
+                    "unit-spot-hop30p-spot-0015" => 896,
+                    "unit-spot-hop30p-spot-0016" => 897,
+                    "unit-spot-hop30p-spot-0017" => 898,
+                    "unit-spot-hop30p-spot-0018" => 899,
+                    "unit-spot-hop30p-spot-0019" => 900,
+                    "unit-spot-hop30p-spot-0021" => 902,
+                    "unit-spot-hop30p-spot-0020" => 901,
+
+                    "unit-spot-hop30p-spot-0022" => 903,
+                    "unit-spot-hop30p-spot-0023" => 904,
+                    "unit-spot-hop30p-spot-0024" => 905,
+                    "unit-spot-hop30p-spot-0025" => 906,
+                    "unit-spot-hop30p-spot-0026" => 907,
+                    "unit-spot-hop30p-spot-0027" => 908,
+                    "unit-spot-hop30p-spot-0028" => 909,
+                    "unit-spot-hop30p-spot-0029" => 910,
+                    "unit-spot-hop30p-spot-0030" => 911,
+                    other => panic!("unexpected placed client order id {other}"),
+                },
+                client_order_id,
+                transact_time: 1,
+                price: "0.00000000".into(),
+                orig_qty: order.quantity.clone(),
+                executed_qty: order.quantity,
+                status: "NEW".into(),
+                side: order.side.as_str().into(),
+                order_type: order.order_type.as_str().into(),
+            })
+        },
+        frames,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(report.twelfth_continued_steps, 1);
+    assert_eq!(report.thirteenth_continued_steps, 1);
+    assert_eq!(report.fourteenth_continued_steps, 1);
+    assert_eq!(report.fifteenth_continued_steps, 1);
+    assert_eq!(report.sixteenth_continued_steps, 1);
+    assert_eq!(report.seventeenth_continued_steps, 1);
+    assert_eq!(report.eighteenth_continued_steps, 1);
+    assert_eq!(report.nineteenth_continued_steps, 1);
+    assert_eq!(report.twentieth_continued_steps, 1);
+    assert_eq!(report.twenty_first_continued_steps, 1);
+    assert_eq!(report.twenty_second_continued_steps, 1);
+    assert_eq!(report.twenty_third_continued_steps, 1);
+    assert_eq!(report.twenty_fourth_continued_steps, 1);
+    assert_eq!(report.twenty_fifth_continued_steps, 1);
+    assert_eq!(report.twenty_sixth_continued_steps, 1);
+    assert_eq!(report.twenty_seventh_continued_steps, 1);
+    assert_eq!(report.twenty_eighth_continued_steps, 1);
+    assert_eq!(report.twenty_ninth_continued_steps, 1);
+    assert_eq!(report.placed_orders, 31);
+    assert_eq!(report.order_count(), 31);
+    assert_eq!(report.receipts.len(), 31);
+    assert_eq!(
+        report.receipts[0].client_order_id,
+        "unit-spot-hop30p-spot-0000"
+    );
+    assert_eq!(
+        report.receipts[28].client_order_id,
+        "unit-spot-hop30p-spot-0028"
+    );
+    assert_eq!(report.receipts[28].side, "BUY");
+    assert_eq!(
+        report.receipts[29].client_order_id,
+        "unit-spot-hop30p-spot-0029"
+    );
+    assert_eq!(report.receipts[29].side, "SELL");
+    let PolicyDemoOrders::Spot(orders) = &report.orders else {
+        panic!("expected spot orders");
+    };
+    assert_eq!(
+        orders[28].new_client_order_id.as_deref(),
+        Some("unit-spot-hop30p-spot-0028")
+    );
+    assert_eq!(orders[28].side, SpotOrderSide::Buy);
+    assert_eq!(
+        orders[29].new_client_order_id.as_deref(),
+        Some("unit-spot-hop30p-spot-0029")
+    );
+    assert_eq!(orders[29].side, SpotOrderSide::Sell);
+    assert_eq!(
+        report.receipts[30].client_order_id,
+        "unit-spot-hop30p-spot-0030"
+    );
+    assert_eq!(report.receipts[30].side, "BUY");
+    assert_eq!(
+        orders[30].new_client_order_id.as_deref(),
+        Some("unit-spot-hop30p-spot-0030")
+    );
+    assert_eq!(orders[30].side, SpotOrderSide::Buy);
 }
 
 #[tokio::test]

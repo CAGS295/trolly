@@ -1471,6 +1471,10 @@ where
         }
     }
     continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
+    let extra29 = append_continued_spot_orders(&config, &mut rx, &mut report);
+    if let Some(credentials) = credentials.clone() {
+        place_continued_spot_demo_orders(credentials, extra29, &mut report).await?;
+    }
     Ok(report)
 }
 
@@ -2069,6 +2073,10 @@ where
             }
         }
         continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
+        let extra29 = append_continued_usdm_orders(&config, &mut rx, &mut report);
+        if let Some(credentials) = credentials.clone() {
+            place_continued_usdm_demo_orders(credentials, extra29, &mut report).await?;
+        }
         Ok(report)
     }
     .await;
@@ -2424,6 +2432,8 @@ where
     place_continued_spot_orders(&config, &mut place_order, extra28, &mut report).await?;
     finish_twenty_eighth_continued_user_data(&config, &mut env, &mut report)?;
     continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
+    let extra29 = append_continued_spot_orders(&config, &mut rx, &mut report);
+    place_continued_spot_orders(&config, &mut place_order, extra29, &mut report).await?;
     Ok(report)
 }
 
@@ -2555,6 +2565,8 @@ where
     place_continued_usdm_orders(&config, &mut place_order, extra28, &mut report).await?;
     finish_twenty_eighth_continued_user_data(&config, &mut env, &mut report)?;
     continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
+    let extra29 = append_continued_usdm_orders(&config, &mut rx, &mut report);
+    place_continued_usdm_orders(&config, &mut place_order, extra29, &mut report).await?;
     Ok(report)
 }
 
@@ -2809,6 +2821,8 @@ where
         merge_continued_reconciliations(&mut env, &mut report, messages);
     }
     continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
+    let extra29 = append_continued_spot_orders(&config, &mut rx, &mut report);
+    place_continued_spot_orders(&config, &mut place_order, extra29, &mut report).await?;
     Ok(report)
 }
 
@@ -3063,6 +3077,8 @@ where
         merge_continued_reconciliations(&mut env, &mut report, messages);
     }
     continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
+    let extra29 = append_continued_usdm_orders(&config, &mut rx, &mut report);
+    place_continued_usdm_orders(&config, &mut place_order, extra29, &mut report).await?;
     Ok(report)
 }
 
@@ -3480,6 +3496,8 @@ where
         merge_continued_reconciliation_rows(&mut env, &mut report, rows);
     }
     continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
+    let extra29 = append_continued_spot_orders(&config, &mut rx, &mut report);
+    place_continued_spot_orders(&config, &mut place_order, extra29, &mut report).await?;
     Ok(report)
 }
 
@@ -3896,6 +3914,8 @@ where
         merge_continued_reconciliation_rows(&mut env, &mut report, rows);
     }
     continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
+    let extra29 = append_continued_usdm_orders(&config, &mut rx, &mut report);
+    place_continued_usdm_orders(&config, &mut place_order, extra29, &mut report).await?;
     Ok(report)
 }
 

@@ -666,7 +666,11 @@ those receipts can match without `--twenty-eighth-continued-user-data-json`
 place (WP-223). After that twenty-ninth wait writes twenty-eighth-continued extra-symbol
 `FILLED` rows into the same Env, `--twenty-ninth-continued-depth-json` steps more
 injected depth so the next `act()` sees twenty-ninth-hop `q` / `position_for`
-(WP-224). Unset keeps the harness ending after the twenty-ninth wait.
+(WP-224). Buy/Sell from those twenty-ninth-continued steps drain onto the same
+`PolicyDemoReport.orders` with the next `newClientOrderId` values
+(WP-225). With `--execute-demo-orders` those thirtieth-hop requests go through
+the same guarded adapters; earlier receipts stay first (WP-226). Dry-run
+still records them without placing. Unset keeps the harness ending after the twenty-ninth wait.
 After that second wait
 writes continued-tape extra-symbol `FILLED` rows into the same Env,
 `--second-continued-depth-json` steps more injected depth so the next
@@ -1040,7 +1044,11 @@ those receipts can match without `--twenty-eighth-continued-user-data-json`
 place (WP-223). After that twenty-ninth wait writes twenty-eighth-continued extra-symbol
 `FILLED` rows into the same Env, `--twenty-ninth-continued-depth-json` steps more
 injected depth so the next `act()` sees twenty-ninth-hop `q` / `position_for`
-(WP-224). Unset keeps the harness ending after the twenty-ninth wait.
+(WP-224). Buy/Sell from those twenty-ninth-continued steps drain onto the same
+`PolicyDemoReport.orders` with the next `newClientOrderId` values
+(WP-225). With `--execute-demo-orders` those thirtieth-hop requests go through
+the same guarded adapters; earlier receipts stay first (WP-226). Dry-run
+still records them without placing. Unset keeps the harness ending after the twenty-ninth wait.
 Unset keeps the harness ending after the twenty-ninth wait when a later tape is
 absent. Primary-book fills stay on the policy-step
 inventory path so single-symbol reconcile is unchanged. Gaussian
@@ -1654,6 +1662,8 @@ twenty-eighth-continued-tape receipt reconcile via `--twenty-eighth-continued-us
 mock wait-for-user-data after twenty-eighth-continued-tape placement (WP-222),
 live-socket wait after twenty-eighth-continued-tape demo placement (WP-223),
 Env step after twenty-eighth-continued-tape live/mock fills using twenty-ninth-hop `q` (WP-224),
+twenty-ninth-continued-tape `Action::dispatch` drained onto the report (WP-225),
+guarded placement of twenty-ninth-continued-tape orders (WP-226),
 the guard refusal, live wait option guards,
 mock placement receipts, mocked frame-source reconciliation, and captured
 receipt-to-user-stream reconciliation without live network or keys.
