@@ -47,6 +47,11 @@ if branch not in ("?", expected):
         f"warn: host_branch={branch} != {expected} — cloud train.env on ship "
         "branch may not apply until pop-os checks out with upstream set"
     )
+if str(exit_code) == "1" and "plateau" in str(mode):
+    lines.append(
+        "note: exit=1 with plateau mode often means loss-plateau early stop "
+        "(progress.json written) — verify metrics.log for ClickHouse/GPU errors"
+    )
 bench = extra.get("benchmark_results") or {}
 if isinstance(bench, dict) and bench:
     parts = []
