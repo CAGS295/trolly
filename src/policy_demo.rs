@@ -324,6 +324,12 @@ pub struct PolicyDemoConfig {
     pub twenty_eighth_continued_depth_json: Option<String>,
     /// Pre-parsed twenty-eighth-hop depth frames (tests / injectable tape).
     pub twenty_eighth_continued_depth_messages: Option<Vec<Message>>,
+    /// Injected depth frames stepped after twenty-eighth-continued-tape live/mock fills.
+    /// Same envelope as `--twenty-eighth-continued-depth-json`. Unset keeps the harness
+    /// ending after the twenty-ninth wait (WP-223).
+    pub twenty_ninth_continued_depth_json: Option<String>,
+    /// Pre-parsed twenty-ninth-hop depth frames (tests / injectable tape).
+    pub twenty_ninth_continued_depth_messages: Option<Vec<Message>>,
     /// Captured user-data JSON/NDJSON matched after twenty-second-continued-tape placement.
     /// Same envelope as `--twenty-first-continued-user-data-json`. Unset keeps first-tape,
     /// first-continue, second-continue, third-continue, fourth-continue,
@@ -587,6 +593,8 @@ impl PolicyDemoConfig {
             twenty_seventh_continued_depth_messages: None,
             twenty_eighth_continued_depth_json: None,
             twenty_eighth_continued_depth_messages: None,
+            twenty_ninth_continued_depth_json: None,
+            twenty_ninth_continued_depth_messages: None,
             twenty_second_continued_user_data_json: None,
             twenty_third_continued_user_data_json: None,
             twenty_fourth_continued_user_data_json: None,
@@ -791,6 +799,10 @@ pub struct PolicyDemoReport {
     pub twenty_eighth_continued_steps: usize,
     /// Observation the twenty-eighth continued tape handed `PolicyProvider::act`.
     pub twenty_eighth_continued_observation: Vec<f32>,
+    /// Env steps taken after twenty-eighth-continued-tape live/mock fills (WP-224).
+    pub twenty_ninth_continued_steps: usize,
+    /// Observation the twenty-ninth continued tape handed `PolicyProvider::act`.
+    pub twenty_ninth_continued_observation: Vec<f32>,
     pub orders: PolicyDemoOrders,
 }
 
@@ -1085,6 +1097,8 @@ where
         twenty_seventh_continued_observation: Vec::new(),
         twenty_eighth_continued_steps: 0,
         twenty_eighth_continued_observation: Vec::new(),
+        twenty_ninth_continued_steps: 0,
+        twenty_ninth_continued_observation: Vec::new(),
         orders: PolicyDemoOrders::Spot(orders),
     };
 
@@ -1456,6 +1470,7 @@ where
             merge_continued_reconciliation_rows(&mut env, &mut report, rows);
         }
     }
+    continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
     Ok(report)
 }
 
@@ -1564,6 +1579,8 @@ where
         twenty_seventh_continued_observation: Vec::new(),
         twenty_eighth_continued_steps: 0,
         twenty_eighth_continued_observation: Vec::new(),
+        twenty_ninth_continued_steps: 0,
+        twenty_ninth_continued_observation: Vec::new(),
         orders: PolicyDemoOrders::Usdm(orders),
     };
 
@@ -2051,6 +2068,7 @@ where
                 merge_continued_reconciliation_rows(&mut env, &mut report, rows);
             }
         }
+        continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
         Ok(report)
     }
     .await;
@@ -2162,6 +2180,8 @@ where
         twenty_seventh_continued_observation: Vec::new(),
         twenty_eighth_continued_steps: 0,
         twenty_eighth_continued_observation: Vec::new(),
+        twenty_ninth_continued_steps: 0,
+        twenty_ninth_continued_observation: Vec::new(),
         orders: PolicyDemoOrders::Spot(orders),
     };
     Ok((config, env, rx, report))
@@ -2269,6 +2289,8 @@ where
         twenty_seventh_continued_observation: Vec::new(),
         twenty_eighth_continued_steps: 0,
         twenty_eighth_continued_observation: Vec::new(),
+        twenty_ninth_continued_steps: 0,
+        twenty_ninth_continued_observation: Vec::new(),
         orders: PolicyDemoOrders::Usdm(orders),
     };
     Ok((config, env, rx, report))
@@ -2401,6 +2423,7 @@ where
     let extra28 = append_continued_spot_orders(&config, &mut rx, &mut report);
     place_continued_spot_orders(&config, &mut place_order, extra28, &mut report).await?;
     finish_twenty_eighth_continued_user_data(&config, &mut env, &mut report)?;
+    continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
     Ok(report)
 }
 
@@ -2531,6 +2554,7 @@ where
     let extra28 = append_continued_usdm_orders(&config, &mut rx, &mut report);
     place_continued_usdm_orders(&config, &mut place_order, extra28, &mut report).await?;
     finish_twenty_eighth_continued_user_data(&config, &mut env, &mut report)?;
+    continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
     Ok(report)
 }
 
@@ -2784,6 +2808,7 @@ where
         let messages = user_data_messages(&report).await?;
         merge_continued_reconciliations(&mut env, &mut report, messages);
     }
+    continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
     Ok(report)
 }
 
@@ -3037,6 +3062,7 @@ where
         let messages = user_data_messages(&report).await?;
         merge_continued_reconciliations(&mut env, &mut report, messages);
     }
+    continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
     Ok(report)
 }
 
@@ -3088,7 +3114,8 @@ where
 /// steps the same Env after the twenty-fifth wait (WP-200). `--twenty-sixth-continued-depth-json`
 /// steps the same Env after the twenty-sixth wait (WP-206). `--twenty-seventh-continued-depth-json`
 /// steps the same Env after the twenty-seventh wait (WP-212). `--twenty-eighth-continued-depth-json`
-/// steps the same Env after the twenty-eighth wait (WP-218).
+/// steps the same Env after the twenty-eighth wait (WP-218). `--twenty-ninth-continued-depth-json`
+/// steps the same Env after the twenty-ninth wait (WP-224).
 #[doc(hidden)]
 pub async fn run_spot_policy_demo_with_live_user_data_source<P, F, Fut>(
     config: PolicyDemoConfig,
@@ -3452,6 +3479,7 @@ where
         .await?;
         merge_continued_reconciliation_rows(&mut env, &mut report, rows);
     }
+    continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
     Ok(report)
 }
 
@@ -3502,7 +3530,8 @@ where
 /// steps the same Env after the twenty-fifth wait (WP-200). `--twenty-sixth-continued-depth-json`
 /// steps the same Env after the twenty-sixth wait (WP-206). `--twenty-seventh-continued-depth-json`
 /// steps the same Env after the twenty-seventh wait (WP-212). `--twenty-eighth-continued-depth-json`
-/// steps the same Env after the twenty-eighth wait (WP-218).
+/// steps the same Env after the twenty-eighth wait (WP-218). `--twenty-ninth-continued-depth-json`
+/// steps the same Env after the twenty-ninth wait (WP-224).
 #[doc(hidden)]
 pub async fn run_usdm_policy_demo_with_live_user_data_source<P, F, Fut>(
     config: PolicyDemoConfig,
@@ -3866,6 +3895,7 @@ where
         .await?;
         merge_continued_reconciliation_rows(&mut env, &mut report, rows);
     }
+    continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
     Ok(report)
 }
 
@@ -5466,6 +5496,35 @@ where
     Ok(())
 }
 
+fn continue_policy_demo_after_twenty_ninth_fills<E, P>(
+    config: &PolicyDemoConfig,
+    env: &mut Env<E>,
+    policy: &P,
+    report: &mut PolicyDemoReport,
+) -> Result<(), PolicyDemoError>
+where
+    E: trolly_strategy::StreamEgress,
+    E::Error: fmt::Debug,
+    P: PolicyProvider + ?Sized,
+{
+    let messages = twenty_ninth_continued_depth_messages_for_config(config)?;
+    if messages.is_empty() {
+        return Ok(());
+    }
+    env.allow_more_steps(messages.len() as u64);
+    let steps = if let Some(symbol) = &config.dispatch_symbol {
+        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
+        run_offline_policy_harness(env, &pinned, messages)
+    } else {
+        run_offline_policy_harness(env, policy, messages)
+    }
+    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
+    report.twenty_ninth_continued_steps = steps.len();
+    report.twenty_ninth_continued_observation = env.last_observation().to_vec();
+    report.extra_symbol_inventory = extra_symbol_positions(env, report);
+    Ok(())
+}
+
 fn continue_policy_demo_after_twenty_seventh_fills<E, P>(
     config: &PolicyDemoConfig,
     env: &mut Env<E>,
@@ -6202,6 +6261,32 @@ fn twenty_eighth_continued_depth_messages_for_config(
         if messages.is_empty() {
             return Err(PolicyDemoError::DepthInput(
                 "twenty-eighth continued depth source returned no frames".into(),
+            ));
+        }
+        return Ok(messages.clone());
+    }
+    Ok(Vec::new())
+}
+
+fn twenty_ninth_continued_depth_messages_for_config(
+    config: &PolicyDemoConfig,
+) -> Result<Vec<Message>, PolicyDemoError> {
+    if let Some(input) = &config.twenty_ninth_continued_depth_json {
+        let trimmed = input.trim();
+        if !trimmed.is_empty() {
+            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
+            if messages.is_empty() {
+                return Err(PolicyDemoError::DepthInput(
+                    "twenty-ninth continued depth JSON contained no usable frames".into(),
+                ));
+            }
+            return Ok(messages);
+        }
+    }
+    if let Some(messages) = &config.twenty_ninth_continued_depth_messages {
+        if messages.is_empty() {
+            return Err(PolicyDemoError::DepthInput(
+                "twenty-ninth continued depth source returned no frames".into(),
             ));
         }
         return Ok(messages.clone());
