@@ -127,6 +127,31 @@ impl GaussianActorCritic {
         let entropy = 0.5 * (1.0 + std::f64::consts::LN_2 + std::f64::consts::PI.ln()) + &log_std;
         (log_prob, entropy)
     }
+
+    /// Single-pass sequence evaluation over `[E, T, obs_dim]` and `[E, T]`:
+    /// returns `(log_probs [E, T], entropy [E, T], mu [E, T], values [E, T])`.
+    pub fn evaluate_sequence(
+        &self,
+        obs_seq: &Tensor,
+        actions_seq: &Tensor,
+    ) -> (Tensor, Tensor, Tensor, Tensor) {
+        let sizes = obs_seq.size();
+        let e = sizes[0];
+        let t = sizes[1];
+        let d = sizes[2];
+        let flat_obs = obs_seq.reshape(&[e * t, d]);
+        let flat_act = actions_seq.reshape(&[e * t]).clamp(-0.999_999, 0.999_999);
+        let (mu, log_std, values) = self.forward(&flat_obs);
+        let pre_tanh = atanh(&flat_act);
+        let log_prob = gaussian_log_prob(&pre_tanh, &mu, &log_std) - tanh_jacobian(&pre_tanh);
+        let entropy = 0.5 * (1.0 + std::f64::consts::LN_2 + std::f64::consts::PI.ln()) + &log_std;
+        (
+            log_prob.reshape(&[e, t]),
+            entropy.reshape(&[e, t]),
+            mu.reshape(&[e, t]),
+            values.reshape(&[e, t]),
+        )
+    }
 }
 
 pub(crate) fn gaussian_log_prob(sample: &Tensor, mu: &Tensor, log_std: &Tensor) -> Tensor {

@@ -22,6 +22,6 @@ pub use actor_critic::ActorCritic;
 pub use config::{ActorCriticArchitecture, PpoConfig, WolfPpoConfig};
 pub use gaussian_actor_critic::GaussianActorCritic;
 pub use lnn_actor_critic::LiquidActorCritic;
-pub use rung_liquid::RungLiquidGaussian;
+pub use rung_liquid::{RungLiquidGaussian, TemporalLiquidGaussian, TemporalLiquidState};
 pub use ppo::{PpoTrainer, RolloutBatch};
 pub use wolf_ppo::WolfPpoTrainer;

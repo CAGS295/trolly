@@ -395,6 +395,7 @@ impl PolicyProvider for CheckpointPolicy {
 pub struct GaussianCheckpointPolicy {
     _vs: tch::nn::VarStore,
     model: crate::train::GaussianPolicy,
+    state: std::sync::Mutex<Option<crate::ppo::TemporalLiquidState>>,
     obs_dim: i64,
     hold_deadzone: f32,
 }
@@ -451,12 +452,21 @@ impl GaussianCheckpointPolicy {
         };
         crate::train::load_checkpoint(&mut vs, &path)
             .map_err(|err| format!("load gaussian checkpoint {}: {err}", path.display()))?;
+        let initial_state = model.init_state(1);
         Ok(Self {
             _vs: vs,
             model,
+            state: std::sync::Mutex::new(initial_state),
             obs_dim,
             hold_deadzone,
         })
+    }
+
+    /// Reset any recurrent temporal-liquid hidden state (e.g. on session restart).
+    pub fn reset_state(&self) {
+        if let Ok(mut guard) = self.state.lock() {
+            *guard = self.model.init_state(1);
+        }
     }
 }
 
@@ -479,9 +489,14 @@ impl PolicyProvider for GaussianCheckpointPolicy {
         }
         let input = tch::Tensor::from_slice(&padded).view([1, self.obs_dim]);
         let _guard = tch::no_grad_guard();
-        let target = crate::sim::clamp_inventory_target(
-            self.model.mean_action(&input).double_value(&[]) as f32,
-        );
+        let target = if let Ok(mut st) = self.state.lock() {
+            let (a, next) = self.model.mean_action_step(&input, st.as_ref());
+            *st = next;
+            a.double_value(&[]) as f32
+        } else {
+            self.model.mean_action(&input).double_value(&[]) as f32
+        };
+        let target = crate::sim::clamp_inventory_target(target);
         Action::quantize_inventory(target, self.hold_deadzone)
     }
 }

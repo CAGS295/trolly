@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use tch::{nn, nn::OptimizerConfig, Device, Kind, Tensor};
 
 use crate::ppo::{
-    GaussianActorCritic, PpoConfig, RolloutBatch, RungLiquidGaussian, WolfPpoConfig,
+    GaussianActorCritic, PpoConfig, RolloutBatch, RungLiquidGaussian, TemporalLiquidState,
+    WolfPpoConfig,
 };
 use crate::replay::{SliceBenchmarkResult, TickSliceReplayBuffer};
 use crate::sim::{
@@ -130,10 +131,35 @@ impl GaussianPolicy {
         }
     }
 
+    pub fn is_recurrent(&self) -> bool {
+        matches!(self, Self::LiquidRungs(_))
+    }
+
+    pub fn init_state(&self, batch: i64) -> Option<TemporalLiquidState> {
+        match self {
+            Self::Mlp(_) => None,
+            Self::LiquidRungs(m) => Some(m.init_state(batch)),
+        }
+    }
+
     pub fn mean_action(&self, obs: &Tensor) -> Tensor {
         match self {
             Self::Mlp(m) => m.mean_action(obs),
             Self::LiquidRungs(m) => m.mean_action(obs),
+        }
+    }
+
+    pub fn mean_action_step(
+        &self,
+        obs: &Tensor,
+        state: Option<&TemporalLiquidState>,
+    ) -> (Tensor, Option<TemporalLiquidState>) {
+        match self {
+            Self::Mlp(m) => (m.mean_action(obs), None),
+            Self::LiquidRungs(m) => {
+                let (action, next) = m.mean_action_step(obs, state);
+                (action, Some(next))
+            }
         }
     }
 
@@ -144,10 +170,38 @@ impl GaussianPolicy {
         }
     }
 
+    pub fn action_and_log_prob_step(
+        &self,
+        obs: &Tensor,
+        state: Option<&TemporalLiquidState>,
+    ) -> (Tensor, Tensor, Tensor, Option<TemporalLiquidState>) {
+        match self {
+            Self::Mlp(m) => {
+                let (a, lp, v) = m.action_and_log_prob(obs);
+                (a, lp, v, None)
+            }
+            Self::LiquidRungs(m) => {
+                let (a, lp, v, next) = m.action_and_log_prob_step(obs, state);
+                (a, lp, v, Some(next))
+            }
+        }
+    }
+
     pub fn evaluate_actions(&self, obs: &Tensor, actions: &Tensor) -> (Tensor, Tensor) {
         match self {
             Self::Mlp(m) => m.evaluate_actions(obs, actions),
             Self::LiquidRungs(m) => m.evaluate_actions(obs, actions),
+        }
+    }
+
+    pub fn evaluate_sequence(
+        &self,
+        obs_seq: &Tensor,
+        actions_seq: &Tensor,
+    ) -> (Tensor, Tensor, Tensor, Tensor) {
+        match self {
+            Self::Mlp(m) => m.evaluate_sequence(obs_seq, actions_seq),
+            Self::LiquidRungs(m) => m.evaluate_sequence(obs_seq, actions_seq),
         }
     }
 
@@ -157,6 +211,18 @@ impl GaussianPolicy {
             Self::LiquidRungs(m) => m.forward(obs),
         }
     }
+}
+
+/// Padded episode-sequence PPO batch (`[E, T_max, ...]`) with a valid-step mask
+/// (`1.0` for real steps, `0.0` for trailing padding) for exact recurrent BPTT
+/// and single-pass MLP sequence updates.
+pub struct GaussianSequenceBatch {
+    pub observations: Tensor,
+    pub actions: Tensor,
+    pub old_log_probs: Tensor,
+    pub returns: Tensor,
+    pub advantages: Tensor,
+    pub mask: Tensor,
 }
 
 /// `true` when `path` is under the retired unit-lot fossil tree.
@@ -212,6 +278,7 @@ impl GaussianRolloutCollector {
         self.transitions.clear();
         let obs_dim = initial_obs.len() as i64;
         let mut current_obs = initial_obs;
+        let mut state = actor_critic.init_state(1);
 
         for _ in 0..self.horizon {
             let obs_t = Tensor::from_slice(&current_obs)
@@ -219,9 +286,9 @@ impl GaussianRolloutCollector {
                 .to_kind(Kind::Float)
                 .to_device(actor_critic.device());
 
-            let (action, log_prob, value_t) = {
+            let (action, log_prob, value_t, next_state) = {
                 let _no_grad = tch::no_grad_guard();
-                actor_critic.action_and_log_prob(&obs_t)
+                actor_critic.action_and_log_prob_step(&obs_t, state.as_ref())
             };
 
             let action_f = clamp_inventory_target(action.double_value(&[]) as f32);
@@ -238,6 +305,12 @@ impl GaussianRolloutCollector {
                 done: out.done,
             });
 
+            state = if out.done {
+                actor_critic.init_state(1)
+            } else {
+                next_state
+            };
+
             current_obs = out.next_observation;
             if current_obs.len() != obs_dim as usize {
                 current_obs = vec![0.0_f32; obs_dim as usize];
@@ -246,10 +319,10 @@ impl GaussianRolloutCollector {
     }
 
     /// Append one complete episode (up to `max_steps`, stopping early on `done`)
-    /// into the current rollout buffer.
+    /// into the current rollout buffer, carrying recurrent hidden state across ticks.
     ///
-    /// Marks the final transition of the episode `done = true` so GAE resets
-    /// cleanly across episode boundaries in multi-episode batches.
+    /// Marks the final transition of the episode `done = true` so GAE and BPTT
+    /// reset cleanly across episode boundaries in multi-episode batches.
     pub fn append_episode<F>(
         &mut self,
         actor_critic: &GaussianPolicy,
@@ -263,6 +336,7 @@ impl GaussianRolloutCollector {
         let steps_cap = max_steps.max(1);
         let obs_dim = initial_obs.len();
         let mut current_obs = initial_obs;
+        let mut state = actor_critic.init_state(1);
         let mut collected = 0usize;
 
         for step_idx in 0..steps_cap {
@@ -271,9 +345,9 @@ impl GaussianRolloutCollector {
                 .to_kind(Kind::Float)
                 .to_device(actor_critic.device());
 
-            let (action, log_prob, value_t) = {
+            let (action, log_prob, value_t, next_state) = {
                 let _no_grad = tch::no_grad_guard();
-                actor_critic.action_and_log_prob(&obs_t)
+                actor_critic.action_and_log_prob_step(&obs_t, state.as_ref())
             };
 
             let action_f = clamp_inventory_target(action.double_value(&[]) as f32);
@@ -294,12 +368,104 @@ impl GaussianRolloutCollector {
             if out.done {
                 break;
             }
+            state = next_state;
             current_obs = out.next_observation;
             if current_obs.len() != obs_dim {
                 current_obs = vec![0.0_f32; obs_dim];
             }
         }
         collected
+    }
+
+    /// Pack collected transitions into padded `[E, T_max, ...]` episode sequences
+    /// with per-episode GAE and a `[E, T_max]` valid-step mask for recurrent BPTT.
+    pub fn into_sequence_batch_on(
+        &self,
+        bootstrap_value: f32,
+        device: Device,
+    ) -> GaussianSequenceBatch {
+        let total = self.transitions.len();
+        assert!(total > 0, "GaussianRolloutCollector: no transitions collected");
+
+        let obs_dim = self.transitions[0].observation.len();
+        let mut episodes: Vec<&[ContinuousOnPolicyTransition]> = Vec::new();
+        let mut start = 0usize;
+        for (i, tr) in self.transitions.iter().enumerate() {
+            if tr.done || i + 1 == total {
+                episodes.push(&self.transitions[start..=i]);
+                start = i + 1;
+            }
+        }
+
+        let num_ep = episodes.len();
+        let max_len = episodes.iter().map(|ep| ep.len()).max().unwrap_or(1);
+
+        let mut obs_buf = vec![0.0_f32; num_ep * max_len * obs_dim];
+        let mut act_buf = vec![0.0_f32; num_ep * max_len];
+        let mut lp_buf = vec![0.0_f32; num_ep * max_len];
+        let mut ret_buf = vec![0.0_f32; num_ep * max_len];
+        let mut adv_buf = vec![0.0_f32; num_ep * max_len];
+        let mut mask_buf = vec![0.0_f32; num_ep * max_len];
+
+        for (e, ep) in episodes.iter().enumerate() {
+            let shims: Vec<OnPolicyTransition> = ep
+                .iter()
+                .map(|tr| OnPolicyTransition {
+                    observation: tr.observation.clone(),
+                    action: 0,
+                    log_prob: tr.log_prob,
+                    value: tr.value,
+                    reward: tr.reward,
+                    done: tr.done,
+                })
+                .collect();
+            let ep_boot = if ep.last().is_some_and(|tr| tr.done) {
+                0.0
+            } else {
+                bootstrap_value
+            };
+            let (returns, advantages) = compute_gae(&shims, ep_boot, self.gamma, self.gae_lambda);
+
+            for (t, tr) in ep.iter().enumerate() {
+                let idx = e * max_len + t;
+                let obs_off = idx * obs_dim;
+                obs_buf[obs_off..obs_off + obs_dim].copy_from_slice(&tr.observation);
+                act_buf[idx] = tr.action;
+                lp_buf[idx] = tr.log_prob;
+                ret_buf[idx] = returns[t];
+                adv_buf[idx] = advantages[t];
+                mask_buf[idx] = 1.0;
+            }
+        }
+
+        let e_i64 = num_ep as i64;
+        let t_i64 = max_len as i64;
+        GaussianSequenceBatch {
+            observations: Tensor::from_slice(&obs_buf)
+                .reshape(&[e_i64, t_i64, obs_dim as i64])
+                .to_kind(Kind::Float)
+                .to_device(device),
+            actions: Tensor::from_slice(&act_buf)
+                .reshape(&[e_i64, t_i64])
+                .to_kind(Kind::Float)
+                .to_device(device),
+            old_log_probs: Tensor::from_slice(&lp_buf)
+                .reshape(&[e_i64, t_i64])
+                .to_kind(Kind::Float)
+                .to_device(device),
+            returns: Tensor::from_slice(&ret_buf)
+                .reshape(&[e_i64, t_i64])
+                .to_kind(Kind::Float)
+                .to_device(device),
+            advantages: Tensor::from_slice(&adv_buf)
+                .reshape(&[e_i64, t_i64])
+                .to_kind(Kind::Float)
+                .to_device(device),
+            mask: Tensor::from_slice(&mask_buf)
+                .reshape(&[e_i64, t_i64])
+                .to_kind(Kind::Float)
+                .to_device(device),
+        }
     }
 
     pub fn into_batch_on(&self, bootstrap_value: f32, device: Device) -> RolloutBatch {
@@ -444,6 +610,52 @@ impl GaussianPpoTrainer {
         }
         total_loss / self.config.ppo_epochs as f64
     }
+
+    /// Single-pass masked episode-sequence PPO update (`[E, T_max]`), supporting
+    /// exact full-episode BPTT for temporal CfC liquid policies and fast single-pass
+    /// evaluation for MLP policies.
+    pub fn policy_update_sequence(&mut self, batch: &GaussianSequenceBatch) -> f64 {
+        let mask_sum = batch.mask.sum(Kind::Float).clamp_min(1.0);
+        let valid_count = mask_sum.double_value(&[]);
+        let adv = if valid_count > 1.0 {
+            let mean = (&batch.advantages * &batch.mask).sum(Kind::Float) / &mask_sum;
+            let centered = (&batch.advantages - &mean) * &batch.mask;
+            let var = centered.square().sum(Kind::Float) / &mask_sum;
+            let std = (var + 1e-8).sqrt();
+            centered / std
+        } else {
+            &batch.advantages * &batch.mask
+        };
+
+        let mut total_loss = 0.0_f64;
+        for _ in 0..self.config.ppo_epochs {
+            let (log_probs, entropy, mu, values) = self
+                .actor_critic
+                .evaluate_sequence(&batch.observations, &batch.actions);
+
+            let ratio = ((&log_probs - &batch.old_log_probs) * &batch.mask).exp();
+            let surr1 = &ratio * &adv;
+            let surr2 = ratio.clamp(
+                1.0 - self.config.clip_epsilon,
+                1.0 + self.config.clip_epsilon,
+            ) * &adv;
+            let policy_loss = -(surr1.min_other(&surr2) * &batch.mask).sum(Kind::Float) / &mask_sum;
+
+            let v_err = values.smooth_l1_loss(&batch.returns, tch::Reduction::None, 1.0);
+            let value_loss = (v_err * &batch.mask).sum(Kind::Float) / &mask_sum;
+            let entropy_bonus = (&entropy * &batch.mask).sum(Kind::Float) / &mask_sum;
+            let mu_reg =
+                (mu.square() * &batch.mask).sum(Kind::Float) / &mask_sum * GAUSSIAN_MU_REG_COEF;
+            let loss = &policy_loss + self.config.value_coef * &value_loss
+                - self.config.entropy_coef * &entropy_bonus
+                + mu_reg;
+
+            self.optimizer
+                .backward_step_clip_norm(&loss, GAUSSIAN_MAX_GRAD_NORM);
+            total_loss += f64::try_from(loss.detach()).unwrap_or(f64::NAN);
+        }
+        total_loss / self.config.ppo_epochs as f64
+    }
 }
 
 /// WoLF dual-rate wrapper around [`GaussianPpoTrainer`].
@@ -496,6 +708,20 @@ impl GaussianWolfPpoTrainer {
     }
 
     pub fn policy_update(&mut self, batch: &RolloutBatch, episode_return: f64) -> f64 {
+        self.record_payoff_and_set_lr(episode_return);
+        self.inner.policy_update(batch)
+    }
+
+    pub fn policy_update_sequence(
+        &mut self,
+        batch: &GaussianSequenceBatch,
+        episode_return: f64,
+    ) -> f64 {
+        self.record_payoff_and_set_lr(episode_return);
+        self.inner.policy_update_sequence(batch)
+    }
+
+    fn record_payoff_and_set_lr(&mut self, episode_return: f64) {
         self.current_payoff = episode_return;
         self.payoff_history.push_back(episode_return);
         if self.payoff_history.len() > self.config.payoff_window {
@@ -505,7 +731,6 @@ impl GaussianWolfPpoTrainer {
         self.rolling_avg_payoff = self.payoff_history.iter().sum::<f64>() / n;
         let lr = self.active_lr();
         self.inner.set_lr(lr);
-        self.inner.policy_update(batch)
     }
 }
 
@@ -584,11 +809,14 @@ impl GaussianWolfPpoTrainDriver {
         self.total_steps += steps;
         let batch = self
             .collector
-            .into_batch_on(bootstrap_value, self.trainer.device());
-        let (value_loss, entropy) = gaussian_diagnostics(&self.trainer.inner.actor_critic, &batch);
-        let episode_return = batch.returns.mean(Kind::Float).double_value(&[]);
+            .into_sequence_batch_on(bootstrap_value, self.trainer.device());
+        let (value_loss, entropy) =
+            gaussian_sequence_diagnostics(&self.trainer.inner.actor_critic, &batch);
+        let mask_sum = batch.mask.sum(Kind::Float).clamp_min(1.0);
+        let episode_return = ((&batch.returns * &batch.mask).sum(Kind::Float) / &mask_sum)
+            .double_value(&[]);
         let active_lr = self.trainer.active_lr();
-        let policy_loss = self.trainer.policy_update(&batch, episode_return);
+        let policy_loss = self.trainer.policy_update_sequence(&batch, episode_return);
         TrainMetrics {
             policy_loss,
             value_loss,
@@ -599,8 +827,8 @@ impl GaussianWolfPpoTrainDriver {
         }
     }
 
-    /// Collect `episodes` independent episodes into one mixed-regime PPO batch
-    /// and apply a single WoLF-PPO update across all collected transitions.
+    /// Collect `episodes` independent episodes into one mixed-regime PPO sequence
+    /// batch (`[E, T_max]`) and apply a single WoLF-PPO update across all transitions.
     pub fn train_episodes<F>(&mut self, episodes: usize, mut collect_one: F) -> TrainMetrics
     where
         F: FnMut(&GaussianPolicy, &mut GaussianRolloutCollector),
@@ -612,11 +840,16 @@ impl GaussianWolfPpoTrainDriver {
         }
         let steps = self.collector.len();
         self.total_steps += steps;
-        let batch = self.collector.into_batch_on(0.0, self.trainer.device());
-        let (value_loss, entropy) = gaussian_diagnostics(&self.trainer.inner.actor_critic, &batch);
-        let episode_return = batch.returns.mean(Kind::Float).double_value(&[]);
+        let batch = self
+            .collector
+            .into_sequence_batch_on(0.0, self.trainer.device());
+        let (value_loss, entropy) =
+            gaussian_sequence_diagnostics(&self.trainer.inner.actor_critic, &batch);
+        let mask_sum = batch.mask.sum(Kind::Float).clamp_min(1.0);
+        let episode_return = ((&batch.returns * &batch.mask).sum(Kind::Float) / &mask_sum)
+            .double_value(&[]);
         let active_lr = self.trainer.active_lr();
-        let policy_loss = self.trainer.policy_update(&batch, episode_return);
+        let policy_loss = self.trainer.policy_update_sequence(&batch, episode_return);
         TrainMetrics {
             policy_loss,
             value_loss,
@@ -628,14 +861,16 @@ impl GaussianWolfPpoTrainDriver {
     }
 }
 
-fn gaussian_diagnostics(ac: &GaussianPolicy, batch: &RolloutBatch) -> (f64, f64) {
+fn gaussian_sequence_diagnostics(
+    ac: &GaussianPolicy,
+    batch: &GaussianSequenceBatch,
+) -> (f64, f64) {
     let _g = tch::no_grad_guard();
-    let (_, entropy) = ac.evaluate_actions(&batch.observations, &batch.actions);
-    let (_, _, values) = ac.forward(&batch.observations);
-    let value_loss = values
-        .smooth_l1_loss(&batch.returns, tch::Reduction::Mean, 1.0)
-        .double_value(&[]);
-    let entropy_mean = entropy.mean(Kind::Float).double_value(&[]);
+    let (_, entropy, _, values) = ac.evaluate_sequence(&batch.observations, &batch.actions);
+    let mask_sum = batch.mask.sum(Kind::Float).clamp_min(1.0);
+    let v_err = values.smooth_l1_loss(&batch.returns, tch::Reduction::None, 1.0);
+    let value_loss = ((v_err * &batch.mask).sum(Kind::Float) / &mask_sum).double_value(&[]);
+    let entropy_mean = ((&entropy * &batch.mask).sum(Kind::Float) / &mask_sum).double_value(&[]);
     (value_loss, entropy_mean)
 }
 
@@ -929,8 +1164,12 @@ pub fn evaluate_gaussian_mean_action(
     let mut hold_abs_q = Vec::new();
 
     for &seed in seeds {
+        let mut state = actor_critic.init_state(1);
         let stats = run_episode_with_targets(config, seed, |_, ladder| {
-            mean_action_from_obs(actor_critic, ladder, obs_dim)
+            let (action, next) =
+                mean_action_step_from_obs(actor_critic, ladder, obs_dim, state.as_ref());
+            state = next;
+            action
         });
         policy_rewards.push(stats.total_reward);
         policy_abs_q.push(stats.mean_abs_inventory);
@@ -959,8 +1198,12 @@ pub fn evaluate_gaussian_benchmarks(
     for slice in buffer.benchmark_slices() {
         let mut policy_tape = slice.tape.clone();
         policy_tape.reset();
+        let mut state = actor_critic.init_state(1);
         let policy_stats = run_tape_episode_with_targets(config, policy_tape, |_, ladder| {
-            mean_action_from_obs(actor_critic, ladder, obs_dim)
+            let (action, next) =
+                mean_action_step_from_obs(actor_critic, ladder, obs_dim, state.as_ref());
+            state = next;
+            action
         });
         let mut hold_tape = slice.tape.clone();
         hold_tape.reset();
@@ -981,13 +1224,19 @@ pub fn evaluate_gaussian_benchmarks(
     results
 }
 
-fn mean_action_from_obs(ac: &GaussianPolicy, obs: &[f32], obs_dim: i64) -> f32 {
+fn mean_action_step_from_obs(
+    ac: &GaussianPolicy,
+    obs: &[f32],
+    obs_dim: i64,
+    state: Option<&TemporalLiquidState>,
+) -> (f32, Option<TemporalLiquidState>) {
     let t = Tensor::from_slice(obs)
         .to_device(ac.device())
         .to_kind(Kind::Float)
         .view([1, obs_dim]);
     let _g = tch::no_grad_guard();
-    clamp_inventory_target(ac.mean_action(&t).double_value(&[]) as f32)
+    let (a, next) = ac.mean_action_step(&t, state);
+    (clamp_inventory_target(a.double_value(&[]) as f32), next)
 }
 
 fn mean_f32(values: &[f32]) -> f32 {
@@ -1284,5 +1533,55 @@ mod tests {
             "best checkpoint did not restore weights: {action_before} vs {action_restored}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn temporal_liquid_rollout_matches_sequence_log_prob_ratio_one() {
+        let sim_cfg = MicrostructureConfig {
+            episode_steps: 10,
+            rung_count: 4,
+            mid_noise: 5.0,
+            ..Default::default()
+        };
+        let obs_dim = sim_cfg.ladder_obs_dim();
+        let vs = nn::VarStore::new(Device::Cpu);
+        let ac = GaussianPolicy::LiquidRungs(RungLiquidGaussian::new(
+            &vs,
+            obs_dim,
+            sim_cfg.rung_count as i64,
+            &gaussian_microstructure_wolf_config().ppo,
+        ));
+        let mut collector = GaussianRolloutCollector::new(10, 0.99, 0.95);
+        // Collect two variable-length episodes (6 steps and 10 steps) to verify padding + mask + BPTT alignment.
+        for (ep_seed, ep_steps) in [(11_u64, 6_usize), (22_u64, 10_usize)] {
+            let mut cfg = sim_cfg.clone();
+            cfg.seed = ep_seed;
+            cfg.episode_steps = ep_steps;
+            let mut sim = MicrostructureSim::new(cfg);
+            let _ = sim.reset();
+            collector.append_episode(&ac, sim.ladder_observation(), ep_steps, |_, a| {
+                let res = sim.step_target(a);
+                StepOutput {
+                    next_observation: sim.ladder_observation(),
+                    reward: res.reward,
+                    done: res.done,
+                }
+            });
+        }
+
+        let batch = collector.into_sequence_batch_on(0.0, Device::Cpu);
+        assert_eq!(batch.observations.size(), vec![2, 10, obs_dim]);
+        assert!((batch.mask.sum(Kind::Float).double_value(&[]) - 16.0).abs() < 1e-6);
+
+        let _g = tch::no_grad_guard();
+        let (eval_lp, _, _, _) = ac.evaluate_sequence(&batch.observations, &batch.actions);
+        let ratio = ((&eval_lp - &batch.old_log_probs) * &batch.mask).exp();
+        let max_err = ((&ratio - 1.0).abs() * &batch.mask)
+            .max()
+            .double_value(&[]);
+        assert!(
+            max_err < 1e-4,
+            "epoch-0 recurrent PPO ratio must be 1.0 across variable-length episodes, max_err={max_err}"
+        );
     }
 }
