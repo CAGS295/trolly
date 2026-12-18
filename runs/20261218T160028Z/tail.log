@@ -1,0 +1,34 @@
+steering: TROLLY_TRAIN_JOBS=microstructure(repo) TROLLY_TRAIN_DURATION_SECS=3600(repo) TROLLY_CHECKPOINT_INTERVAL_SECS=300(repo) TROLLY_TRAIN_DEVICE=auto(host) TROLLY_TRAIN_GPU_MATCH=RX(host) TROLLY_CLICKHOUSE_WAIT_SECS=180(host) TROLLY_TRAIN_DATA_MODE=replay(host) TROLLY_REPLAY_TAG_WEIGHTS=black-swan:3.0,live:1.5(repo) TROLLY_REPLAY_RECENT_TICKS=8192(repo) TROLLY_REPLAY_BALANCE_BY_SYMBOL=1(repo) TROLLY_BENCHMARK_TAGS=benchmark(repo) TROLLY_TRAIN_ON_BENCHMARKS=0(repo) TROLLY_ALLOW_SEED_IF_EMPTY=1(repo) TROLLY_MICROSTRUCTURE_ARCHS=gaussian_liquid(repo) TROLLY_PLATEAU_PATIENCE=0(repo)
+ClickHouse reachable at http://127.0.0.1:8123 (after 0s)
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on build directory
+    Finished `release` profile [optimized] target(s) in 0.18s
+origin/integrate/orchestrator-branches
+git: fetched origin; rebased onto @{u}
+goal: Close the loop from GPU-trained WoLF-PPO policies to demo/live Binance trading via trolly-stream observations, trolly-strategy actions, and exec-crate order placement/reconcile.
+gpu_train_orchestrator: device=cuda:0 AMD Radeon Graphics gfx1102 (libtorch CUDA API; ROCm/HIP on AMD) spec=auto budget=3600s data_mode=replay jobs=["microstructure"] reason=TROLLY_TRAIN_JOBS override checkpoint_interval=300s
+ticks: 8973 ch_ok=true loaded 268 slices (train=264 benchmark=4) total_ticks=8973 symbols=17 tags={"benchmark": 4, "black-swan": 16, "flash-crash": 2, "liquidity-freeze": 2, "live": 261, "melt-up-squeeze": 2, "normal": 1, "recent": 251, "sim": 7}
+replay: slices=268 benchmarks=4 total_ticks=8973 symbols={"AAVEUSDT":16,"ARBUSDT":13,"BNBUSDT":10,"BTCFDUSD":13,"BTCUSDC":10,"BTCUSDT":9,"DOGEUSDT":12,"ETHBTC":12,"ETHUSDT":9,"FDUSDUSDT":69,"LINKUSDT":13,"NEARUSDT":12,"PAXGUSDT":18,"PEPEUSDT":25,"SOLUSDT":10,"SYNTHUSDT":7,"USDCUSDT":10} tags={"benchmark":4,"black-swan":16,"flash-crash":2,"liquidity-freeze":2,"live":261,"melt-up-squeeze":2,"normal":1,"recent":251,"sim":7}
+skip resume of retired unit-lot fossils at checkpoints/gpu_train_orchestrator/_retired_unit_lot_microstructure
+=== microstructure gaussian_liquid max=3600s (ladder tanh-Gaussian; replay_slices=268 benchmarks=4 ep_per_update=8 risk_aversion=0.250 plateau_patience=0 min_delta=0.0020 warmup=1800s; do not resume _retired_unit_lot_microstructure) ===
+  checkpoint updates=786 loss=0.2852 vloss=0.5520 mean_action=-11.565 hold=0.000 mean_|q|=0.922 bench_score=-224.3 best_bench=-224.3 bench_mean=110.2 bench_min=-669.0 [BEST] elapsed=300.8s
+  checkpoint updates=1585 loss=0.2654 vloss=0.5153 mean_action=-10.408 hold=0.000 mean_|q|=0.718 bench_score=-233.9 best_bench=-224.3 bench_mean=104.2 bench_min=-676.0 elapsed=600.9s
+  checkpoint updates=2384 loss=0.2598 vloss=0.5011 mean_action=-11.458 hold=0.000 mean_|q|=0.870 bench_score=-256.2 best_bench=-224.3 bench_mean=86.0 bench_min=-684.4 elapsed=901.1s
+  checkpoint updates=3174 loss=0.2568 vloss=0.4966 mean_action=-12.089 hold=0.000 mean_|q|=0.973 bench_score=-227.2 best_bench=-224.3 bench_mean=112.9 bench_min=-680.1 elapsed=1201.2s
+  checkpoint updates=3960 loss=0.2571 vloss=0.4987 mean_action=-11.635 hold=0.000 mean_|q|=0.923 bench_score=-223.6 best_bench=-223.6 bench_mean=112.7 bench_min=-672.5 [BEST] elapsed=1501.2s
+  checkpoint updates=4762 loss=0.2501 vloss=0.4689 mean_action=-12.065 hold=0.000 mean_|q|=0.979 bench_score=-218.1 best_bench=-218.1 bench_mean=119.6 bench_min=-675.4 [BEST] elapsed=1801.3s
+  checkpoint updates=5554 loss=0.2593 vloss=0.4964 mean_action=-12.205 hold=0.000 mean_|q|=0.973 bench_score=-217.5 best_bench=-217.5 bench_mean=119.1 bench_min=-673.3 [BEST] elapsed=2101.4s
+  checkpoint updates=6347 loss=0.2494 vloss=0.4853 mean_action=-12.019 hold=0.000 mean_|q|=0.934 bench_score=-222.6 best_bench=-217.5 bench_mean=111.1 bench_min=-667.3 elapsed=2401.5s
+  checkpoint updates=7141 loss=0.2396 vloss=0.4587 mean_action=-12.277 hold=0.000 mean_|q|=0.955 bench_score=-224.6 best_bench=-217.5 bench_mean=110.5 bench_min=-670.2 elapsed=2701.6s
+  checkpoint updates=7940 loss=0.2478 vloss=0.4718 mean_action=-11.993 hold=0.000 mean_|q|=0.974 bench_score=-246.2 best_bench=-217.5 bench_mean=98.5 bench_min=-689.3 elapsed=3002.0s
+  checkpoint updates=8742 loss=0.2384 vloss=0.4619 mean_action=-12.169 hold=0.000 mean_|q|=0.971 bench_score=-225.6 best_bench=-217.5 bench_mean=112.3 bench_min=-675.8 elapsed=3302.0s
+  done gaussian_liquid updates=9525 best_updates=9525 best_bench=-216.8 mean_action=-12.274 vs hold=0.000 mean_|q|=0.986 elapsed=3600.6s
+  replay_samples arch=gaussian_liquid updates=9525 tags={"black-swan": 26694, "flash-crash": 6325, "liquidity-freeze": 6371, "live": 57223, "melt-up-squeeze": 6281, "recent": 49506, "sim": 18977} symbols={"AAVEUSDT": 3269, "ARBUSDT": 3172, "BNBUSDT": 3207, "BTCFDUSD": 3232, "BTCUSDC": 3081, "BTCUSDT": 3208, "DOGEUSDT": 3165, "ETHBTC": 3081, "ETHUSDT": 3204, "FDUSDUSDT": 3157, "LINKUSDT": 3223, "NEARUSDT": 3137, "PAXGUSDT": 3093, "PEPEUSDT": 9619, "SOLUSDT": 3164, "SYNTHUSDT": 18977, "USDCUSDT": 3211}
+  benchmark arch=gaussian_liquid slice=bench-black-swan-melt-up-squeeze-SYNTHUSDT tags=[benchmark,black-swan,melt-up-squeeze,sim] ticks=129 mean_action=954.821 hold=0.000 excess=954.821 mean_|q|=0.994 trades=127 max_dd=414.421
+  benchmark arch=gaussian_liquid slice=bench-black-swan-liquidity-freeze-SYNTHUSDT tags=[benchmark,black-swan,liquidity-freeze,sim] ticks=129 mean_action=193.651 hold=0.000 excess=193.651 mean_|q|=0.994 trades=128 max_dd=373.214
+  benchmark arch=gaussian_liquid slice=bench-black-swan-flash-crash-SYNTHUSDT tags=[benchmark,black-swan,flash-crash,sim] ticks=129 mean_action=-673.633 hold=0.000 excess=-673.633 mean_|q|=0.994 trades=128 max_dd=1359.691
+  benchmark arch=gaussian_liquid slice=bench-normal-baseline-SYNTHUSDT tags=[benchmark,normal,sim] ticks=136 mean_action=5.413 hold=0.000 excess=5.413 mean_|q|=0.986 trades=135 max_dd=27.271
+  fingerprint weights=e8aa31dc84c9 data=574404358187
+progress: checkpoints/gpu_train_orchestrator/progress.json
