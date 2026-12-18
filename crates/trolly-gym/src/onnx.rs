@@ -8,8 +8,8 @@
 
 use std::path::{Path, PathBuf};
 
-/// Default flattened ladder (`V=8 × 5`) expected by weekday `gaussian_mlp`.
-pub const DEFAULT_GAUSSIAN_MU_ONNX_OBS_DIM: i64 = 40;
+/// Default flattened ladder + market-context frame (`V=8 × 5 + 6`) expected by weekday `gaussian_mlp`.
+pub const DEFAULT_GAUSSIAN_MU_ONNX_OBS_DIM: i64 = 46;
 
 /// Graph input name consumed by [`OnnxGaussianMeanPolicy`].
 pub const GAUSSIAN_MU_ONNX_INPUT: &str = "observation";
@@ -852,7 +852,7 @@ mod export_tests {
         let bytes = std::fs::read(&path).unwrap();
         let _ = std::fs::remove_file(&path);
 
-        assert_eq!(info.obs_dim, 40);
+        assert_eq!(info.obs_dim, DEFAULT_GAUSSIAN_MU_ONNX_OBS_DIM);
         assert_eq!(info.input_name, GAUSSIAN_MU_ONNX_INPUT);
         assert_eq!(info.output_name, GAUSSIAN_MU_ONNX_OUTPUT);
         assert_eq!(info.op_type, "Gemm");

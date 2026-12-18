@@ -8,9 +8,14 @@ use tch::{nn, nn::Module, Kind, Tensor};
 
 use super::config::PpoConfig;
 
-/// Shared MLP trunk → `(μ, log σ, V)` for a 1-D tanh-Gaussian policy.
+/// Decoupled actor/critic MLP trunks → `(μ, log σ, V)` for a 1-D tanh-Gaussian policy.
+///
+/// Actor layers keep the `gauss_shared_*` + `gauss_mu` naming expected by
+/// `scripts/export_gaussian_mu_onnx.py`; the critic uses a separate `gauss_critic_*`
+/// trunk so large tail-event value residuals cannot corrupt or saturate `μ`.
 pub struct GaussianActorCritic {
     shared: Vec<nn::Linear>,
+    critic: Vec<nn::Linear>,
     mu_head: nn::Linear,
     log_std_head: nn::Linear,
     value_head: nn::Linear,
@@ -19,10 +24,11 @@ pub struct GaussianActorCritic {
 impl GaussianActorCritic {
     /// Build the network and register parameters in `vs`.
     ///
-    /// `obs_dim` is the flattened ladder frame (`V × 5`).
+    /// `obs_dim` is the flattened ladder + market-context frame (`V × 5 + 6`).
     pub fn new(vs: &nn::VarStore, obs_dim: i64, config: &PpoConfig) -> Self {
         let p = vs.root();
         let mut shared = Vec::new();
+        let mut critic = Vec::new();
         let mut in_dim = obs_dim;
         for (i, &h) in config.hidden_sizes.iter().enumerate() {
             shared.push(nn::linear(
@@ -31,13 +37,28 @@ impl GaussianActorCritic {
                 h,
                 Default::default(),
             ));
+            critic.push(nn::linear(
+                &p / format!("gauss_critic_{i}"),
+                in_dim,
+                h,
+                Default::default(),
+            ));
             in_dim = h;
         }
+        let small_head = nn::LinearConfig {
+            ws_init: nn::Init::Randn {
+                mean: 0.0,
+                stdev: 0.01,
+            },
+            bs_init: Some(nn::Init::Const(0.0)),
+            ..Default::default()
+        };
         Self {
-            mu_head: nn::linear(&p / "gauss_mu", in_dim, 1, Default::default()),
-            log_std_head: nn::linear(&p / "gauss_log_std", in_dim, 1, Default::default()),
+            mu_head: nn::linear(&p / "gauss_mu", in_dim, 1, small_head),
+            log_std_head: nn::linear(&p / "gauss_log_std", in_dim, 1, small_head),
             value_head: nn::linear(&p / "gauss_value", in_dim, 1, Default::default()),
             shared,
+            critic,
         }
     }
 
@@ -45,7 +66,7 @@ impl GaussianActorCritic {
         self.mu_head.ws.device()
     }
 
-    fn trunk(&self, obs: &Tensor) -> Tensor {
+    fn actor_trunk(&self, obs: &Tensor) -> Tensor {
         let mut x = obs.to_kind(Kind::Float);
         for layer in &self.shared {
             x = layer.forward(&x).tanh();
@@ -53,16 +74,25 @@ impl GaussianActorCritic {
         x
     }
 
+    fn critic_trunk(&self, obs: &Tensor) -> Tensor {
+        let mut x = obs.to_kind(Kind::Float);
+        for layer in &self.critic {
+            x = layer.forward(&x).tanh();
+        }
+        x
+    }
+
     /// Forward pass: `(mu [batch], log_std [batch], values [batch])`.
     pub fn forward(&self, obs: &Tensor) -> (Tensor, Tensor, Tensor) {
-        let h = self.trunk(obs);
-        let mu = self.mu_head.forward(&h).squeeze_dim(-1);
+        let h_actor = self.actor_trunk(obs);
+        let h_critic = self.critic_trunk(obs);
+        let mu = self.mu_head.forward(&h_actor).squeeze_dim(-1);
         let log_std = self
             .log_std_head
-            .forward(&h)
+            .forward(&h_actor)
             .squeeze_dim(-1)
-            .clamp(-5.0, 2.0);
-        let value = self.value_head.forward(&h).squeeze_dim(-1);
+            .clamp(-2.0, 0.5);
+        let value = self.value_head.forward(&h_critic).squeeze_dim(-1);
         (mu, log_std, value)
     }
 

@@ -52,10 +52,19 @@ if [[ -z "${TROLLY_SYNCED:-}" ]]; then
 fi
 
 MODE="--continue"
+ORCH_MODE=""
 case "${1:-}" in
-  --once|--continue|--continue-local|--daemon|--probe) MODE="$1" ;;
-  "") ;;
-  *) echo "unknown argument: $1 (expected --once|--continue|--continue-local|--daemon|--probe)" >&2; exit 2 ;;
+  --once|--continue|--continue-local|--daemon|--probe)
+    MODE="$1"
+    ORCH_MODE="$1"
+    ;;
+  --plateau-24h)
+    # Manual host experiment label (metrics only); orchestrator runs --continue.
+    MODE="--plateau-24h"
+    ORCH_MODE="--continue"
+  ;;
+  "") ORCH_MODE="--continue" ;;
+  *) echo "unknown argument: $1 (expected --once|--continue|--continue-local|--daemon|--probe|--plateau-24h)" >&2; exit 2 ;;
 esac
 
 # Run log feeds publish-train-metrics.sh, which pushes a scrubbed summary to
@@ -101,6 +110,12 @@ TRAIN_ENV_KEYS=(
   TROLLY_BENCHMARK_TAGS
   TROLLY_TRAIN_ON_BENCHMARKS
   TROLLY_ALLOW_SEED_IF_EMPTY
+  TROLLY_MICROSTRUCTURE_ARCHS
+  TROLLY_EPISODES_PER_UPDATE
+  TROLLY_INVENTORY_RISK_AVERSION
+  TROLLY_PLATEAU_PATIENCE
+  TROLLY_PLATEAU_MIN_DELTA
+  TROLLY_PLATEAU_WARMUP_SECS
 )
 load_train_env() {
   local file="$ROOT/crates/trolly-gym/train.env" line key val
@@ -193,4 +208,7 @@ if [[ ! -x "$BIN" ]]; then
   echo "error: no gpu_train_orchestrator binary at $BIN" >&2
   exit 1
 fi
-"$BIN" "$MODE"
+if [[ -z "$ORCH_MODE" ]]; then
+  ORCH_MODE="$MODE"
+fi
+"$BIN" "$ORCH_MODE"

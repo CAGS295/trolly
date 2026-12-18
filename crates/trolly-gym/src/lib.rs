@@ -42,8 +42,8 @@ pub use fingerprint::{
 };
 pub use observation::{
     depth_half_spread_bps, features_from_event, join_feature_frames, normalized_depth_features,
-    relative_return_bps, spread_to_bps, zero_stream_features, FeatureVector, ObservationWindow,
-    BPS_SCALE, STREAM_FEATURES,
+    relative_return_bps, spread_to_bps, zero_stream_features, FeatureVector, MarketContextState,
+    ObservationWindow, BPS_SCALE, MARKET_CONTEXT_FEATURES, STREAM_FEATURES,
 };
 pub use onnx::{
     inspect_gaussian_mu_onnx, path_is_retired_unit_lot, write_recorded_mean_mu_onnx,

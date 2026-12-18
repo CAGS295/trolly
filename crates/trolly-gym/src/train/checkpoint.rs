@@ -40,6 +40,8 @@ use tch::nn;
 
 /// Primary row-player / policy checkpoint written after each update.
 pub const LATEST_CHECKPOINT: &str = "latest.safetensors";
+/// Best validation checkpoint saved whenever the selection metric improves.
+pub const BEST_CHECKPOINT: &str = "best.safetensors";
 /// Opponent checkpoint for two-player self-play resume.
 pub const LATEST_OPPONENT_CHECKPOINT: &str = "latest_opponent.safetensors";
 /// Copy of the latest weights at the end of a timed run.
