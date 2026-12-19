@@ -62,9 +62,15 @@ case "${1:-}" in
     # Manual host experiment label (metrics only); orchestrator runs --continue.
     MODE="--plateau-24h"
     ORCH_MODE="--continue"
-  ;;
+    ;;
+  --cfc-liquid-24h|--plateau-allweather-24h)
+    # Host manual labels (metrics); orchestrator runs --continue. Duration,
+    # plateau patience, and arch filter come from host .env.gpu when set.
+    MODE="$1"
+    ORCH_MODE="--continue"
+    ;;
   "") ORCH_MODE="--continue" ;;
-  *) echo "unknown argument: $1 (expected --once|--continue|--continue-local|--daemon|--probe|--plateau-24h)" >&2; exit 2 ;;
+  *) echo "unknown argument: $1 (expected --once|--continue|--continue-local|--daemon|--probe|--plateau-24h|--cfc-liquid-24h|--plateau-allweather-24h)" >&2; exit 2 ;;
 esac
 
 # Run log feeds publish-train-metrics.sh, which pushes a scrubbed summary to
