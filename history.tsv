@@ -11,3 +11,4 @@ stamp	exit	mode	head	device	budget_secs	ticks	micro_mean_action/hold	matrix_nes_
 20261217T160102Z	0	--once	42a256ffd491	cuda:0	3600	8889	-12.139/0.000	
 20261218T160028Z	0	--once	adb6d87df5c0	cuda:0	3600	8973	-12.274/0.000	
 20261219T021328Z	0	--cfc-liquid-24h	db0f9a59dfd1	cuda:0	86400	62672	-15.627/0.000	
+20261219T064907Z	1	--plateau-allweather-24h	db0f9a59dfd1	cuda:0	86400	62390	-11.748/0.000	

@@ -6,7 +6,7 @@
   "checkpoint": "checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid/latest.safetensors"
 }},
 {"sidecar":"microstructure/gaussian_mlp/latest.fingerprint.json","fingerprint":{
-  "weights_sha256": "d04971c2ddaa92018cf08de183c8cff313ed30c5e6c0cbd6d2538d86da3cd839",
+  "weights_sha256": "7a5c18b485362ea7534ca248862ff6e80a1248326911f6178b8135851cc9729d",
   "data_window_sha256": "de4f1132179b44af05592caedc8a77b367a7ae1e3dc379fe13a666fbd88390be",
   "config_sha256": "dff611a5cc0b2e080c1374593fdd1ede0651a168eab34337dca63cec21fb14e1",
   "checkpoint": "checkpoints/gpu_train_orchestrator/microstructure/gaussian_mlp/latest.safetensors"
