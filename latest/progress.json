@@ -1,0 +1,20 @@
+{
+  "goal": "Close the loop from GPU-trained WoLF-PPO policies to demo/live Binance trading via trolly-stream observations, trolly-strategy actions, and exec-crate order placement/reconcile.",
+  "date": "2026-12-21",
+  "jobs": ["microstructure"],
+  "reason": "TROLLY_TRAIN_JOBS override",
+  "budget_secs": 3600,
+  "data_mode": "replay",
+  "ticks_written": 9002,
+  "replay_slices": 290,
+  "replay_benchmarks": 4,
+  "replay_symbols": {"AAVEUSDT":19,"ARBUSDT":15,"BNBUSDT":10,"BTCFDUSD":15,"BTCUSDC":11,"BTCUSDT":9,"DOGEUSDT":14,"ETHBTC":14,"ETHUSDT":10,"FDUSDUSDT":63,"LINKUSDT":16,"NEARUSDT":14,"PAXGUSDT":24,"PEPEUSDT":28,"SOLUSDT":10,"SYNTHUSDT":7,"USDCUSDT":11},
+  "replay_tags": {"benchmark":4,"black-swan":17,"flash-crash":2,"liquidity-freeze":2,"live":283,"melt-up-squeeze":2,"normal":1,"recent":272,"sim":7},
+  "clickhouse_ok": true,
+  "data_window": "d502b0749964005812f117887ed6f4f0f5b7108ba7c2beee619e5b449e9c3826",
+  "session_id": "replay:290slices/9002ticks",
+  "git_sync": "fetched origin; rebased onto @{u}",
+  "microstructure_mean_action_vs_hold": "-4.646/0.000",
+  "benchmark_results": {"gaussian_liquid":[{"slice_id":"bench-black-swan-melt-up-squeeze-SYNTHUSDT","symbol":"SYNTHUSDT","tags":["benchmark","black-swan","melt-up-squeeze","sim"],"ticks":129,"mean_action_reward":-947.2097,"hold_reward":0.0,"excess_reward":-947.2097,"mean_abs_inventory":0.8867302,"trades":128,"max_drawdown":1275.7085},{"slice_id":"bench-black-swan-liquidity-freeze-SYNTHUSDT","symbol":"SYNTHUSDT","tags":["benchmark","black-swan","liquidity-freeze","sim"],"ticks":129,"mean_action_reward":-308.3675,"hold_reward":0.0,"excess_reward":-308.3675,"mean_abs_inventory":0.8870298,"trades":128,"max_drawdown":582.6897},{"slice_id":"bench-black-swan-flash-crash-SYNTHUSDT","symbol":"SYNTHUSDT","tags":["benchmark","black-swan","flash-crash","sim"],"ticks":129,"mean_action_reward":503.25327,"hold_reward":0.0,"excess_reward":503.25327,"mean_abs_inventory":0.88783234,"trades":128,"max_drawdown":621.14417},{"slice_id":"bench-normal-baseline-SYNTHUSDT","symbol":"SYNTHUSDT","tags":["benchmark","normal","sim"],"ticks":136,"mean_action_reward":-14.661589,"hold_reward":0.0,"excess_reward":-14.661589,"mean_abs_inventory":0.78595173,"trades":135,"max_drawdown":21.036198}]},
+  "fingerprints": [{"weights_sha256":"7a5c18b485362ea7534ca248862ff6e80a1248326911f6178b8135851cc9729d","data_window_sha256":"de4f1132179b44af05592caedc8a77b367a7ae1e3dc379fe13a666fbd88390be","config_sha256":"dff611a5cc0b2e080c1374593fdd1ede0651a168eab34337dca63cec21fb14e1","checkpoint":"checkpoints/gpu_train_orchestrator/microstructure/gaussian_mlp/latest.safetensors"},{"weights_sha256":"9d7b37cd3a23847d01a59df259cf9a9c9ff2306e7a3db213c3ba151ac268ba6f","data_window_sha256":"c8311a7d289bf581f2502ab175c2d5caf86a5b66bf5ac54adcae8fb23c645f24","config_sha256":"02795d7c2044939c34c847825ddc1decdbbb24d5e9453003c7521fdea48611e9","checkpoint":"checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid/latest.safetensors"}]
+}
