@@ -5,25 +5,29 @@
 //! maintains a recurrent hidden state `h_t` **across ticks within an episode**
 //! (reset only on episode boundaries / `done`). At every tick `t`, the cell
 //! computes an input- and state-dependent liquid time constant
-//! `τ(x_t, h_{t-1}) = softplus(W_τx · proj(x_t) + W_τh · h_{t-1} + b_τ) + τ_min`
-//! and integrates the closed-form LTC ODE over `Δt = 1`:
+//! `τ(x_t, h_{t-1}) = softplus(W_τx · norm(proj(x_t)) + W_τh · h_{t-1} + b_τ) + τ_min`
+//! and integrates the closed-form LTC ODE over the actual inter-tick interval `Δt`:
 //!
 //! ```text
-//! decay_t = exp(-Δt / τ_t)          ∈ (0, 1)
-//! c_t     = tanh(W_dx · proj(x_t) + W_dh · h_{t-1})
+//! decay_t = exp(-Δt_t / τ_t)        ∈ (0, 1)
+//! c_t     = tanh(W_dx · x'_t + W_dh · h_{t-1})
 //! h_t     = decay_t * h_{t-1} + (1 - decay_t) * c_t
 //! ```
 //!
 //! During calm noise, neurons with large `τ_t` smoothly filter whipsaw; during
-//! sudden flash crashes or melt-up squeezes, input modulation drives `τ_t → τ_min`
-//! so `h_t` snaps to the new regime within a single tick.
+//! sudden flash crashes or melt-up squeezes, fast neurons (`b_τ` down to `-2.5`,
+//! `τ_min = 0.15`) and input modulation snap `h_t` to the new regime within a
+//! single tick. LayerNorm on the input projection and state readout keeps
+//! 128-step BPTT gradients well-conditioned across quiet and extreme regimes.
 
 use tch::{nn, nn::Module, Kind, Tensor};
 
 use super::config::PpoConfig;
 use super::gaussian_actor_critic::{atanh, gaussian_log_prob, tanh_jacobian};
 
-const MIN_TAU: f64 = 0.25;
+const MIN_TAU: f64 = 0.15;
+const MIN_DT_SECS: f64 = 0.05;
+const MAX_DT_SECS: f64 = 60.0;
 
 /// Recurrent hidden state carried across ticks within an episode by
 /// [`RungLiquidGaussian`] (reset on episode reset / `done`).
@@ -45,12 +49,16 @@ impl TemporalLiquidState {
 /// One decoupled Closed-form Continuous-time Liquid (CfC / LTC) cell + readout.
 struct TemporalLiquidCell {
     input_proj: nn::Linear,
+    /// Stabilizes projected input scale across quiet vs black-swan ticks.
+    in_norm: nn::LayerNorm,
     /// Fused `[drive_in, tau_in]` projection from `H -> 2H` (computed once over `[E, T, H]`).
     in_drive_tau: nn::Linear,
     /// Fused `[drive_rec, tau_rec]` recurrent projection from `H -> 2H`.
     rec_drive_tau: nn::Linear,
-    /// Multi-timescale log-like bias on `τ` initialized across `[-1.5, 2.0]`.
+    /// Multi-timescale log-like bias on `τ` initialized across `[-2.5, 2.0]`.
     tau_bias: Tensor,
+    /// Stabilizes readout conditioning over 128-step BPTT without breaking the ODE highway.
+    state_norm: nn::LayerNorm,
     readout: Vec<nn::Linear>,
     hidden_size: i64,
     out_dim: i64,
@@ -63,6 +71,7 @@ impl TemporalLiquidCell {
             .copied()
             .unwrap_or_else(|| obs_dim.max(1));
         let input_proj = nn::linear(p / "input_proj", obs_dim, hidden_size, Default::default());
+        let in_norm = nn::layer_norm(p / "in_norm", vec![hidden_size], Default::default());
         let in_drive_tau = nn::linear(
             p / "in_drive_tau",
             hidden_size,
@@ -75,13 +84,15 @@ impl TemporalLiquidCell {
             hidden_size * 2,
             Default::default(),
         );
-        // Heterogeneous multi-timescale initialization so fast neurons react in
-        // ~1 tick to shocks while slow neurons integrate multi-tick trend/vol.
+        // Heterogeneous multi-timescale initialization: fast neurons (b_τ ≈ -2.5,
+        // τ ≈ 0.23, decay ≈ 0.013 at Δt=1s) snap on tick 1 of shock onset while
+        // slow neurons (b_τ ≈ +2.0, τ ≈ 2.28, decay ≈ 0.65) smoothly filter calm noise.
         let tau_bias = p.var(
             "tau_bias",
             &[hidden_size],
-            nn::Init::Uniform { lo: -1.5, up: 2.0 },
+            nn::Init::Uniform { lo: -2.5, up: 2.0 },
         );
+        let state_norm = nn::layer_norm(p / "state_norm", vec![hidden_size], Default::default());
 
         let mut readout = Vec::new();
         let mut out_dim = hidden_size;
@@ -96,9 +107,11 @@ impl TemporalLiquidCell {
         }
         Self {
             input_proj,
+            in_norm,
             in_drive_tau,
             rec_drive_tau,
             tau_bias,
+            state_norm,
             readout,
             hidden_size,
             out_dim,
@@ -110,42 +123,57 @@ impl TemporalLiquidCell {
     }
 
     fn apply_readout(&self, h: Tensor) -> Tensor {
-        let mut feat = h;
+        let mut feat = self.state_norm.forward(&h);
         for layer in &self.readout {
             feat = layer.forward(&feat).tanh();
         }
         feat
     }
 
-    /// Single-tick recurrence step: `obs: [B, obs_dim]`, `h: [B, H]` -> `(features [B, out_dim], next_h [B, H])`.
-    fn step(&self, obs: &Tensor, h: &Tensor) -> (Tensor, Tensor) {
-        let x_proj = self.input_proj.forward(&obs.to_kind(Kind::Float)).tanh();
+    /// Single-tick recurrence step over `Δt = dt_secs` seconds:
+    /// `obs: [B, obs_dim]`, `h: [B, H]` -> `(features [B, out_dim], next_h [B, H])`.
+    fn step_with_dt(&self, obs: &Tensor, h: &Tensor, dt_secs: f32) -> (Tensor, Tensor) {
+        let x_proj = self
+            .in_norm
+            .forward(&self.input_proj.forward(&obs.to_kind(Kind::Float)))
+            .tanh();
         let in_both = self.in_drive_tau.forward(&x_proj).chunk(2, -1);
         let rec_both = self.rec_drive_tau.forward(h).chunk(2, -1);
         let candidate = (&in_both[0] + &rec_both[0]).tanh();
         let tau = (&in_both[1] + &rec_both[1] + &self.tau_bias).softplus() + MIN_TAU;
-        let decay = tau.reciprocal().neg().exp();
+        let dt = f64::from(dt_secs).clamp(MIN_DT_SECS, MAX_DT_SECS);
+        let decay = (tau.reciprocal() * (-dt)).exp();
         let one_minus_decay = decay.neg() + 1.0;
         let next_h = &decay * h + &one_minus_decay * candidate;
         let feat = self.apply_readout(next_h.shallow_clone());
         (feat, next_h)
     }
 
-    /// Full-sequence recurrence over `obs_seq: [E, T, obs_dim]` starting from zero state.
+    /// Full-sequence recurrence over `obs_seq: [E, T, obs_dim]` starting from zero state,
+    /// integrating with per-step inter-tick intervals `dt_seq: Option<[E, T]>` (default `1.0`).
     ///
     /// Returns `features: [E, T, out_dim]`, algebraically identical to calling
-    /// [`Self::step`] for `t = 0..T`.
-    fn forward_sequence(&self, obs_seq: &Tensor) -> Tensor {
+    /// [`Self::step_with_dt`] for `t = 0..T`.
+    fn forward_sequence_with_dt(&self, obs_seq: &Tensor, dt_seq: Option<&Tensor>) -> Tensor {
         let x = obs_seq.to_kind(Kind::Float);
         let sizes = x.size();
         let batch = sizes[0];
         let t_len = sizes[1] as usize;
 
         // Pre-compute input projections for the entire [E, T, ...] batch in two GEMMs.
-        let x_proj = self.input_proj.forward(&x).tanh();
+        let x_proj = self
+            .in_norm
+            .forward(&self.input_proj.forward(&x))
+            .tanh();
         let in_both = self.in_drive_tau.forward(&x_proj).chunk(2, -1);
         let drive_in_steps = in_both[0].unbind(1);
         let tau_in_steps = in_both[1].unbind(1);
+        let dt_steps: Option<Vec<Tensor>> = dt_seq.map(|dts| {
+            dts.to_kind(Kind::Float)
+                .clamp(MIN_DT_SECS, MAX_DT_SECS)
+                .unsqueeze(-1)
+                .unbind(1)
+        });
 
         let mut h = self.zero_state(batch, x.device());
         let mut hs = Vec::with_capacity(t_len);
@@ -153,7 +181,10 @@ impl TemporalLiquidCell {
             let rec_both = self.rec_drive_tau.forward(&h).chunk(2, -1);
             let candidate = (&drive_in_steps[t] + &rec_both[0]).tanh();
             let tau = (&tau_in_steps[t] + &rec_both[1] + &self.tau_bias).softplus() + MIN_TAU;
-            let decay = tau.reciprocal().neg().exp();
+            let decay = match &dt_steps {
+                Some(steps) => (&steps[t] * tau.reciprocal()).neg().exp(),
+                None => tau.reciprocal().neg().exp(),
+            };
             let one_minus_decay = decay.neg() + 1.0;
             h = &decay * &h + &one_minus_decay * candidate;
             hs.push(h.shallow_clone());
@@ -220,12 +251,23 @@ impl RungLiquidGaussian {
         }
     }
 
-    /// Advance one tick with explicit recurrent state:
+    /// Advance one tick with explicit recurrent state and unit `Δt = 1.0`:
     /// returns `(mu [B], log_std [B], value [B], next_state)`.
     pub fn forward_step(
         &self,
         obs: &Tensor,
         state: Option<&TemporalLiquidState>,
+    ) -> (Tensor, Tensor, Tensor, TemporalLiquidState) {
+        self.forward_step_with_dt(obs, state, 1.0)
+    }
+
+    /// Advance one tick with explicit recurrent state and inter-tick elapsed
+    /// seconds `dt_secs`: returns `(mu [B], log_std [B], value [B], next_state)`.
+    pub fn forward_step_with_dt(
+        &self,
+        obs: &Tensor,
+        state: Option<&TemporalLiquidState>,
+        dt_secs: f32,
     ) -> (Tensor, Tensor, Tensor, TemporalLiquidState) {
         let x = obs.to_kind(Kind::Float);
         let batch = x.size()[0];
@@ -237,8 +279,8 @@ impl RungLiquidGaussian {
                 &zero_fallback
             }
         };
-        let (h_actor, next_actor_h) = self.actor_cell.step(&x, &st.actor_h);
-        let (h_critic, next_critic_h) = self.critic_cell.step(&x, &st.critic_h);
+        let (h_actor, next_actor_h) = self.actor_cell.step_with_dt(&x, &st.actor_h, dt_secs);
+        let (h_critic, next_critic_h) = self.critic_cell.step_with_dt(&x, &st.critic_h, dt_secs);
         let mu = self.mu_head.forward(&h_actor).squeeze_dim(-1);
         let log_std = self
             .log_std_head
@@ -257,23 +299,43 @@ impl RungLiquidGaussian {
         )
     }
 
-    /// Deterministic mean action `tanh(μ)` + updated recurrent state.
+    /// Deterministic mean action `tanh(μ)` + updated recurrent state (`Δt = 1.0`).
     pub fn mean_action_step(
         &self,
         obs: &Tensor,
         state: Option<&TemporalLiquidState>,
     ) -> (Tensor, TemporalLiquidState) {
-        let (mu, _, _, next_state) = self.forward_step(obs, state);
+        self.mean_action_step_with_dt(obs, state, 1.0)
+    }
+
+    /// Deterministic mean action `tanh(μ)` + updated recurrent state over `dt_secs`.
+    pub fn mean_action_step_with_dt(
+        &self,
+        obs: &Tensor,
+        state: Option<&TemporalLiquidState>,
+        dt_secs: f32,
+    ) -> (Tensor, TemporalLiquidState) {
+        let (mu, _, _, next_state) = self.forward_step_with_dt(obs, state, dt_secs);
         (mu.tanh(), next_state)
     }
 
-    /// Sample `a = tanh(z)` + log-prob + critic value + updated recurrent state.
+    /// Sample `a = tanh(z)` + log-prob + critic value + updated recurrent state (`Δt = 1.0`).
     pub fn action_and_log_prob_step(
         &self,
         obs: &Tensor,
         state: Option<&TemporalLiquidState>,
     ) -> (Tensor, Tensor, Tensor, TemporalLiquidState) {
-        let (mu, log_std, value, next_state) = self.forward_step(obs, state);
+        self.action_and_log_prob_step_with_dt(obs, state, 1.0)
+    }
+
+    /// Sample `a = tanh(z)` + log-prob + critic value + updated recurrent state over `dt_secs`.
+    pub fn action_and_log_prob_step_with_dt(
+        &self,
+        obs: &Tensor,
+        state: Option<&TemporalLiquidState>,
+        dt_secs: f32,
+    ) -> (Tensor, Tensor, Tensor, TemporalLiquidState) {
+        let (mu, log_std, value, next_state) = self.forward_step_with_dt(obs, state, dt_secs);
         let std = log_std.exp();
         let noise = mu.randn_like();
         let pre_tanh = &mu + &std * noise;
@@ -282,11 +344,21 @@ impl RungLiquidGaussian {
         (action, log_prob, value, next_state)
     }
 
-    /// Full-episode sequence forward over `obs_seq: [E, T, obs_dim]` from zero state:
-    /// returns `(mu [E, T], log_std [E, T], values [E, T])`.
+    /// Full-episode sequence forward over `obs_seq: [E, T, obs_dim]` from zero state
+    /// with unit `Δt = 1.0`: returns `(mu [E, T], log_std [E, T], values [E, T])`.
     pub fn forward_sequence(&self, obs_seq: &Tensor) -> (Tensor, Tensor, Tensor) {
-        let h_actor = self.actor_cell.forward_sequence(obs_seq);
-        let h_critic = self.critic_cell.forward_sequence(obs_seq);
+        self.forward_sequence_with_dt(obs_seq, None)
+    }
+
+    /// Full-episode sequence forward over `obs_seq: [E, T, obs_dim]` with optional
+    /// per-step `dt_seq: [E, T]` in seconds.
+    pub fn forward_sequence_with_dt(
+        &self,
+        obs_seq: &Tensor,
+        dt_seq: Option<&Tensor>,
+    ) -> (Tensor, Tensor, Tensor) {
+        let h_actor = self.actor_cell.forward_sequence_with_dt(obs_seq, dt_seq);
+        let h_critic = self.critic_cell.forward_sequence_with_dt(obs_seq, dt_seq);
         let mu = self.mu_head.forward(&h_actor).squeeze_dim(-1);
         let log_std = self
             .log_std_head
@@ -297,15 +369,26 @@ impl RungLiquidGaussian {
         (mu, log_std, values)
     }
 
-    /// Single-pass sequence evaluation for recurrent PPO BPTT:
-    /// `obs_seq: [E, T, obs_dim]`, `actions_seq: [E, T]` ->
-    /// `(log_probs [E, T], entropy [E, T], mu [E, T], values [E, T])`.
+    /// Single-pass sequence evaluation for recurrent PPO BPTT (`Δt = 1.0`).
     pub fn evaluate_sequence(
         &self,
         obs_seq: &Tensor,
         actions_seq: &Tensor,
     ) -> (Tensor, Tensor, Tensor, Tensor) {
-        let (mu, log_std, values) = self.forward_sequence(obs_seq);
+        self.evaluate_sequence_with_dt(obs_seq, actions_seq, None)
+    }
+
+    /// Single-pass sequence evaluation for recurrent PPO BPTT with optional
+    /// per-step inter-tick `dt_seq: [E, T]` in seconds:
+    /// `obs_seq: [E, T, obs_dim]`, `actions_seq: [E, T]` ->
+    /// `(log_probs [E, T], entropy [E, T], mu [E, T], values [E, T])`.
+    pub fn evaluate_sequence_with_dt(
+        &self,
+        obs_seq: &Tensor,
+        actions_seq: &Tensor,
+        dt_seq: Option<&Tensor>,
+    ) -> (Tensor, Tensor, Tensor, Tensor) {
+        let (mu, log_std, values) = self.forward_sequence_with_dt(obs_seq, dt_seq);
         let action = actions_seq.clamp(-0.999_999, 0.999_999);
         let pre_tanh = atanh(&action);
         let log_prob = gaussian_log_prob(&pre_tanh, &mu, &log_std) - tanh_jacobian(&pre_tanh);
@@ -465,6 +548,59 @@ mod tests {
         assert!(
             diff > 1e-5,
             "temporal liquid must distinguish crash vs squeeze history on identical current obs: diff={diff}"
+        );
+    }
+
+    #[test]
+    fn temporal_liquid_variable_dt_step_matches_sequence_and_scales_decay() {
+        let vs = nn::VarStore::new(Device::Cpu);
+        let obs_dim = 26_i64;
+        let ac = RungLiquidGaussian::new(&vs, obs_dim, 4, &PpoConfig::default());
+        let obs_seq = Tensor::randn(&[1, 8, obs_dim], (Kind::Float, Device::Cpu));
+        let dts_vec: [f32; 8] = [1.0, 0.1, 0.25, 2.5, 0.05, 8.0, 1.0, 0.5];
+        let dt_seq = Tensor::from_slice(&dts_vec).view([1, 8]);
+
+        let (seq_mu, seq_ls, seq_val) = ac.forward_sequence_with_dt(&obs_seq, Some(&dt_seq));
+        let mut state = ac.init_state(1);
+        let mut step_mus = Vec::new();
+        let mut step_lss = Vec::new();
+        let mut step_vals = Vec::new();
+        for (t, &dt) in dts_vec.iter().enumerate() {
+            let obs_t = obs_seq.select(1, t as i64);
+            let (mu, ls, val, next) = ac.forward_step_with_dt(&obs_t, Some(&state), dt);
+            step_mus.push(mu);
+            step_lss.push(ls);
+            step_vals.push(val);
+            state = next;
+        }
+        let mus = Tensor::stack(&step_mus, 1);
+        let lss = Tensor::stack(&step_lss, 1);
+        let vals = Tensor::stack(&step_vals, 1);
+
+        let mu_err = (&seq_mu - &mus).abs().max().double_value(&[]);
+        let ls_err = (&seq_ls - &lss).abs().max().double_value(&[]);
+        let val_err = (&seq_val - &vals).abs().max().double_value(&[]);
+        assert!(mu_err < 1e-5, "variable-dt mu mismatch: {mu_err}");
+        assert!(ls_err < 1e-5, "variable-dt log_std mismatch: {ls_err}");
+        assert!(val_err < 1e-5, "variable-dt value mismatch: {val_err}");
+
+        // Larger Δt must decay prior state faster than tiny Δt on identical input.
+        let shock = Tensor::full(&[1, obs_dim], 1.0, (Kind::Float, Device::Cpu));
+        let calm = Tensor::full(&[1, obs_dim], -1.0, (Kind::Float, Device::Cpu));
+        let (_, _, _, st_after_shock) = ac.forward_step_with_dt(&shock, None, 1.0);
+        let (_, _, _, st_short) = ac.forward_step_with_dt(&calm, Some(&st_after_shock), 0.1);
+        let (_, _, _, st_long) = ac.forward_step_with_dt(&calm, Some(&st_after_shock), 10.0);
+        let dist_short = (&st_short.actor_h - &st_after_shock.actor_h)
+            .abs()
+            .mean(Kind::Float)
+            .double_value(&[]);
+        let dist_long = (&st_long.actor_h - &st_after_shock.actor_h)
+            .abs()
+            .mean(Kind::Float)
+            .double_value(&[]);
+        assert!(
+            dist_long > dist_short,
+            "larger dt must move hidden state further from prior state: long={dist_long} short={dist_short}"
         );
     }
 }

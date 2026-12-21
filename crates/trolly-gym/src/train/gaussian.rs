@@ -15,7 +15,8 @@ use crate::ppo::{
 use crate::replay::{SliceBenchmarkResult, TickSliceReplayBuffer};
 use crate::sim::{
     clamp_inventory_target, run_episode_with_targets, run_tape_episode_with_targets,
-    MicrostructureConfig, MicrostructureSim, MicrostructureStats,
+    run_tape_episode_with_targets_and_dt, MicrostructureConfig, MicrostructureSim,
+    MicrostructureStats,
 };
 
 use super::checkpoint::{
@@ -35,6 +36,29 @@ pub const GAUSSIAN_MAX_GRAD_NORM: f64 = 0.5;
 /// Gentle L2 penalty on pre-tanh `μ` so `tanh(μ)` cannot saturate into dead
 /// boundary plateaus (`|μ| >> 5`, `d(tanh)/dμ ≈ 0`).
 pub const GAUSSIAN_MU_REG_COEF: f64 = 5e-3;
+
+/// Temporal smoothness penalty on tick-to-tick `μ_t - μ_{t-1}` changes over valid
+/// adjacent episode steps so policies stop micro-churning spread in calm markets
+/// while still permitting decisive regime shifts on crashes and squeezes.
+pub const GAUSSIAN_MU_SMOOTH_COEF: f64 = 2e-3;
+
+/// Default cosine LR decay horizon (in PPO updates) for recurrent temporal CfC
+/// liquid training so 128-step BPTT settles smoothly without basin oscillation.
+pub const DEFAULT_LIQUID_LR_DECAY_UPDATES: usize = 20_000;
+
+/// Floor multiplier for cosine LR annealing (`lr_min = base_lr * MIN_LR_SCALE`).
+pub const MIN_LR_SCALE: f64 = 0.15;
+
+/// Cosine learning-rate scale in `[min_scale, 1.0]` over `decay_updates`.
+/// Returns `1.0` when `decay_updates == 0` (decay disabled).
+pub fn cosine_lr_scale(update: usize, decay_updates: usize, min_scale: f64) -> f64 {
+    if decay_updates == 0 {
+        return 1.0;
+    }
+    let floor = min_scale.clamp(0.01, 1.0);
+    let progress = (update as f64 / decay_updates as f64).clamp(0.0, 1.0);
+    floor + 0.5 * (1.0 - floor) * (1.0 + (std::f64::consts::PI * progress).cos())
+}
 
 /// Default number of episodes pooled into each PPO batch so every update
 /// normalizes advantages and gradients across a mix of calm and tail regimes.
@@ -88,6 +112,39 @@ pub fn gaussian_microstructure_wolf_config() -> WolfPpoConfig {
         alpha_lose,
         alpha_win: alpha_lose / 4.0,
         payoff_window: 100,
+    }
+}
+
+/// Recurrent-tuned WoLF-PPO hyperparameters for the temporal CfC / LTC Gaussian
+/// policy (`gaussian_liquid`).
+///
+/// Uses a gentler Adam step size (`alpha_lose = 1.2e-4`, `alpha_win = 3e-5`) and
+/// slightly tighter entropy (`0.015`) so 128-step BPTT stabilizes recurrent time
+/// constants without jumping out of high-scoring validation basins.
+pub fn gaussian_liquid_wolf_config() -> WolfPpoConfig {
+    let alpha_lose = 1.2e-4;
+    WolfPpoConfig {
+        ppo: PpoConfig {
+            clip_epsilon: 0.2,
+            entropy_coef: 0.015,
+            value_coef: 0.5,
+            ppo_epochs: 4,
+            hidden_sizes: vec![64, 64],
+            lr: alpha_lose,
+            use_adam: true,
+            ..Default::default()
+        },
+        alpha_lose,
+        alpha_win: alpha_lose / 4.0,
+        payoff_window: 100,
+    }
+}
+
+/// Architecture-matched WoLF-PPO defaults (`Mlp` vs recurrent `LiquidRungs`).
+pub fn gaussian_wolf_config_for(architecture: GaussianArchitecture) -> WolfPpoConfig {
+    match architecture {
+        GaussianArchitecture::Mlp => gaussian_microstructure_wolf_config(),
+        GaussianArchitecture::LiquidRungs => gaussian_liquid_wolf_config(),
     }
 }
 
@@ -154,10 +211,19 @@ impl GaussianPolicy {
         obs: &Tensor,
         state: Option<&TemporalLiquidState>,
     ) -> (Tensor, Option<TemporalLiquidState>) {
+        self.mean_action_step_with_dt(obs, state, 1.0)
+    }
+
+    pub fn mean_action_step_with_dt(
+        &self,
+        obs: &Tensor,
+        state: Option<&TemporalLiquidState>,
+        dt_secs: f32,
+    ) -> (Tensor, Option<TemporalLiquidState>) {
         match self {
             Self::Mlp(m) => (m.mean_action(obs), None),
             Self::LiquidRungs(m) => {
-                let (action, next) = m.mean_action_step(obs, state);
+                let (action, next) = m.mean_action_step_with_dt(obs, state, dt_secs);
                 (action, Some(next))
             }
         }
@@ -175,13 +241,22 @@ impl GaussianPolicy {
         obs: &Tensor,
         state: Option<&TemporalLiquidState>,
     ) -> (Tensor, Tensor, Tensor, Option<TemporalLiquidState>) {
+        self.action_and_log_prob_step_with_dt(obs, state, 1.0)
+    }
+
+    pub fn action_and_log_prob_step_with_dt(
+        &self,
+        obs: &Tensor,
+        state: Option<&TemporalLiquidState>,
+        dt_secs: f32,
+    ) -> (Tensor, Tensor, Tensor, Option<TemporalLiquidState>) {
         match self {
             Self::Mlp(m) => {
                 let (a, lp, v) = m.action_and_log_prob(obs);
                 (a, lp, v, None)
             }
             Self::LiquidRungs(m) => {
-                let (a, lp, v, next) = m.action_and_log_prob_step(obs, state);
+                let (a, lp, v, next) = m.action_and_log_prob_step_with_dt(obs, state, dt_secs);
                 (a, lp, v, Some(next))
             }
         }
@@ -199,9 +274,18 @@ impl GaussianPolicy {
         obs_seq: &Tensor,
         actions_seq: &Tensor,
     ) -> (Tensor, Tensor, Tensor, Tensor) {
+        self.evaluate_sequence_with_dt(obs_seq, actions_seq, None)
+    }
+
+    pub fn evaluate_sequence_with_dt(
+        &self,
+        obs_seq: &Tensor,
+        actions_seq: &Tensor,
+        dt_seq: Option<&Tensor>,
+    ) -> (Tensor, Tensor, Tensor, Tensor) {
         match self {
             Self::Mlp(m) => m.evaluate_sequence(obs_seq, actions_seq),
-            Self::LiquidRungs(m) => m.evaluate_sequence(obs_seq, actions_seq),
+            Self::LiquidRungs(m) => m.evaluate_sequence_with_dt(obs_seq, actions_seq, dt_seq),
         }
     }
 
@@ -214,8 +298,8 @@ impl GaussianPolicy {
 }
 
 /// Padded episode-sequence PPO batch (`[E, T_max, ...]`) with a valid-step mask
-/// (`1.0` for real steps, `0.0` for trailing padding) for exact recurrent BPTT
-/// and single-pass MLP sequence updates.
+/// (`1.0` for real steps, `0.0` for trailing padding) and per-step inter-tick
+/// `dts` (seconds) for exact continuous-time recurrent BPTT.
 pub struct GaussianSequenceBatch {
     pub observations: Tensor,
     pub actions: Tensor,
@@ -223,6 +307,7 @@ pub struct GaussianSequenceBatch {
     pub returns: Tensor,
     pub advantages: Tensor,
     pub mask: Tensor,
+    pub dts: Tensor,
 }
 
 /// `true` when `path` is under the retired unit-lot fossil tree.
@@ -243,6 +328,7 @@ pub struct ContinuousOnPolicyTransition {
     pub value: f32,
     pub reward: f32,
     pub done: bool,
+    pub dt_secs: f32,
 }
 
 /// Collects `horizon` tanh-Gaussian transitions (`action: f32`).
@@ -303,6 +389,7 @@ impl GaussianRolloutCollector {
                 value: value_f,
                 reward: out.reward * GAUSSIAN_REWARD_SCALE,
                 done: out.done,
+                dt_secs: 1.0,
             });
 
             state = if out.done {
@@ -333,9 +420,33 @@ impl GaussianRolloutCollector {
     where
         F: FnMut(Vec<f32>, f32) -> StepOutput,
     {
+        self.append_episode_with_dt(actor_critic, initial_obs, 1.0, max_steps, |obs, act| {
+            (env_step(obs, act), 1.0)
+        })
+    }
+
+    /// Same as [`Self::append_episode`], threading real per-tick elapsed seconds
+    /// `dt_secs` into continuous-time recurrent policies and storing it for exact
+    /// sequence BPTT.
+    pub fn append_episode_with_dt<F>(
+        &mut self,
+        actor_critic: &GaussianPolicy,
+        initial_obs: Vec<f32>,
+        initial_dt_secs: f32,
+        max_steps: usize,
+        mut env_step: F,
+    ) -> usize
+    where
+        F: FnMut(Vec<f32>, f32) -> (StepOutput, f32),
+    {
         let steps_cap = max_steps.max(1);
         let obs_dim = initial_obs.len();
         let mut current_obs = initial_obs;
+        let mut current_dt = if initial_dt_secs.is_finite() && initial_dt_secs > 0.0 {
+            initial_dt_secs
+        } else {
+            1.0
+        };
         let mut state = actor_critic.init_state(1);
         let mut collected = 0usize;
 
@@ -347,14 +458,14 @@ impl GaussianRolloutCollector {
 
             let (action, log_prob, value_t, next_state) = {
                 let _no_grad = tch::no_grad_guard();
-                actor_critic.action_and_log_prob_step(&obs_t, state.as_ref())
+                actor_critic.action_and_log_prob_step_with_dt(&obs_t, state.as_ref(), current_dt)
             };
 
             let action_f = clamp_inventory_target(action.double_value(&[]) as f32);
             let log_prob_f = log_prob.double_value(&[]) as f32;
             let value_f = value_t.double_value(&[]) as f32;
 
-            let out = env_step(current_obs.clone(), action_f);
+            let (out, next_dt) = env_step(current_obs.clone(), action_f);
             let is_last = out.done || step_idx + 1 >= steps_cap;
             self.transitions.push(ContinuousOnPolicyTransition {
                 observation: current_obs,
@@ -363,12 +474,18 @@ impl GaussianRolloutCollector {
                 value: value_f,
                 reward: out.reward * GAUSSIAN_REWARD_SCALE,
                 done: is_last,
+                dt_secs: current_dt,
             });
             collected += 1;
             if out.done {
                 break;
             }
             state = next_state;
+            current_dt = if next_dt.is_finite() && next_dt > 0.0 {
+                next_dt
+            } else {
+                1.0
+            };
             current_obs = out.next_observation;
             if current_obs.len() != obs_dim {
                 current_obs = vec![0.0_f32; obs_dim];
@@ -378,7 +495,7 @@ impl GaussianRolloutCollector {
     }
 
     /// Pack collected transitions into padded `[E, T_max, ...]` episode sequences
-    /// with per-episode GAE and a `[E, T_max]` valid-step mask for recurrent BPTT.
+    /// with per-episode GAE, valid-step mask, and per-step `dts` for recurrent BPTT.
     pub fn into_sequence_batch_on(
         &self,
         bootstrap_value: f32,
@@ -406,6 +523,7 @@ impl GaussianRolloutCollector {
         let mut ret_buf = vec![0.0_f32; num_ep * max_len];
         let mut adv_buf = vec![0.0_f32; num_ep * max_len];
         let mut mask_buf = vec![0.0_f32; num_ep * max_len];
+        let mut dt_buf = vec![1.0_f32; num_ep * max_len];
 
         for (e, ep) in episodes.iter().enumerate() {
             let shims: Vec<OnPolicyTransition> = ep
@@ -435,6 +553,7 @@ impl GaussianRolloutCollector {
                 ret_buf[idx] = returns[t];
                 adv_buf[idx] = advantages[t];
                 mask_buf[idx] = 1.0;
+                dt_buf[idx] = tr.dt_secs;
             }
         }
 
@@ -462,6 +581,10 @@ impl GaussianRolloutCollector {
                 .to_kind(Kind::Float)
                 .to_device(device),
             mask: Tensor::from_slice(&mask_buf)
+                .reshape(&[e_i64, t_i64])
+                .to_kind(Kind::Float)
+                .to_device(device),
+            dts: Tensor::from_slice(&dt_buf)
                 .reshape(&[e_i64, t_i64])
                 .to_kind(Kind::Float)
                 .to_device(device),
@@ -627,11 +750,16 @@ impl GaussianPpoTrainer {
             &batch.advantages * &batch.mask
         };
 
+        let t_len = batch.observations.size()[1];
         let mut total_loss = 0.0_f64;
         for _ in 0..self.config.ppo_epochs {
             let (log_probs, entropy, mu, values) = self
                 .actor_critic
-                .evaluate_sequence(&batch.observations, &batch.actions);
+                .evaluate_sequence_with_dt(
+                    &batch.observations,
+                    &batch.actions,
+                    Some(&batch.dts),
+                );
 
             let ratio = ((&log_probs - &batch.old_log_probs) * &batch.mask).exp();
             let surr1 = &ratio * &adv;
@@ -646,9 +774,19 @@ impl GaussianPpoTrainer {
             let entropy_bonus = (&entropy * &batch.mask).sum(Kind::Float) / &mask_sum;
             let mu_reg =
                 (mu.square() * &batch.mask).sum(Kind::Float) / &mask_sum * GAUSSIAN_MU_REG_COEF;
+            let mu_smooth = if t_len > 1 {
+                let diff = mu.narrow(1, 1, t_len - 1) - mu.narrow(1, 0, t_len - 1);
+                let pair_mask =
+                    batch.mask.narrow(1, 1, t_len - 1) * batch.mask.narrow(1, 0, t_len - 1);
+                let pair_sum = pair_mask.sum(Kind::Float).clamp_min(1.0);
+                (diff.square() * &pair_mask).sum(Kind::Float) / &pair_sum * GAUSSIAN_MU_SMOOTH_COEF
+            } else {
+                Tensor::from(0.0_f32).to_device(mu.device())
+            };
             let loss = &policy_loss + self.config.value_coef * &value_loss
                 - self.config.entropy_coef * &entropy_bonus
-                + mu_reg;
+                + mu_reg
+                + mu_smooth;
 
             self.optimizer
                 .backward_step_clip_norm(&loss, GAUSSIAN_MAX_GRAD_NORM);
@@ -665,6 +803,7 @@ pub struct GaussianWolfPpoTrainer {
     payoff_history: std::collections::VecDeque<f64>,
     rolling_avg_payoff: f64,
     current_payoff: f64,
+    lr_scale: f64,
 }
 
 impl GaussianWolfPpoTrainer {
@@ -688,6 +827,7 @@ impl GaussianWolfPpoTrainer {
             payoff_history: std::collections::VecDeque::new(),
             rolling_avg_payoff: 0.0,
             current_payoff: 0.0,
+            lr_scale: 1.0,
         }
     }
 
@@ -699,12 +839,20 @@ impl GaussianWolfPpoTrainer {
         self.current_payoff > self.rolling_avg_payoff
     }
 
+    /// Set a multiplicative annealing scale on both `alpha_win` and `alpha_lose`.
+    pub fn set_lr_scale(&mut self, scale: f64) {
+        if scale.is_finite() && scale > 0.0 {
+            self.lr_scale = scale;
+        }
+    }
+
     pub fn active_lr(&self) -> f64 {
-        if self.is_winning() {
+        let base = if self.is_winning() {
             self.config.alpha_win
         } else {
             self.config.alpha_lose
-        }
+        };
+        base * self.lr_scale
     }
 
     pub fn policy_update(&mut self, batch: &RolloutBatch, episode_return: f64) -> f64 {
@@ -866,7 +1014,8 @@ fn gaussian_sequence_diagnostics(
     batch: &GaussianSequenceBatch,
 ) -> (f64, f64) {
     let _g = tch::no_grad_guard();
-    let (_, entropy, _, values) = ac.evaluate_sequence(&batch.observations, &batch.actions);
+    let (_, entropy, _, values) =
+        ac.evaluate_sequence_with_dt(&batch.observations, &batch.actions, Some(&batch.dts));
     let mask_sum = batch.mask.sum(Kind::Float).clamp_min(1.0);
     let v_err = values.smooth_l1_loss(&batch.returns, tch::Reduction::None, 1.0);
     let value_loss = ((v_err * &batch.mask).sum(Kind::Float) / &mask_sum).double_value(&[]);
@@ -892,6 +1041,8 @@ pub struct GaussianMicrostructureTrainConfig {
     /// Volatility-scaled quadratic inventory risk aversion for training shaping
     /// (`0.0` disables shaping; evaluations remain pure unshaped PnL in bps).
     pub risk_aversion: f32,
+    /// Cosine LR decay horizon in PPO updates (`0` disables LR annealing).
+    pub lr_decay_updates: usize,
 }
 
 impl Default for GaussianMicrostructureTrainConfig {
@@ -913,6 +1064,7 @@ impl Default for GaussianMicrostructureTrainConfig {
             replay_buffer: None,
             episodes_per_update: DEFAULT_EPISODES_PER_UPDATE,
             risk_aversion: DEFAULT_INVENTORY_RISK_AVERSION,
+            lr_decay_updates: 0,
         }
     }
 }
@@ -933,6 +1085,7 @@ pub struct GaussianMicrostructureTrainSession {
     horizon: usize,
     episodes_per_update: usize,
     risk_aversion: f32,
+    lr_decay_updates: usize,
     data_window: String,
     config_fingerprint: String,
     replay_buffer: Option<TickSliceReplayBuffer>,
@@ -960,15 +1113,17 @@ impl GaussianMicrostructureTrainSession {
             horizon: config.driver.horizon.max(1),
             episodes_per_update,
             risk_aversion,
+            lr_decay_updates: config.lr_decay_updates,
             data_window: config.data_window.clone(),
             config_fingerprint: format!(
-                "gaussian {:?} hidden={:?} seed={} lambda={} ep={} risk={:.3}",
+                "gaussian {:?} hidden={:?} seed={} lambda={} ep={} risk={:.3} lr_decay={}",
                 config.driver.architecture,
                 config.wolf.ppo.hidden_sizes,
                 config.sim.seed,
                 config.sim.lambda,
                 episodes_per_update,
-                risk_aversion
+                risk_aversion,
+                config.lr_decay_updates
             ),
             replay_buffer: config.replay_buffer.clone(),
             rng_state: config.sim.seed.wrapping_add(0x517C_C1B7_2722_0A95),
@@ -1016,6 +1171,9 @@ impl GaussianMicrostructureTrainSession {
     }
 
     pub fn train_step(&mut self) -> (TrainMetrics, MicrostructureStats) {
+        let lr_scale = cosine_lr_scale(self.update_count, self.lr_decay_updates, MIN_LR_SCALE);
+        self.driver.trainer.set_lr_scale(lr_scale);
+
         let sim_config = &self.sim_config;
         let horizon = self.horizon;
         let risk_aversion = self.risk_aversion;
@@ -1052,7 +1210,9 @@ impl GaussianMicrostructureTrainSession {
                 MicrostructureSim::new(ep_cfg)
             };
             let _ = sim.reset();
-            collector.append_episode(ac, sim.ladder_observation(), horizon, |_, action| {
+            let init_obs = sim.ladder_observation();
+            let init_dt = sim.last_dt_secs();
+            collector.append_episode_with_dt(ac, init_obs, init_dt, horizon, |_, action| {
                 let result = sim.step_target(action);
                 let penalty = inventory_risk_penalty_bps(
                     sim.inventory(),
@@ -1064,11 +1224,14 @@ impl GaussianMicrostructureTrainSession {
                 if result.done {
                     last_stats = sim.finish_episode();
                 }
-                StepOutput {
-                    next_observation: sim.ladder_observation(),
-                    reward: shaped_reward,
-                    done: result.done,
-                }
+                (
+                    StepOutput {
+                        next_observation: sim.ladder_observation(),
+                        reward: shaped_reward,
+                        done: result.done,
+                    },
+                    sim.last_dt_secs(),
+                )
             });
         });
 
@@ -1167,7 +1330,7 @@ pub fn evaluate_gaussian_mean_action(
         let mut state = actor_critic.init_state(1);
         let stats = run_episode_with_targets(config, seed, |_, ladder| {
             let (action, next) =
-                mean_action_step_from_obs(actor_critic, ladder, obs_dim, state.as_ref());
+                mean_action_step_from_obs(actor_critic, ladder, obs_dim, state.as_ref(), 1.0);
             state = next;
             action
         });
@@ -1199,12 +1362,18 @@ pub fn evaluate_gaussian_benchmarks(
         let mut policy_tape = slice.tape.clone();
         policy_tape.reset();
         let mut state = actor_critic.init_state(1);
-        let policy_stats = run_tape_episode_with_targets(config, policy_tape, |_, ladder| {
-            let (action, next) =
-                mean_action_step_from_obs(actor_critic, ladder, obs_dim, state.as_ref());
-            state = next;
-            action
-        });
+        let policy_stats =
+            run_tape_episode_with_targets_and_dt(config, policy_tape, |_, ladder, dt_secs| {
+                let (action, next) = mean_action_step_from_obs(
+                    actor_critic,
+                    ladder,
+                    obs_dim,
+                    state.as_ref(),
+                    dt_secs,
+                );
+                state = next;
+                action
+            });
         let mut hold_tape = slice.tape.clone();
         hold_tape.reset();
         let hold_stats = run_tape_episode_with_targets(config, hold_tape, |_, _| 0.0);
@@ -1229,13 +1398,14 @@ fn mean_action_step_from_obs(
     obs: &[f32],
     obs_dim: i64,
     state: Option<&TemporalLiquidState>,
+    dt_secs: f32,
 ) -> (f32, Option<TemporalLiquidState>) {
     let t = Tensor::from_slice(obs)
         .to_device(ac.device())
         .to_kind(Kind::Float)
         .view([1, obs_dim]);
     let _g = tch::no_grad_guard();
-    let (a, next) = ac.mean_action_step(&t, state);
+    let (a, next) = ac.mean_action_step_with_dt(&t, state, dt_secs);
     (clamp_inventory_target(a.double_value(&[]) as f32), next)
 }
 
@@ -1317,6 +1487,7 @@ mod tests {
             replay_buffer: None,
             episodes_per_update: 2,
             risk_aversion: DEFAULT_INVENTORY_RISK_AVERSION,
+            lr_decay_updates: 0,
         };
         let (metrics, eval, _) = run_gaussian_ladder_train(config);
         assert_eq!(metrics.len(), 2);
@@ -1389,6 +1560,7 @@ mod tests {
             replay_buffer: None,
             episodes_per_update: 2,
             risk_aversion: DEFAULT_INVENTORY_RISK_AVERSION,
+            lr_decay_updates: 0,
         };
         let (metrics, eval, _) = run_gaussian_ladder_train(config);
         assert_eq!(metrics.len(), 2);
@@ -1448,6 +1620,7 @@ mod tests {
                 replay_buffer: Some(buf.clone()),
                 episodes_per_update: 4,
                 risk_aversion: DEFAULT_INVENTORY_RISK_AVERSION,
+                lr_decay_updates: DEFAULT_LIQUID_LR_DECAY_UPDATES,
             };
             let mut session = GaussianMicrostructureTrainSession::new(&cfg);
             let mut max_loss = 0.0_f64;
@@ -1583,5 +1756,88 @@ mod tests {
             max_err < 1e-4,
             "epoch-0 recurrent PPO ratio must be 1.0 across variable-length episodes, max_err={max_err}"
         );
+    }
+
+    #[test]
+    fn temporal_liquid_variable_dt_tape_rollout_matches_sequence_ratio_one() {
+        use crate::sim::{generate_black_swan_ticks, BlackSwanScenario};
+        use crate::ticks::TickTape;
+
+        let mut rows = generate_black_swan_ticks(
+            BlackSwanScenario::FlashCrash,
+            "SYNTHUSDT",
+            "var-dt-test",
+            12,
+            100.0,
+            0.5,
+            42,
+        );
+        // Assign irregular real-world inter-tick intervals (100ms bursts .. 4s lulls).
+        let offsets_ms: [i64; 12] = [0, 150, 250, 1250, 1300, 5300, 5600, 6600, 6650, 9650, 10150, 11150];
+        let base_ts = rows[0].ts_ms;
+        for (row, off) in rows.iter_mut().zip(offsets_ms.iter()) {
+            row.ts_ms = base_ts + *off;
+        }
+
+        let sim_cfg = MicrostructureConfig {
+            episode_steps: 10,
+            rung_count: 4,
+            ..Default::default()
+        };
+        let obs_dim = sim_cfg.ladder_obs_dim();
+        let vs = nn::VarStore::new(Device::Cpu);
+        let ac = GaussianPolicy::LiquidRungs(RungLiquidGaussian::new(
+            &vs,
+            obs_dim,
+            sim_cfg.rung_count as i64,
+            &gaussian_liquid_wolf_config().ppo,
+        ));
+        let mut sim = MicrostructureSim::with_tape(sim_cfg, TickTape::new(rows));
+        let _ = sim.reset();
+        let mut collector = GaussianRolloutCollector::new(10, 0.99, 0.95);
+        let init_obs = sim.ladder_observation();
+        let init_dt = sim.last_dt_secs();
+        collector.append_episode_with_dt(&ac, init_obs, init_dt, 10, |_, a| {
+            let res = sim.step_target(a);
+            (
+                StepOutput {
+                    next_observation: sim.ladder_observation(),
+                    reward: res.reward,
+                    done: res.done,
+                },
+                sim.last_dt_secs(),
+            )
+        });
+
+        let batch = collector.into_sequence_batch_on(0.0, Device::Cpu);
+        let dt_min = batch.dts.min().double_value(&[]);
+        let dt_max = batch.dts.max().double_value(&[]);
+        assert!(dt_min < 0.2 && dt_max > 2.0, "expected irregular tape dts, got [{dt_min}, {dt_max}]");
+
+        let _g = tch::no_grad_guard();
+        let (eval_lp, _, _, _) =
+            ac.evaluate_sequence_with_dt(&batch.observations, &batch.actions, Some(&batch.dts));
+        let ratio = ((&eval_lp - &batch.old_log_probs) * &batch.mask).exp();
+        let max_err = ((&ratio - 1.0).abs() * &batch.mask)
+            .max()
+            .double_value(&[]);
+        assert!(
+            max_err < 1e-4,
+            "variable-dt rollout vs sequence PPO ratio must be 1.0, max_err={max_err}"
+        );
+    }
+
+    #[test]
+    fn cosine_lr_scale_and_arch_wolf_configs_behave_as_expected() {
+        assert!((cosine_lr_scale(0, 0, MIN_LR_SCALE) - 1.0).abs() < 1e-9);
+        assert!((cosine_lr_scale(0, 1000, MIN_LR_SCALE) - 1.0).abs() < 1e-9);
+        assert!((cosine_lr_scale(500, 1000, MIN_LR_SCALE) - 0.575).abs() < 1e-6);
+        assert!((cosine_lr_scale(1000, 1000, MIN_LR_SCALE) - MIN_LR_SCALE).abs() < 1e-9);
+        assert!((cosine_lr_scale(5000, 1000, MIN_LR_SCALE) - MIN_LR_SCALE).abs() < 1e-9);
+
+        let mlp = gaussian_wolf_config_for(GaussianArchitecture::Mlp);
+        let liq = gaussian_wolf_config_for(GaussianArchitecture::LiquidRungs);
+        assert!(liq.alpha_lose < mlp.alpha_lose);
+        assert!(liq.alpha_win < mlp.alpha_win);
     }
 }

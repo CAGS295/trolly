@@ -239,6 +239,11 @@ where
     }
 }
 
+/// Minimum and maximum clamped inter-tick `Δt` (seconds) exposed to continuous-time
+/// recurrent policies (`decay = exp(-Δt / τ)`).
+pub const MIN_TICK_DT_SECS: f32 = 0.05;
+pub const MAX_TICK_DT_SECS: f32 = 60.0;
+
 /// Run a full episode with continuous target inventory `a ∈ (-1, 1)`.
 ///
 /// `choose` receives `(step_index, ladder_observation)`. Walking `q → a`
@@ -250,6 +255,19 @@ pub fn run_episode_with_targets<F>(
 ) -> MicrostructureEvalStats
 where
     F: FnMut(usize, &[f32]) -> f32,
+{
+    run_episode_with_targets_and_dt(config, seed, |step, obs, _dt| choose(step, obs))
+}
+
+/// Same as [`run_episode_with_targets`], also passing the inter-tick elapsed
+/// seconds `dt_secs` (`1.0` for synthetic ticks) to `choose`.
+pub fn run_episode_with_targets_and_dt<F>(
+    config: &MicrostructureConfig,
+    seed: u64,
+    mut choose: F,
+) -> MicrostructureEvalStats
+where
+    F: FnMut(usize, &[f32], f32) -> f32,
 {
     let mut cfg = config.clone();
     cfg.seed = seed;
@@ -268,6 +286,19 @@ pub fn run_tape_episode_with_targets<F>(
 where
     F: FnMut(usize, &[f32]) -> f32,
 {
+    run_tape_episode_with_targets_and_dt(config, tape, |step, obs, _dt| choose(step, obs))
+}
+
+/// Same as [`run_tape_episode_with_targets`], also passing the inter-tick
+/// elapsed seconds `dt_secs` derived from `TickRow::ts_ms` to `choose`.
+pub fn run_tape_episode_with_targets_and_dt<F>(
+    config: &MicrostructureConfig,
+    tape: TickTape,
+    mut choose: F,
+) -> MicrostructureEvalStats
+where
+    F: FnMut(usize, &[f32], f32) -> f32,
+{
     let mut cfg = config.clone();
     cfg.episode_steps = tape.len().max(1);
     let mut sim = MicrostructureSim::with_tape(cfg, tape);
@@ -276,7 +307,7 @@ where
 
 fn run_sim_with_targets<F>(sim: &mut MicrostructureSim, choose: &mut F) -> MicrostructureEvalStats
 where
-    F: FnMut(usize, &[f32]) -> f32,
+    F: FnMut(usize, &[f32], f32) -> f32,
 {
     let mut trades = 0usize;
     let mut step_idx = 0usize;
@@ -287,7 +318,7 @@ where
 
     loop {
         let ladder = sim.ladder_observation();
-        let target = choose(step_idx, &ladder);
+        let target = choose(step_idx, &ladder, sim.last_dt_secs());
         let old_q = sim.inventory();
         let result = sim.step_target(target);
         if (sim.inventory() - old_q).abs() > 1e-6 {
@@ -395,6 +426,8 @@ pub struct MicrostructureSim {
     tape: Option<TickTape>,
     tape_half_spread_bps: Option<f32>,
     market_context: MarketContextState,
+    prev_tick_ts_ms: Option<i64>,
+    last_dt_secs: f32,
 }
 
 impl MicrostructureSim {
@@ -411,6 +444,8 @@ impl MicrostructureSim {
             tape: None,
             tape_half_spread_bps: None,
             market_context: MarketContextState::default(),
+            prev_tick_ts_ms: None,
+            last_dt_secs: 1.0,
         };
         sim.window = ObservationWindow::new(sim.config.window_frames);
         let _ = sim.reset();
@@ -457,6 +492,28 @@ impl MicrostructureSim {
         self.market_context.vol_ema_bps()
     }
 
+    /// Elapsed seconds between the previous tape tick and the current tick
+    /// (clamped to `[MIN_TICK_DT_SECS, MAX_TICK_DT_SECS]`; `1.0` on reset or
+    /// synthetic ticks without timestamps).
+    pub fn last_dt_secs(&self) -> f32 {
+        self.last_dt_secs
+    }
+
+    fn update_dt_from_ts(&mut self, ts_ms: i64) {
+        if ts_ms > 0 {
+            if let Some(prev) = self.prev_tick_ts_ms {
+                let diff_ms = ts_ms.saturating_sub(prev);
+                self.last_dt_secs =
+                    (diff_ms as f32 / 1000.0).clamp(MIN_TICK_DT_SECS, MAX_TICK_DT_SECS);
+            } else {
+                self.last_dt_secs = 1.0;
+            }
+            self.prev_tick_ts_ms = Some(ts_ms);
+        } else {
+            self.last_dt_secs = 1.0;
+        }
+    }
+
     pub fn ladder_spec(&self) -> DepthLadderSpec {
         let mut spec = self.config.ladder_spec();
         if let Some(half_bps) = self.tape_half_spread_bps {
@@ -479,6 +536,8 @@ impl MicrostructureSim {
         self.episode_reward = 0.0;
         self.tape_half_spread_bps = None;
         self.market_context.reset();
+        self.prev_tick_ts_ms = None;
+        self.last_dt_secs = 1.0;
         if self.config.resample_episode_seeds {
             self.rng_state = self.config.seed.wrapping_add(self.episode_index);
             self.episode_index = self.episode_index.wrapping_add(1);
@@ -570,54 +629,87 @@ impl MicrostructureSim {
     }
 
     fn advance_from_tape(&mut self) {
+        let mut consumed = None;
         if let Some(tape) = &mut self.tape {
             if let Some(row) = tape.next() {
-                self.mid = row.mid;
+                let ts_ms = row.ts_ms;
+                let mid = row.mid;
                 let half_bps = if row.spread > 0.0
                     && row.mid > 0.0
                     && row.spread.is_finite()
                     && row.mid.is_finite()
                 {
                     let h = (((row.spread / 2.0) / row.mid) * f64::from(BPS_SCALE)) as f32;
+                    Some(h)
+                } else {
+                    None
+                };
+                let bid_qty = row.bid_qty;
+                let ask_qty = row.ask_qty;
+                let frame = row.to_features();
+                consumed = Some((ts_ms, mid, half_bps, bid_qty, ask_qty, frame));
+            }
+        }
+        if let Some((ts_ms, mid, half_bps_opt, bid_qty, ask_qty, frame)) = consumed {
+            self.mid = mid;
+            let half_bps = match half_bps_opt {
+                Some(h) => {
                     self.tape_half_spread_bps = Some(h);
                     h
-                } else {
-                    self.config.trade_cost
-                };
-                self.market_context
-                    .update(row.mid, half_bps, row.bid_qty, row.ask_qty);
-                if let Some(frame) = row.to_features() {
-                    self.window.push(frame);
-                    return;
                 }
+                None => self.config.trade_cost,
+            };
+            self.market_context
+                .update(mid, half_bps, bid_qty, ask_qty);
+            self.update_dt_from_ts(ts_ms);
+            if let Some(frame) = frame {
+                self.window.push(frame);
+                return;
             }
         }
         self.push_depth_frame();
     }
 
     fn push_depth_frame(&mut self) {
+        let mut consumed = None;
         if let Some(tape) = &mut self.tape {
             if let Some(row) = tape.next() {
-                self.mid = row.mid;
+                let ts_ms = row.ts_ms;
+                let mid = row.mid;
                 let half_bps = if row.spread > 0.0
                     && row.mid > 0.0
                     && row.spread.is_finite()
                     && row.mid.is_finite()
                 {
                     let h = (((row.spread / 2.0) / row.mid) * f64::from(BPS_SCALE)) as f32;
-                    self.tape_half_spread_bps = Some(h);
-                    h
+                    Some(h)
                 } else {
-                    self.config.trade_cost
+                    None
                 };
-                self.market_context
-                    .update(row.mid, half_bps, row.bid_qty, row.ask_qty);
-                if let Some(frame) = row.to_features() {
-                    self.window.push(frame);
-                    return;
-                }
+                let bid_qty = row.bid_qty;
+                let ask_qty = row.ask_qty;
+                let frame = row.to_features();
+                consumed = Some((ts_ms, mid, half_bps, bid_qty, ask_qty, frame));
             }
         }
+        if let Some((ts_ms, mid, half_bps_opt, bid_qty, ask_qty, frame)) = consumed {
+            self.mid = mid;
+            let half_bps = match half_bps_opt {
+                Some(h) => {
+                    self.tape_half_spread_bps = Some(h);
+                    h
+                }
+                None => self.config.trade_cost,
+            };
+            self.market_context
+                .update(mid, half_bps, bid_qty, ask_qty);
+            self.update_dt_from_ts(ts_ms);
+            if let Some(frame) = frame {
+                self.window.push(frame);
+                return;
+            }
+        }
+        self.last_dt_secs = 1.0;
         let half_bps = self.ladder_spec().delta;
         let qty = f64::from(self.config.ladder_spec().rung_width());
         self.market_context.update(self.mid, half_bps, qty, qty);

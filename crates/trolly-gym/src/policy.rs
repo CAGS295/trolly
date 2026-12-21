@@ -395,7 +395,10 @@ impl PolicyProvider for CheckpointPolicy {
 pub struct GaussianCheckpointPolicy {
     _vs: tch::nn::VarStore,
     model: crate::train::GaussianPolicy,
-    state: std::sync::Mutex<Option<crate::ppo::TemporalLiquidState>>,
+    state: std::sync::Mutex<(
+        Option<crate::ppo::TemporalLiquidState>,
+        Option<std::time::Instant>,
+    )>,
     obs_dim: i64,
     hold_deadzone: f32,
 }
@@ -436,7 +439,7 @@ impl GaussianCheckpointPolicy {
         let sim = crate::sim::MicrostructureConfig::default();
         let obs_dim = sim.ladder_obs_dim();
         let mut vs = tch::nn::VarStore::new(tch::Device::Cpu);
-        let config = crate::train::gaussian_microstructure_wolf_config().ppo;
+        let config = crate::train::gaussian_wolf_config_for(architecture).ppo;
         let model = match architecture {
             crate::train::GaussianArchitecture::Mlp => crate::train::GaussianPolicy::Mlp(
                 crate::ppo::GaussianActorCritic::new(&vs, obs_dim, &config),
@@ -456,7 +459,7 @@ impl GaussianCheckpointPolicy {
         Ok(Self {
             _vs: vs,
             model,
-            state: std::sync::Mutex::new(initial_state),
+            state: std::sync::Mutex::new((initial_state, None)),
             obs_dim,
             hold_deadzone,
         })
@@ -465,7 +468,7 @@ impl GaussianCheckpointPolicy {
     /// Reset any recurrent temporal-liquid hidden state (e.g. on session restart).
     pub fn reset_state(&self) {
         if let Ok(mut guard) = self.state.lock() {
-            *guard = self.model.init_state(1);
+            *guard = (self.model.init_state(1), None);
         }
     }
 }
@@ -489,9 +492,20 @@ impl PolicyProvider for GaussianCheckpointPolicy {
         }
         let input = tch::Tensor::from_slice(&padded).view([1, self.obs_dim]);
         let _guard = tch::no_grad_guard();
-        let target = if let Ok(mut st) = self.state.lock() {
-            let (a, next) = self.model.mean_action_step(&input, st.as_ref());
-            *st = next;
+        let target = if let Ok(mut guard) = self.state.lock() {
+            let now = std::time::Instant::now();
+            let dt_secs = match guard.1 {
+                Some(prev) => now
+                    .duration_since(prev)
+                    .as_secs_f32()
+                    .clamp(crate::sim::MIN_TICK_DT_SECS, crate::sim::MAX_TICK_DT_SECS),
+                None => 1.0,
+            };
+            let (a, next) = self
+                .model
+                .mean_action_step_with_dt(&input, guard.0.as_ref(), dt_secs);
+            guard.0 = next;
+            guard.1 = Some(now);
             a.double_value(&[]) as f32
         } else {
             self.model.mean_action(&input).double_value(&[]) as f32

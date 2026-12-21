@@ -59,13 +59,14 @@ pub use microstructure_completion::{
 };
 pub use smoke::{smoke_train_loop, SmokeTrainConfig};
 pub use gaussian::{
-    evaluate_gaussian_benchmarks, evaluate_gaussian_mean_action,
-    gaussian_microstructure_wolf_config, inventory_risk_penalty_bps, is_retired_unit_lot_dir,
-    run_gaussian_ladder_train, ContinuousOnPolicyTransition, GaussianArchitecture,
-    GaussianMeanActionEval, GaussianMicrostructureTrainConfig, GaussianMicrostructureTrainSession,
-    GaussianPolicy, GaussianPpoTrainer, GaussianRolloutCollector, GaussianSequenceBatch,
-    GaussianTrainDriverConfig, GaussianWolfPpoTrainDriver, GaussianWolfPpoTrainer, DEFAULT_EPISODES_PER_UPDATE,
-    DEFAULT_INVENTORY_RISK_AVERSION, GAUSSIAN_LIQUID_ARCH, GAUSSIAN_MAX_GRAD_NORM,
-    GAUSSIAN_MLP_ARCH, GAUSSIAN_MU_REG_COEF, GAUSSIAN_REWARD_SCALE,
-    RETIRED_UNIT_LOT_MICROSTRUCTURE,
+    cosine_lr_scale, evaluate_gaussian_benchmarks, evaluate_gaussian_mean_action,
+    gaussian_liquid_wolf_config, gaussian_microstructure_wolf_config, gaussian_wolf_config_for,
+    inventory_risk_penalty_bps, is_retired_unit_lot_dir, run_gaussian_ladder_train,
+    ContinuousOnPolicyTransition, GaussianArchitecture, GaussianMeanActionEval,
+    GaussianMicrostructureTrainConfig, GaussianMicrostructureTrainSession, GaussianPolicy,
+    GaussianPpoTrainer, GaussianRolloutCollector, GaussianSequenceBatch, GaussianTrainDriverConfig,
+    GaussianWolfPpoTrainDriver, GaussianWolfPpoTrainer, DEFAULT_EPISODES_PER_UPDATE,
+    DEFAULT_INVENTORY_RISK_AVERSION, DEFAULT_LIQUID_LR_DECAY_UPDATES, GAUSSIAN_LIQUID_ARCH,
+    GAUSSIAN_MAX_GRAD_NORM, GAUSSIAN_MLP_ARCH, GAUSSIAN_MU_REG_COEF, GAUSSIAN_MU_SMOOTH_COEF,
+    GAUSSIAN_REWARD_SCALE, MIN_LR_SCALE, RETIRED_UNIT_LOT_MICROSTRUCTURE,
 };

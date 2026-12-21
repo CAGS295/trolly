@@ -6,9 +6,10 @@ pub use microstructure::{
     clamp_inventory_target, detect_black_swan_anomaly, discrete_target,
     generate_black_swan_ticks, generate_resampled_tick_rows, ladder_obs_dim,
     microstructure_obs_dim, oracle_reward_estimate, run_baseline_episode, run_episode_with_actions,
-    run_episode_with_targets, run_tape_episode_with_targets, BaselinePolicy, BlackSwanDetection,
-    BlackSwanScenario, DepthLadderSpec, MicrostructureConfig, MicrostructureEvalStats,
-    MicrostructureSim, MicrostructureStats, LADDER_FEATURES_PER_RUNG,
+    run_episode_with_targets, run_episode_with_targets_and_dt, run_tape_episode_with_targets,
+    run_tape_episode_with_targets_and_dt, BaselinePolicy, BlackSwanDetection, BlackSwanScenario,
+    DepthLadderSpec, MicrostructureConfig, MicrostructureEvalStats, MicrostructureSim,
+    MicrostructureStats, LADDER_FEATURES_PER_RUNG, MAX_TICK_DT_SECS, MIN_TICK_DT_SECS,
 };
 
 /// Record Hold-path book ticks from several mid-path seeds (WP-032).

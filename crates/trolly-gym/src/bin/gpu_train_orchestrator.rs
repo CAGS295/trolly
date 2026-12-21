@@ -54,9 +54,10 @@ use trolly_gym::ticks::{
 };
 use trolly_gym::train::checkpoint::LATEST_CHECKPOINT;
 use trolly_gym::train::{
-    GaussianArchitecture, GaussianMicrostructureTrainConfig, GaussianMicrostructureTrainSession,
-    GaussianTrainDriverConfig, DEFAULT_EPISODES_PER_UPDATE, DEFAULT_INVENTORY_RISK_AVERSION,
-    GAUSSIAN_LIQUID_ARCH, GAUSSIAN_MLP_ARCH, RETIRED_UNIT_LOT_MICROSTRUCTURE,
+    gaussian_wolf_config_for, GaussianArchitecture, GaussianMicrostructureTrainConfig,
+    GaussianMicrostructureTrainSession, GaussianTrainDriverConfig, DEFAULT_EPISODES_PER_UPDATE,
+    DEFAULT_INVENTORY_RISK_AVERSION, DEFAULT_LIQUID_LR_DECAY_UPDATES, GAUSSIAN_LIQUID_ARCH,
+    GAUSSIAN_MLP_ARCH, RETIRED_UNIT_LOT_MICROSTRUCTURE,
 };
 
 fn main() {
@@ -172,8 +173,8 @@ fn print_help() {
               TROLLY_BENCHMARK_TAGS TROLLY_TRAIN_ON_BENCHMARKS\n\
               TROLLY_ALLOW_SEED_IF_EMPTY TROLLY_MICROSTRUCTURE_ARCHS\n\
               TROLLY_EPISODES_PER_UPDATE TROLLY_INVENTORY_RISK_AVERSION\n\
-              TROLLY_PLATEAU_PATIENCE TROLLY_PLATEAU_MIN_DELTA\n\
-              TROLLY_PLATEAU_WARMUP_SECS"
+              TROLLY_LR_DECAY_UPDATES TROLLY_PLATEAU_PATIENCE\n\
+              TROLLY_PLATEAU_MIN_DELTA TROLLY_PLATEAU_WARMUP_SECS"
     );
 }
 
@@ -616,6 +617,18 @@ fn inventory_risk_aversion_from_env() -> f32 {
         .unwrap_or(DEFAULT_INVENTORY_RISK_AVERSION)
 }
 
+fn lr_decay_updates_from_env(architecture: GaussianArchitecture) -> usize {
+    if let Ok(raw) = std::env::var("TROLLY_LR_DECAY_UPDATES") {
+        if let Ok(parsed) = raw.trim().parse::<usize>() {
+            return parsed;
+        }
+    }
+    match architecture {
+        GaussianArchitecture::LiquidRungs => DEFAULT_LIQUID_LR_DECAY_UPDATES,
+        GaussianArchitecture::Mlp => 0,
+    }
+}
+
 /// Composite held-out validation score across tagged benchmark slices:
 /// `(score, mean_excess_bps, min_excess_bps)` where
 /// `score = mean_excess + 0.5 * min(0, min_excess)`.
@@ -662,6 +675,8 @@ fn train_microstructure(
     for (architecture, arch_name) in archs {
         let out_dir = checkpoint_root().join("microstructure").join(arch_name);
         std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+        let wolf = gaussian_wolf_config_for(architecture);
+        let lr_decay_updates = lr_decay_updates_from_env(architecture);
         let config = GaussianMicrostructureTrainConfig {
             sim: sim.clone(),
             driver: GaussianTrainDriverConfig {
@@ -671,23 +686,27 @@ fn train_microstructure(
                 rung_count: sim.rung_count as i64,
                 ..Default::default()
             },
-            wolf: trolly_gym::train::gaussian_microstructure_wolf_config(),
+            wolf: wolf.clone(),
             checkpoint_dir: Some(out_dir.clone()),
             device,
             data_window: prep.data_window.clone(),
             replay_buffer: Some(prep.buffer.clone()),
             episodes_per_update,
             risk_aversion,
+            lr_decay_updates,
             ..Default::default()
         };
         let mut session = GaussianMicrostructureTrainSession::resume_from(&out_dir, &config);
         println!(
-            "=== microstructure {arch_name} max={}s (ladder tanh-Gaussian; replay_slices={} benchmarks={} ep_per_update={} risk_aversion={:.3} plateau_patience={} min_delta={:.4} warmup={}s; do not resume {}) ===",
+            "=== microstructure {arch_name} max={}s (ladder tanh-Gaussian; replay_slices={} benchmarks={} ep_per_update={} risk_aversion={:.3} lr={:.2e}/{:.2e} lr_decay={} plateau_patience={} min_delta={:.4} warmup={}s; do not resume {}) ===",
             per.as_secs(),
             prep.slices_count,
             prep.benchmarks_count,
             episodes_per_update,
             risk_aversion,
+            wolf.alpha_lose,
+            wolf.alpha_win,
+            lr_decay_updates,
             plateau.patience,
             plateau.min_delta,
             plateau.warmup.as_secs(),
@@ -705,6 +724,7 @@ fn train_microstructure(
         let mut stale_windows = 0usize;
         while start.elapsed() < per {
             let (metrics, _stats) = session.train_step();
+            let last_lr = metrics.active_lr;
             if metrics.policy_loss.is_finite() {
                 win_loss_sum += metrics.policy_loss;
             }
@@ -763,8 +783,9 @@ fn train_microstructure(
                         stale_windows += 1;
                     }
                     println!(
-                        "  checkpoint updates={} loss={:.4} vloss={:.4} best_loss={:.4} stale={}/{} mean_action={:.3} hold={:.3} mean_|q|={:.3}{} elapsed={:.1}s",
+                        "  checkpoint updates={} lr={:.2e} loss={:.4} vloss={:.4} best_loss={:.4} stale={}/{} mean_action={:.3} hold={:.3} mean_|q|={:.3}{} elapsed={:.1}s",
                         session.update_count,
+                        last_lr,
                         mean_loss,
                         mean_vloss,
                         best_loss,
@@ -792,8 +813,9 @@ fn train_microstructure(
                     }
                 } else {
                     println!(
-                        "  checkpoint updates={} loss={:.4} vloss={:.4} mean_action={:.3} hold={:.3} mean_|q|={:.3}{} elapsed={:.1}s",
+                        "  checkpoint updates={} lr={:.2e} loss={:.4} vloss={:.4} mean_action={:.3} hold={:.3} mean_|q|={:.3}{} elapsed={:.1}s",
                         session.update_count,
+                        last_lr,
                         mean_loss,
                         mean_vloss,
                         eval.mean_action_reward,
