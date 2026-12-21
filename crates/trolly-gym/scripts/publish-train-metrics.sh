@@ -95,10 +95,35 @@ summary_field() {
   grep -oE "\"$1\": *(\"[^\"]*\"|[^,}]*)" "$STAGE/progress.json" 2>/dev/null \
     | head -1 | sed -E 's/^[^:]*: *//; s/^"//; s/"$//'
 }
-HIST_LINE="$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' \
+BENCH_SUMMARY=""
+if [[ -f "$STAGE/progress.json" ]] && command -v python3 >/dev/null 2>&1; then
+  BENCH_SUMMARY="$(python3 - "$STAGE/progress.json" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    p = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(0)
+bench = p.get("benchmark_results") or {}
+parts = []
+for arch, rows in sorted(bench.items()):
+    if not isinstance(rows, list) or not rows:
+        continue
+    ex = [float(r["excess_reward"]) for r in rows if isinstance(r, dict) and "excess_reward" in r]
+    if not ex:
+        continue
+    mean_ex = sum(ex) / len(ex)
+    min_ex = min(ex)
+    score = mean_ex + 0.5 * min(0.0, min_ex)
+    parts.append(f"{arch}:{score:.1f}(min={min_ex:.1f})")
+print(";".join(parts))
+PY
+)"
+fi
+HIST_LINE="$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' \
   "$STAMP" "$EXIT_CODE" "$MODE" "${HEAD_SHA:0:12}" "${DEVICE_LINE#device=}" \
   "$(summary_field budget_secs)" "$(summary_field ticks_written)" \
-  "$(summary_field microstructure_mean_action_vs_hold)" "$(summary_field matrix_last_nes_dist)")"
+  "$(summary_field microstructure_mean_action_vs_hold)" "$(summary_field matrix_last_nes_dist)" \
+  "$BENCH_SUMMARY")"
 
 publish_once() {
   local parent="" idx tree commit
@@ -118,8 +143,12 @@ publish_once() {
   hist="$(mktemp)"
   if [[ -n "$parent" ]] && git cat-file -e "$parent:history.tsv" 2>/dev/null; then
     git show "$parent:history.tsv" >"$hist"
+    # Upgrade legacy 9-column header in-place to include bench_score.
+    if head -1 "$hist" | grep -qv 'bench_score'; then
+      sed -i '1s/$/\tbench_score/' "$hist"
+    fi
   else
-    printf 'stamp\texit\tmode\thead\tdevice\tbudget_secs\tticks\tmicro_mean_action/hold\tmatrix_nes_dist\n' >"$hist"
+    printf 'stamp\texit\tmode\thead\tdevice\tbudget_secs\tticks\tmicro_mean_action/hold\tmatrix_nes_dist\tbench_score\n' >"$hist"
   fi
   printf '%s\n' "$HIST_LINE" >>"$hist"
 

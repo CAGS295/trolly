@@ -5,7 +5,7 @@
 //! maintains a recurrent hidden state `h_t` **across ticks within an episode**
 //! (reset only on episode boundaries / `done`). At every tick `t`, the cell
 //! computes an input- and state-dependent liquid time constant
-//! `τ(x_t, h_{t-1}) = softplus(W_τx · norm(proj(x_t)) + W_τh · h_{t-1} + b_τ) + τ_min`
+//! `τ(x_t, h_{t-1}) = softplus(W_τx · proj(x_t) + W_τh · h_{t-1} + b_τ) + τ_min`
 //! and integrates the closed-form LTC ODE over the actual inter-tick interval `Δt`:
 //!
 //! ```text
@@ -17,8 +17,9 @@
 //! During calm noise, neurons with large `τ_t` smoothly filter whipsaw; during
 //! sudden flash crashes or melt-up squeezes, fast neurons (`b_τ` down to `-2.5`,
 //! `τ_min = 0.15`) and input modulation snap `h_t` to the new regime within a
-//! single tick. LayerNorm on the input projection and state readout keeps
-//! 128-step BPTT gradients well-conditioned across quiet and extreme regimes.
+//! single tick. Notably, we avoid `LayerNorm` on `x_t` and `h_t` because
+//! normalizing across features erases calm-vs-shock amplitude and amplifies tiny
+//! near-zero calm hidden states into full-scale actions.
 
 use tch::{nn, nn::Module, Kind, Tensor};
 
@@ -49,16 +50,12 @@ impl TemporalLiquidState {
 /// One decoupled Closed-form Continuous-time Liquid (CfC / LTC) cell + readout.
 struct TemporalLiquidCell {
     input_proj: nn::Linear,
-    /// Stabilizes projected input scale across quiet vs black-swan ticks.
-    in_norm: nn::LayerNorm,
     /// Fused `[drive_in, tau_in]` projection from `H -> 2H` (computed once over `[E, T, H]`).
     in_drive_tau: nn::Linear,
     /// Fused `[drive_rec, tau_rec]` recurrent projection from `H -> 2H`.
     rec_drive_tau: nn::Linear,
     /// Multi-timescale log-like bias on `τ` initialized across `[-2.5, 2.0]`.
     tau_bias: Tensor,
-    /// Stabilizes readout conditioning over 128-step BPTT without breaking the ODE highway.
-    state_norm: nn::LayerNorm,
     readout: Vec<nn::Linear>,
     hidden_size: i64,
     out_dim: i64,
@@ -71,7 +68,6 @@ impl TemporalLiquidCell {
             .copied()
             .unwrap_or_else(|| obs_dim.max(1));
         let input_proj = nn::linear(p / "input_proj", obs_dim, hidden_size, Default::default());
-        let in_norm = nn::layer_norm(p / "in_norm", vec![hidden_size], Default::default());
         let in_drive_tau = nn::linear(
             p / "in_drive_tau",
             hidden_size,
@@ -92,7 +88,6 @@ impl TemporalLiquidCell {
             &[hidden_size],
             nn::Init::Uniform { lo: -2.5, up: 2.0 },
         );
-        let state_norm = nn::layer_norm(p / "state_norm", vec![hidden_size], Default::default());
 
         let mut readout = Vec::new();
         let mut out_dim = hidden_size;
@@ -107,11 +102,9 @@ impl TemporalLiquidCell {
         }
         Self {
             input_proj,
-            in_norm,
             in_drive_tau,
             rec_drive_tau,
             tau_bias,
-            state_norm,
             readout,
             hidden_size,
             out_dim,
@@ -123,7 +116,7 @@ impl TemporalLiquidCell {
     }
 
     fn apply_readout(&self, h: Tensor) -> Tensor {
-        let mut feat = self.state_norm.forward(&h);
+        let mut feat = h;
         for layer in &self.readout {
             feat = layer.forward(&feat).tanh();
         }
@@ -133,10 +126,7 @@ impl TemporalLiquidCell {
     /// Single-tick recurrence step over `Δt = dt_secs` seconds:
     /// `obs: [B, obs_dim]`, `h: [B, H]` -> `(features [B, out_dim], next_h [B, H])`.
     fn step_with_dt(&self, obs: &Tensor, h: &Tensor, dt_secs: f32) -> (Tensor, Tensor) {
-        let x_proj = self
-            .in_norm
-            .forward(&self.input_proj.forward(&obs.to_kind(Kind::Float)))
-            .tanh();
+        let x_proj = self.input_proj.forward(&obs.to_kind(Kind::Float)).tanh();
         let in_both = self.in_drive_tau.forward(&x_proj).chunk(2, -1);
         let rec_both = self.rec_drive_tau.forward(h).chunk(2, -1);
         let candidate = (&in_both[0] + &rec_both[0]).tanh();
@@ -161,10 +151,7 @@ impl TemporalLiquidCell {
         let t_len = sizes[1] as usize;
 
         // Pre-compute input projections for the entire [E, T, ...] batch in two GEMMs.
-        let x_proj = self
-            .in_norm
-            .forward(&self.input_proj.forward(&x))
-            .tanh();
+        let x_proj = self.input_proj.forward(&x).tanh();
         let in_both = self.in_drive_tau.forward(&x_proj).chunk(2, -1);
         let drive_in_steps = in_both[0].unbind(1);
         let tau_in_steps = in_both[1].unbind(1);

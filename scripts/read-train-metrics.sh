@@ -54,15 +54,49 @@ if str(exit_code) == "1" and "plateau" in str(mode):
     )
 bench = extra.get("benchmark_results") or {}
 if isinstance(bench, dict) and bench:
-    parts = []
     for arch, rows in sorted(bench.items()):
-        if not isinstance(rows, list):
+        if not isinstance(rows, list) or not rows:
             continue
-        excess = [row.get("excess_reward") for row in rows if isinstance(row, dict)]
-        if excess:
-            parts.append(f"{arch} excess={','.join(f'{x:.1f}' for x in excess)}")
-    if parts:
-        lines.append("benchmarks: " + "; ".join(parts))
+        valid = [row for row in rows if isinstance(row, dict) and "excess_reward" in row]
+        if not valid:
+            continue
+        excess = [float(row["excess_reward"]) for row in valid]
+        mean_ex = sum(excess) / len(excess)
+        min_ex = min(excess)
+        max_ex = max(excess)
+        score = mean_ex + 0.5 * min(0.0, min_ex)
+        lines.append(
+            f"bench_summary[{arch}]: score={score:.1f} mean_excess={mean_ex:.1f} "
+            f"min_excess={min_ex:.1f} (primary KPI; note hold=0.000 is q=0 Hold, not reward_stub)"
+        )
+        for row in valid:
+            sid = row.get("slice_id", "?")
+            ex = float(row.get("excess_reward", 0.0))
+            mq = float(row.get("mean_abs_inventory", 0.0))
+            tr = row.get("trades", "?")
+            dd = float(row.get("max_drawdown", 0.0))
+            lines.append(
+                f"  slice[{arch}] {sid}: excess={ex:+.1f} mean_|q|={mq:.3f} trades={tr} max_dd={dd:.1f}"
+            )
+        # Flag high-signal training pathologies automatically for orchestrator / maintainer.
+        flags = []
+        high_q = [float(r.get("mean_abs_inventory", 0.0)) > 0.85 for r in valid]
+        if any(high_q) and max_ex > 200.0 and min_ex < -200.0:
+            flags.append("ONE-SIDED_SIGN_LOCK (high |q| + opposite tails >+200 / <-200)")
+        for row in valid:
+            tags = row.get("tags") or []
+            if "normal" in tags:
+                if float(row.get("excess_reward", 0.0)) < -5.0 or float(row.get("mean_abs_inventory", 0.0)) > 0.25:
+                    flags.append(
+                        f"CALM_MARKET_CHURN (normal excess={float(row['excess_reward']):+.1f}, "
+                        f"mean_|q|={float(row.get('mean_abs_inventory', 0.0)):.3f})"
+                    )
+        if score <= 0.0:
+            flags.append(f"NEGATIVE_BENCH_SCORE ({score:.1f})")
+        elif not flags and min_ex > -5.0:
+            flags.append("ALL_WEATHER_PASS")
+        if flags:
+            lines.append(f"diagnostics[{arch}]: " + "; ".join(flags))
 print("\n".join(lines))
 PY
 )" || true

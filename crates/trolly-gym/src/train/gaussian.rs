@@ -118,15 +118,16 @@ pub fn gaussian_microstructure_wolf_config() -> WolfPpoConfig {
 /// Recurrent-tuned WoLF-PPO hyperparameters for the temporal CfC / LTC Gaussian
 /// policy (`gaussian_liquid`).
 ///
-/// Uses a gentler Adam step size (`alpha_lose = 1.2e-4`, `alpha_win = 3e-5`) and
-/// slightly tighter entropy (`0.015`) so 128-step BPTT stabilizes recurrent time
-/// constants without jumping out of high-scoring validation basins.
+/// Uses a moderately gentler Adam step size (`alpha_lose = 2.0e-4`,
+/// `alpha_win = 5.0e-5`) paired with cosine LR annealing and full `0.02`
+/// entropy so 128-step BPTT explores both crash and squeeze tails cleanly and
+/// then settles smoothly without jumping out of high-scoring validation basins.
 pub fn gaussian_liquid_wolf_config() -> WolfPpoConfig {
-    let alpha_lose = 1.2e-4;
+    let alpha_lose = 2.0e-4;
     WolfPpoConfig {
         ppo: PpoConfig {
             clip_epsilon: 0.2,
-            entropy_coef: 0.015,
+            entropy_coef: 0.02,
             value_coef: 0.5,
             ppo_epochs: 4,
             hidden_sizes: vec![64, 64],

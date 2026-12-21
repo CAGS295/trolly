@@ -4,9 +4,11 @@ Canonical artifact for the **Daily workplan orchestrator** automation.
 
 ## Broad goal (north star)
 
-**Close the loop from GPU-trained WoLF-PPO policies to demo/live Binance trading.** A checkpointed MLP or LNN policy must consume multi-symbol `trolly-stream` observations, select actions through `trolly-strategy`, and place/reconcile orders via `binance-spot-exec` / `binance-usdm-exec` (demo first). Weekday GPU training on this host improves those checkpoints; matrix-game NES distance stays a regression gate, not the destination.
+**Close the loop from high-performing, all-weather GPU-trained WoLF-PPO policies to demo/live Binance trading.** A checkpointed MLP or Temporal CfC Liquid policy must consume multi-symbol `trolly-stream` observations, select actions through `trolly-strategy`, and place/reconcile orders via `binance-spot-exec` / `binance-usdm-exec` (demo first). Weekday GPU training on this host improves those checkpoints; matrix-game NES distance stays a regression gate, not the destination.
 
-Done means: a saved gym checkpoint can be loaded, run against injected or demo streams, dispatch the same typed place-order commands `Action::dispatch` already fulfills, and leave newer checkpoint metrics or a moved WP as evidence. Do not block on sudo ROCm.
+Done requires **both**:
+1. **Policy quality (primary ML gate):** held-out `benchmark_results` on `origin/trainer/metrics` achieve positive composite `bench_score` (`mean_excess + 0.5 * min(0, min_excess) > 0`), positive excess across shock regimes (`melt-up-squeeze`, `flash-crash`, `liquidity-freeze`), low calm-market churn on `normal` baseline (`excess >= -5 bps`, `mean_|q| <= 0.25`), and stable checkpoints without sign-lock or basin collapse.
+2. **Execution loop:** a saved gym checkpoint can be loaded, run against injected or demo streams, dispatch the same typed place-order commands `Action::dispatch` already fulfills, and reconcile fills cleanly in a parameterized loop. Do not block on sudo ROCm.
 
 Shipped so far (not the destination): global book CLI; stream-native spot/USDM bookkeeping + outbound placement; strategy egress; gym scaffold; WoLF-PPO + LNN; matrix-game and microstructure trainers.
 
@@ -27,7 +29,9 @@ Shipped so far (not the destination): global book CLI; stream-native spot/USDM b
 
 ## Orchestrator notes
 
-- **GPU train ↔ orchestration feedback:** diagram and automation prompts in [`docs/gpu-train-orchestration-flow.md`](docs/gpu-train-orchestration-flow.md) and [`docs/automations/README.md`](docs/automations/README.md). Read **`## Trainer guidance`** before scheduling. **This cloud orchestrator does not train** — WoLF-PPO slices run on **pop-os** (`trolly-gpu-train.timer`); training-script changes land on **`main`** via the separate cloud automation.
+- **GPU train ↔ orchestration feedback:** diagram and automation prompts in [`docs/gpu-train-orchestration-flow.md`](docs/gpu-train-orchestration-flow.md) and [`docs/automations/README.md`](docs/automations/README.md). **Always run `bash scripts/read-train-metrics.sh 10` at Orient** (primary live telemetry from `origin/trainer/metrics`) and read **`## Trainer guidance`**. **This cloud orchestrator does not train** — WoLF-PPO slices run on **pop-os** (`trolly-gpu-train.timer`).
+- **ML performance first:** when `origin/trainer/metrics` flags a policy pathology (`ONE-SIDED_SIGN_LOCK`, `CALM_MARKET_CHURN`, `NEGATIVE_BENCH_SCORE`, checkpoint collapse, or architecture/sim blind spots), prioritize diagnosing the Rust model/trainer/observation code in `crates/trolly-gym/` and shipping a targeted ML WP over peripheral CLI chores.
+- **No numbered copy-paste hop treadmills:** **NEVER** author another hardcoded sequential `policy_demo.rs` hop WP (`--thirty-first-continued-*`, `extra31`, `WP-055..WP-233` style). Multi-hop demo execution belongs in one parameterized loop (`WP-234`), not per-hop CLI flags.
 - **Git ship workflow (no PRs):** checkout `ship_branch` from Meta (`integrate/orchestrator-branches`). At run start, `git fetch origin` then `git rebase @{u}` (or `git pull --rebase`) when the working tree is clean so this host matches what cloud agents already pushed. If rebase would destroy uncommitted work, fetch, warn, and continue — never `reset --hard`, never `git rebase -i`, never `--no-verify`, never force-push. All commits from this run land on the ship branch. Push `ship_branch` to origin at end of run. Do **not** open pull requests, run `gh pr create`, or create `cursor/workplan-orchestrator-process-*` branches.
 - **Daily progress (mandatory):** each run must leave a real increment toward the **Broad goal** (moved WPs, tests, policy-demo hops, wiring). A health check, empty ready-set log, or “WP-001–WP-022 all done” line is a **failed run**. Use **Trainer guidance** and repo state (`WORKPLAN.md` statuses, [`changelog.md`](changelog.md) WIP, failing tests) — not cloud GPU training — to pick work. Do not run `gpu_train_orchestrator` or ClickHouse from this automation; pop-os owns training and publishes guidance.
 - Build the **ready set**: items with `status: todo` and all `depends_on` entries `done`.
@@ -3192,15 +3196,49 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 
 ### WP-233 — Reconcile thirtieth-continued-tape placement receipts
 
-- status: todo
+- status: superseded
 - repos: trolly
 - depends_on: [WP-059, WP-232]
 - scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs, crates/trolly-gym/README.md
 - acceptance:
-  - after thirtieth-continued-tape orders are assigned (dry-run) or placed, captured user-data can match those new receipts / `newClientOrderId`s
-  - extra-symbol FILLED rows from that thirty-first hop update the same harness Env; earlier hops stay on the report
-  - default paths without `--thirtieth-continued-user-data-json` stay unchanged; offline tests; no live orders; do not train
-- notes: WP-232 places the thirty-first hop. Twenty-ninth-continue captured/wait reconcile still runs before the thirtieth-continued tape, so the gym←exec→gym→exec loop cannot confirm the thirtieth-continued receipts. Do not add `finish_thirtieth_continued_user_data` until this hop.
+  - superseded by WP-234 (generic parameterized multi-hop loop); do not implement numbered hop #31+
+- notes: Cancelled 2026-12-21 to stop the WP-055..WP-233 copy-paste hop treadmill in `src/policy_demo.rs` (`--thirtieth-continued-*`, `extra30`). Replace with a single loop-based multi-hop runner in WP-234.
+
+### WP-234 — Refactor `policy_demo.rs` hardcoded 30-hop chain into a generic loop
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-232]
+- scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs
+- acceptance:
+  - introduce a repeatable `--continued-hop-depth-json <PATH>` / `--continued-hop-user-data-json <PATH>` (or `Vec<TapeHop>` config struct) loop that executes an arbitrary number of `depth -> dispatch -> place -> reconcile/wait -> Env fill write-back` hops with one shared code path
+  - collapse the duplicated `extra1..extra30` sequential blocks inside `src/policy_demo.rs` onto that loop without breaking existing CLI flags or offline tests
+  - `cargo test --test policy_demo_runner` and `cargo test --workspace` pass; net line count of `src/policy_demo.rs` decreases substantially
+- notes: Replaces the 30-hop copy-paste chain with a clean loop so multi-hop demo execution scales to arbitrary length with zero future per-hop WPs.
+
+### WP-235 — Live-Binance multi-regime held-out benchmarks & training diagnostics (`trolly-gym`)
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-034]
+- scope: crates/trolly-gym/src/replay.rs, crates/trolly-gym/src/bin/gpu_train_orchestrator.rs, crates/trolly-gym/src/bin/tick_feeder.rs, crates/trolly-gym/src/train/gaussian.rs
+- acceptance:
+  - extend held-out benchmark evaluation beyond the 4 synthetic `SYNTHUSDT` slices to automatically include representative held-out live Binance slices (calm stable/blue-chip and volatile/high-spread slices tagged `benchmark,live`) when present in ClickHouse
+  - record per-slice `mean_q` (signed, to detect sign bias directly), `mean_abs_q`, turnover (`sum(|Δq|)`), and `bench_score` in `SliceBenchmarkResult` and `progress.json`
+  - offline unit tests verify held-out live benchmark selection (`train_on_benchmarks=0` isolation), signed `mean_q` / turnover calculation, and `cargo test -p trolly-gym --features torch` passes
+- notes: Currently all 4 benchmarks are synthetic `SYNTHUSDT` tapes (`1.0s` fixed ticks). Adding held-out live Binance benchmarks tests real irregular `Δt`, live spread dynamics, and cross-symbol generalization directly.
+
+### WP-236 — Temporal CfC `GaussianCheckpointPolicy` live/demo strategy loop & turnover guard
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-036]
+- scope: crates/trolly-gym/src/policy.rs, crates/trolly-strategy/, src/policy_demo.rs, tests/
+- acceptance:
+  - wire `GaussianCheckpointPolicy` (both `gaussian_mlp` and temporal CfC `gaussian_liquid` with `reset_state()` + wall-clock `Δt`) cleanly into `trolly-strategy` / `execute policy-demo` with configurable action deadband / minimum-delta turnover guard so calm-market micro-churn cannot spam demo orders
+  - add offline test covering recurrent state carry across ticks, `reset_state()` on reconnect/session boundary, and turnover guard suppression on small `|Δa|`
+  - `cargo test --workspace` (and `cargo test -p trolly-gym --features torch` when libtorch present) passes
+- notes: Closes the final inference/execution seam between the improved temporal CfC checkpoint and guarded Binance demo execution.
 
 ## Integration test reference
 
@@ -3299,27 +3337,27 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
 - [x] **RPI overlay:** `binance-usd-m:RPI:SYMBOL` routing end-to-end, TUI Δ tab, isolation from canonical merge.
 
 ## Trainer guidance
-- generated_at: 2026-12-11T09:00:58+00:00
-- run: continue-training locally (aborted — not on GPU host)
-- device: n/a (no `/dev/kfd`, no LibTorch probe on this Cursor cloud VM)
-- duration_secs: 0
-- ticks: n/a on this host (no Docker/ClickHouse); last known pop-os ingest is sim tape via `prepare_local_training` — row count unknown until `trainer/metrics` or host sidecars publish
-- checkpoint: none from this run (no `checkpoints/gpu_train_orchestrator/` on cloud checkout)
-- fingerprints: weights=n/a data=n/a config=n/a
+- generated_at: 2026-12-21T16:01:05Z
+- run: `--once` on pop-os (`origin/trainer/metrics` @ `f11df05`, head `e104b0760f2a`)
+- device: `cuda:0` AMD Radeon Graphics `gfx1102` (ROCm/HIP)
+- duration_secs: 3600
+- ticks: 9003 (`263` slices: `259` train, `4` benchmark across `17` symbols; `live=256`, `black-swan=16`)
+- checkpoint: `checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid/latest.safetensors` (`8,431` updates; `best.safetensors` at update `698`)
+- fingerprints: `gaussian_liquid` weights=`ea9279d57083`, `gaussian_mlp` weights=`7a5c18b48536`
 - metrics:
-  - train_slice: skipped (cloud VM lacks `/dev/kfd`, Docker, and local checkpoint tree)
-  - trainer_metrics_branch: still absent on origin (verified 2026-12-11 via `scripts/read-train-metrics.sh`) — pop-os must run `publish-train-metrics.sh` after the next `continue-training-locally.sh` slice or fix push credentials
-  - policy_demo_hops: WP-209–WP-211 done on ship branch (twenty-sixth-continued reconcile / mock-wait / live-socket); ready set is WP-212 only
-  - pr30_merged: yes (`train.env` 3600s microstructure, re-exec + metrics publisher on ship branch)
-  - mean_action_vs_hold: unknown until first `trainer/metrics` history row (good: mean_action > hold reward on microstructure)
-- vs_broad_goal: Checkpoints from pop-os can load through `CheckpointPolicy` and offline `execute policy-demo` (WP-025). The gym←exec harness now reconciles through twenty-seventh-hop user data (WP-209–211); WP-212 is the next Env step so twenty-eighth-hop actions see post-fill inventory. The binding constraint is still closed-loop feedback: cloud cannot train, and without `trainer/metrics` or fresh `latest.fingerprint.json` the orchestrator cannot tell whether microstructure slices are improving rewards or only burning GPU time. `Env` still uses `reward_stub` until WP-023 lands, so even good weights may not align with demo PnL. Sim-only `trolly.ticks` limits transfer until live/public depth ingest is wired.
-- stop_training_until: cloud Cursor cron cannot run real slices — training only on pop-os `trolly-gpu-train.timer`; on the host, none for slice cadence — more microstructure slices are useful once metrics publish; do not block pop-os timer waiting for WP-212
+  - `bench_summary[gaussian_liquid]`: `bench_score = -696.9` (`mean_excess = -195.6`, `min_excess = -1002.6`) — **regression vs prior `db0f9a5` CfC peak (`+342.7`)**
+  - `bench-black-swan-melt-up-squeeze-SYNTHUSDT`: `excess = -1002.6`, `mean_|q| = 0.939`, `trades = 128`
+  - `bench-black-swan-liquidity-freeze-SYNTHUSDT`: `excess = -296.2`, `mean_|q| = 0.940`, `trades = 127`
+  - `bench-black-swan-flash-crash-SYNTHUSDT`: `excess = +533.3`, `mean_|q| = 0.940`, `trades = 127`
+  - `bench-normal-baseline-SYNTHUSDT`: `excess = -17.1`, `mean_|q| = 0.923`, `trades = 133`
+  - `diagnostics[gaussian_liquid]`: `ONE-SIDED_SIGN_LOCK`; `CALM_MARKET_CHURN`; `NEGATIVE_BENCH_SCORE`
+  - `micro_mean_action_vs_hold`: `-0.778/0.000` (note: `hold = 0.000` is normal because Hold keeps `q = 0`, NOT `WP-023` `reward_stub`)
+- vs_broad_goal: Today's `e773e4e` CfC run locked into an always-short basin (`|q| ≈ 0.94` even on `normal` baseline) because `LayerNorm` (`in_norm` / `state_norm`) in `TemporalLiquidCell` erased calm-vs-shock input/state amplitude and amplified near-zero calm hidden states into full-scale actions, compounded by lower entropy (`0.015`). Fix landed: removed `in_norm`/`state_norm`, restored `entropy_coef = 0.02` and `alpha_lose = 2.0e-4` (with 20k cosine decay), while keeping fast `tau_bias [-2.5, 2.0]`, temporal `μ`-smoothness, and real inter-tick `Δt`. Next pop-os run will validate recovery above `+350` `bench_score`.
+- stop_training_until: none — pop-os should sync this commit, rebuild release `gpu_train_orchestrator`, and run a fresh `gaussian_liquid` slice to verify `bench_score > +350` and calm `normal` baseline (`excess >= -5 bps`, `mean_|q| <= 0.25`).
 - recommended_ready_work:
-  1. WP-212 — Continue Env after twenty-sixth-continued-tape live fills (only ready todo; steps the harness after twenty-seventh-hop fills so the next `act()` sees updated `q`).
-  2. WP-023 — Replace `reward_stub` with microstructure-aligned market reward so training metrics map to policy-demo inventory scoring.
-  3. On pop-os: rebase onto `integrate/orchestrator-branches`, run `trolly-gpu-train.timer` / `continue-training-locally.sh`, and push `origin/trainer/metrics` plus overwrite this section from `latest.fingerprint.json` when weights change.
-  4. Live/public depth tick ingest into `trolly.ticks` when metrics still show sim-only windows (author WP if none exists).
-  5. After WP-023 + metrics: tighten policy-demo default checkpoint path (WP-025 harness) so orchestrator does not schedule duplicate inference chores.
-- do_not_schedule: cloud-hosted training or CPU-faked slices without `/dev/kfd`; “train longer” without `mean_action_vs_hold` from metrics; re-open WP-209–211; matrix-only NES ahead of stream microstructure; GPU training chores on cloud agents.
-- trainer_notes: Host gate: no `/dev/kfd`, no `checkpoints/gpu_train_orchestrator/`, no local ClickHouse. Clean git on `integrate/orchestrator-branches` after fetch/rebase. Do not fake training success on this VM.
-- orchestrator_last_read: 2026-12-21T09:15:00Z (trainer silent: generated_at 2026-12-11 >3 weekdays; recommended WP-212 already done; ready set WP-230)
+  1. `WP-235` — Add held-out live Binance calm/volatile benchmarks + signed `mean_q` & turnover diagnostics in `trolly-gym` (closes the synthetic-only eval blind spot).
+  2. `WP-236` — Wire temporal CfC `GaussianCheckpointPolicy` (`reset_state` + wall-clock `Δt`) with calm turnover guard into `trolly-strategy` / demo runner.
+  3. `WP-234` — Refactor `src/policy_demo.rs` hardcoded 30-hop chain into one generic parameterized loop (permanently ending the `WP-055..WP-233` hop treadmill).
+- do_not_schedule: numbered `N`-th-continued-tape WPs on `src/policy_demo.rs`; cloud-hosted GPU training; matrix-only NES work ahead of microstructure policy quality.
+- trainer_notes: `origin/trainer/metrics` (`scripts/read-train-metrics.sh`) is the primary live source of truth; `training-script-maintainer` updates this section after each run.
+- orchestrator_last_read: 2026-12-21 (refreshed from live `origin/trainer/metrics` @ `f11df05`; superseded `WP-233` hop treadmill; queued `WP-234..WP-236`)
