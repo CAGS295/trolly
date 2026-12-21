@@ -1,36 +1,12 @@
-steering: TROLLY_TRAIN_JOBS=microstructure(repo) TROLLY_TRAIN_DURATION_SECS=3600(repo) TROLLY_CHECKPOINT_INTERVAL_SECS=300(repo) TROLLY_TRAIN_DEVICE=auto(host) TROLLY_TRAIN_GPU_MATCH=RX(host) TROLLY_CLICKHOUSE_WAIT_SECS=180(host) TROLLY_TRAIN_DATA_MODE=replay(host) TROLLY_REPLAY_TAG_WEIGHTS=black-swan:3.0,live:1.5(repo) TROLLY_REPLAY_RECENT_TICKS=8192(repo) TROLLY_REPLAY_BALANCE_BY_SYMBOL=1(repo) TROLLY_BENCHMARK_TAGS=benchmark(repo) TROLLY_TRAIN_ON_BENCHMARKS=0(repo) TROLLY_ALLOW_SEED_IF_EMPTY=1(repo) TROLLY_MICROSTRUCTURE_ARCHS=gaussian_liquid(repo) TROLLY_PLATEAU_PATIENCE=0(repo)
+steering: TROLLY_TRAIN_JOBS=microstructure(host) TROLLY_TRAIN_DURATION_SECS=3600(host) TROLLY_CHECKPOINT_INTERVAL_SECS=300(host) TROLLY_TRAIN_DATA_MODE=replay(host) TROLLY_REPLAY_TAG_WEIGHTS=black-swan:3.0,live:1.5(repo) TROLLY_REPLAY_RECENT_TICKS=8192(repo) TROLLY_REPLAY_BALANCE_BY_SYMBOL=1(repo) TROLLY_BENCHMARK_TAGS=benchmark(repo) TROLLY_TRAIN_ON_BENCHMARKS=0(repo) TROLLY_ALLOW_SEED_IF_EMPTY=1(repo) TROLLY_MICROSTRUCTURE_ARCHS=gaussian_liquid(host) TROLLY_PLATEAU_PATIENCE=0(host)
 ClickHouse reachable at http://127.0.0.1:8123 (after 0s)
-    Blocking waiting for file lock on package cache
-    Blocking waiting for file lock on package cache
-    Blocking waiting for file lock on package cache
-    Blocking waiting for file lock on build directory
-    Finished `release` profile [optimized] target(s) in 37.14s
+    Finished `release` profile [optimized] target(s) in 0.33s
+continue training locally (3600s data_mode=replay)
 origin/integrate/orchestrator-branches
 git: fetched origin; rebased onto @{u}
 goal: Close the loop from GPU-trained WoLF-PPO policies to demo/live Binance trading via trolly-stream observations, trolly-strategy actions, and exec-crate order placement/reconcile.
 gpu_train_orchestrator: device=cuda:0 AMD Radeon Graphics gfx1102 (libtorch CUDA API; ROCm/HIP on AMD) spec=auto budget=3600s data_mode=replay jobs=["microstructure"] reason=TROLLY_TRAIN_JOBS override checkpoint_interval=300s
-ticks: 9003 ch_ok=true loaded 263 slices (train=259 benchmark=4) total_ticks=9003 symbols=17 tags={"benchmark": 4, "black-swan": 16, "flash-crash": 2, "liquidity-freeze": 2, "live": 256, "melt-up-squeeze": 2, "normal": 1, "recent": 246, "sim": 7}
-replay: slices=263 benchmarks=4 total_ticks=9003 symbols={"AAVEUSDT":16,"ARBUSDT":13,"BNBUSDT":10,"BTCFDUSD":13,"BTCUSDC":10,"BTCUSDT":9,"DOGEUSDT":12,"ETHBTC":12,"ETHUSDT":9,"FDUSDUSDT":62,"LINKUSDT":14,"NEARUSDT":12,"PAXGUSDT":19,"PEPEUSDT":25,"SOLUSDT":10,"SYNTHUSDT":7,"USDCUSDT":10} tags={"benchmark":4,"black-swan":16,"flash-crash":2,"liquidity-freeze":2,"live":256,"melt-up-squeeze":2,"normal":1,"recent":246,"sim":7}
+ticks: 9002 ch_ok=true loaded 290 slices (train=286 benchmark=4) total_ticks=9002 symbols=17 tags={"benchmark": 4, "black-swan": 17, "flash-crash": 2, "liquidity-freeze": 2, "live": 283, "melt-up-squeeze": 2, "normal": 1, "recent": 272, "sim": 7}
+replay: slices=290 benchmarks=4 total_ticks=9002 symbols={"AAVEUSDT":19,"ARBUSDT":15,"BNBUSDT":10,"BTCFDUSD":15,"BTCUSDC":11,"BTCUSDT":9,"DOGEUSDT":14,"ETHBTC":14,"ETHUSDT":10,"FDUSDUSDT":63,"LINKUSDT":16,"NEARUSDT":14,"PAXGUSDT":24,"PEPEUSDT":28,"SOLUSDT":10,"SYNTHUSDT":7,"USDCUSDT":11} tags={"benchmark":4,"black-swan":17,"flash-crash":2,"liquidity-freeze":2,"live":283,"melt-up-squeeze":2,"normal":1,"recent":272,"sim":7}
 skip resume of retired unit-lot fossils at checkpoints/gpu_train_orchestrator/_retired_unit_lot_microstructure
-warn: starting fresh gaussian weights because checkpoint checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid/latest.safetensors is incompatible (cannot find the tensor named cfc_actor.state_norm.weight in checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid/latest.safetensors)
-=== microstructure gaussian_liquid max=3600s (ladder tanh-Gaussian; replay_slices=263 benchmarks=4 ep_per_update=8 risk_aversion=0.250 lr=1.20e-4/3.00e-5 lr_decay=20000 plateau_patience=0 min_delta=0.0020 warmup=1800s; do not resume _retired_unit_lot_microstructure) ===
-  checkpoint updates=698 lr=1.20e-4 loss=0.9422 vloss=1.8830 mean_action=-0.778 hold=0.000 mean_|q|=0.907 bench_score=-696.9 best_bench=-696.9 bench_mean=-195.6 bench_min=-1002.6 [BEST] elapsed=300.3s
-  checkpoint updates=1432 lr=2.97e-5 loss=0.2198 vloss=0.4004 mean_action=-0.530 hold=0.000 mean_|q|=0.953 bench_score=-715.5 best_bench=-696.9 bench_mean=-200.8 bench_min=-1029.4 elapsed=600.4s
-  checkpoint updates=2170 lr=1.17e-4 loss=0.1689 vloss=0.3092 mean_action=-10.281 hold=0.000 mean_|q|=0.498 bench_score=-707.1 best_bench=-696.9 bench_mean=-195.1 bench_min=-1024.1 elapsed=900.8s
-  checkpoint updates=2866 lr=2.87e-5 loss=0.1381 vloss=0.2485 mean_action=-20.966 hold=0.000 mean_|q|=0.374 bench_score=-699.2 best_bench=-696.9 bench_mean=-192.3 bench_min=-1014.0 elapsed=1201.1s
-  checkpoint updates=3541 lr=2.81e-5 loss=0.1100 vloss=0.1843 mean_action=-19.034 hold=0.000 mean_|q|=0.257 bench_score=-717.8 best_bench=-696.9 bench_mean=-200.3 bench_min=-1034.9 elapsed=1501.4s
-  checkpoint updates=4227 lr=1.09e-4 loss=0.0703 vloss=0.1036 mean_action=-4.577 hold=0.000 mean_|q|=0.208 bench_score=-715.2 best_bench=-696.9 bench_mean=-194.6 bench_min=-1041.0 elapsed=1801.7s
-  checkpoint updates=4963 lr=2.63e-5 loss=0.0521 vloss=0.0669 mean_action=-2.951 hold=0.000 mean_|q|=0.037 bench_score=-722.6 best_bench=-696.9 bench_mean=-197.5 bench_min=-1050.1 elapsed=2102.0s
-  checkpoint updates=5684 lr=2.52e-5 loss=0.0455 vloss=0.0481 mean_action=-1.494 hold=0.000 mean_|q|=0.694 bench_score=-725.4 best_bench=-696.9 bench_mean=-199.7 bench_min=-1051.3 elapsed=2402.2s
-  checkpoint updates=6312 lr=2.42e-5 loss=0.0441 vloss=0.0403 mean_action=-9.369 hold=0.000 mean_|q|=0.181 bench_score=-723.9 best_bench=-696.9 bench_mean=-198.5 bench_min=-1050.8 elapsed=2702.7s
-  checkpoint updates=6949 lr=2.31e-5 loss=0.0432 vloss=0.0369 mean_action=-0.851 hold=0.000 mean_|q|=0.390 bench_score=-729.5 best_bench=-696.9 bench_mean=-202.0 bench_min=-1055.0 elapsed=3002.7s
-  checkpoint updates=7688 lr=8.71e-5 loss=0.0428 vloss=0.0412 mean_action=2.180 hold=0.000 mean_|q|=0.477 bench_score=-727.6 best_bench=-696.9 bench_mean=-200.6 bench_min=-1054.0 elapsed=3302.8s
-  restored best.safetensors arch=gaussian_liquid from updates=698 best_bench=-696.9 best_loss=0.0432
-  done gaussian_liquid updates=8431 best_updates=698 best_bench=-696.9 mean_action=-0.778 vs hold=0.000 mean_|q|=0.907 elapsed=3600.5s
-  replay_samples arch=gaussian_liquid updates=8431 tags={"black-swan": 23584, "flash-crash": 5596, "liquidity-freeze": 5589, "live": 50680, "melt-up-squeeze": 5583, "recent": 43864, "sim": 16768} symbols={"AAVEUSDT": 2876, "ARBUSDT": 2825, "BNBUSDT": 2851, "BTCFDUSD": 2837, "BTCUSDC": 2705, "BTCUSDT": 2818, "DOGEUSDT": 2785, "ETHBTC": 2733, "ETHUSDT": 2847, "FDUSDUSDT": 2802, "LINKUSDT": 2858, "NEARUSDT": 2804, "PAXGUSDT": 2792, "PEPEUSDT": 8484, "SOLUSDT": 2826, "SYNTHUSDT": 16768, "USDCUSDT": 2837}
-  benchmark arch=gaussian_liquid slice=bench-black-swan-melt-up-squeeze-SYNTHUSDT tags=[benchmark,black-swan,melt-up-squeeze,sim] ticks=129 mean_action=-1002.569 hold=0.000 excess=-1002.569 mean_|q|=0.939 trades=128 max_dd=1352.534
-  benchmark arch=gaussian_liquid slice=bench-black-swan-liquidity-freeze-SYNTHUSDT tags=[benchmark,black-swan,liquidity-freeze,sim] ticks=129 mean_action=-296.225 hold=0.000 excess=-296.225 mean_|q|=0.940 trades=127 max_dd=602.083
-  benchmark arch=gaussian_liquid slice=bench-black-swan-flash-crash-SYNTHUSDT tags=[benchmark,black-swan,flash-crash,sim] ticks=129 mean_action=533.279 hold=0.000 excess=533.279 mean_|q|=0.940 trades=127 max_dd=651.170
-  benchmark arch=gaussian_liquid slice=bench-normal-baseline-SYNTHUSDT tags=[benchmark,normal,sim] ticks=136 mean_action=-17.050 hold=0.000 excess=-17.050 mean_|q|=0.923 trades=133 max_dd=25.018
-  fingerprint weights=ea9279d57083 data=61ddb2b71346
-progress: checkpoints/gpu_train_orchestrator/progress.json
+=== microstructure gaussian_liquid max=3600s (ladder tanh-Gaussian; replay_slices=290 benchmarks=4 ep_per_update=8 risk_aversion=0.250 lr=2.00e-4/5.00e-5 lr_decay=20000 plateau_patience=0 min_delta=0.0020 warmup=1800s; do not resume _retired_unit_lot_microstructure) ===

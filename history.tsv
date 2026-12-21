@@ -1,4 +1,4 @@
-stamp	exit	mode	head	device	budget_secs	ticks	micro_mean_action/hold	matrix_nes_dist
+stamp	exit	mode	head	device	budget_secs	ticks	micro_mean_action/hold	matrix_nes_dist	bench_score
 20261211T215230Z	1	once	835e6667b09a					
 20261211T230030Z	0	--once	835e6667b09a	cuda:0	3240	68	15.531/0.000	
 20261212T205349Z	0	--continue	d5415ff29ab3	cuda:0	30	910	15.531/0.000	
@@ -13,3 +13,4 @@ stamp	exit	mode	head	device	budget_secs	ticks	micro_mean_action/hold	matrix_nes_
 20261219T021328Z	0	--cfc-liquid-24h	db0f9a59dfd1	cuda:0	86400	62672	-15.627/0.000	
 20261219T064907Z	1	--plateau-allweather-24h	db0f9a59dfd1	cuda:0	86400	62390	-11.748/0.000	
 20261221T160105Z	0	--once	e104b0760f2a	cuda:0	3600	9003	-0.778/0.000	
+20261221T202842Z	0	--continue	28884bc48f78	cuda:0					
