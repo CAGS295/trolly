@@ -23,7 +23,7 @@ Shipped so far (not the destination): global book CLI; stream-native spot/USDM b
 ## Meta
 
 - owner: Daily workplan orchestrator
-- last_run: 2026-12-21
+- last_run: 2026-12-22
 - max_parallel: 3
 - ship_branch: integrate/orchestrator-branches
 
@@ -3206,7 +3206,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 
 ### WP-234 — Refactor `policy_demo.rs` hardcoded 30-hop chain into a generic loop
 
-- status: in_progress
+- status: done
 - repos: trolly
 - depends_on: [WP-232]
 - scope: src/policy_demo.rs, src/cli/mod.rs, tests/policy_demo_runner.rs
@@ -3215,6 +3215,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - collapse the duplicated `extra1..extra30` sequential blocks inside `src/policy_demo.rs` onto that loop without breaking existing CLI flags or offline tests
   - `cargo test --test policy_demo_runner` and `cargo test --workspace` pass; net line count of `src/policy_demo.rs` decreases substantially
 - notes: Replaces the 30-hop copy-paste chain with a clean loop so multi-hop demo execution scales to arbitrary length with zero future per-hop WPs.
+- worker/orchestrator (2026-12-22): `TapeHop` + `continued_hops_from_config` drive one shared continue/drain/place/reconcile/wait loop in spot and USDM runners. Named CLI flags remain aliases; repeatable `--continued-hop-depth-json` / `--continued-hop-user-data-json` append past 30. `src/policy_demo.rs` 8248 → 4529 lines. Acceptance: `cargo +stable test --test policy_demo_runner --locked` 350 pass.
 
 ### WP-235 — Live-Binance multi-regime held-out benchmarks & training diagnostics (`trolly-gym`)
 
@@ -3242,7 +3243,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 
 ### WP-237 — Escape one-sided inventory basin (fresh start + calm flatten)
 
-- status: in_progress
+- status: done
 - repos: trolly
 - depends_on: []
 - scope: crates/trolly-gym/src/sim/microstructure.rs, crates/trolly-gym/src/train/gaussian.rs, crates/trolly-gym/src/bin/gpu_train_orchestrator.rs, crates/trolly-gym/train.env, crates/trolly-gym/scripts/continue-training-locally.sh
@@ -3254,6 +3255,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - `cargo +stable test -p trolly-gym --lib --locked` passes; `--features torch` too when libtorch is present
 - notes: |
     Evidence from `origin/trainer/metrics` @ `e0f8473` (`20261221T212849Z --continue` on HEAD `28884bc`, LayerNorm already removed): `bench_score=-665.4`, `ONE-SIDED_SIGN_LOCK`, `CALM_MARKET_CHURN`, melt-up excess `-947` vs flash-crash `+503` (always-short). First checkpoint `|q|=0.727` then training *increased* lock to `|q|=0.98`; `resume_from` reloaded the locked `latest.safetensors`. Quadratic `risk_aversion=0.25` is ~0.3 bps/tick vs 500+ bps crash mark-to-market, and stay-at-`q=-1` has zero walk cost. Live replay samples (55k) dominate melt-up (6k). LayerNorm-off `--once` from *fresh* weights has not been tried; the `--continue` row is not a valid test of 28884bc. Do not author numbered `policy_demo` hops.
+- worker/orchestrator (2026-12-22): linear `|q|` hold cost `DEFAULT_INVENTORY_HOLD_COST_BPS=2.0`; default `risk_aversion=1.0`; `TROLLY_RESET_GAUSSIAN_CHECKPOINT=1` in `train.env` skips locked `latest.safetensors`; signed `mean_inventory` on eval stats / checkpoint logs. Acceptance: `cargo +stable test -p trolly-gym --lib --locked` 109 pass (torch tests compile-gated; no compatible libtorch on this host).
 
 ## Integration test reference
 
@@ -3372,7 +3374,6 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
 - recommended_ready_work:
   1. `WP-235` — Add held-out live Binance calm/volatile benchmarks + signed `mean_q` & turnover diagnostics in `trolly-gym` (closes the synthetic-only eval blind spot).
   2. `WP-236` — Wire temporal CfC `GaussianCheckpointPolicy` (`reset_state` + wall-clock `Δt`) with calm turnover guard into `trolly-strategy` / demo runner.
-  3. `WP-234` — Refactor `src/policy_demo.rs` hardcoded 30-hop chain into one generic parameterized loop (permanently ending the `WP-055..WP-233` hop treadmill).
 - do_not_schedule: numbered `N`-th-continued-tape WPs on `src/policy_demo.rs`; cloud-hosted GPU training; matrix-only NES work ahead of microstructure policy quality.
 - trainer_notes: `origin/trainer/metrics` (`scripts/read-train-metrics.sh`) is the primary live source of truth; `training-script-maintainer` updates this section after each run.
-- orchestrator_last_read: 2026-12-22 (live `origin/trainer/metrics` @ `e0f8473` `20261221T212849Z --continue` HEAD `28884bc` still `ONE-SIDED_SIGN_LOCK` / `bench_score=-665.4`; scheduled WP-237 + WP-234; skipped WP-235/WP-236 this wave — WP-236 shares `policy_demo.rs` with WP-234, WP-235 shares gym train files with WP-237)
+- orchestrator_last_read: 2026-12-22 (shipped WP-237 + WP-234; live `origin/trainer/metrics` @ `e0f8473` `20261221T212849Z --continue` still `ONE-SIDED_SIGN_LOCK` / `bench_score=-665.4`; pop-os next `--once` should honor `TROLLY_RESET_GAUSSIAN_CHECKPOINT=1`)
