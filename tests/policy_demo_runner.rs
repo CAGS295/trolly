@@ -21,7 +21,7 @@ use trolly::policy_demo::{
     run_spot_policy_demo_with_placer_and_user_data,
     run_usdm_policy_demo_with_live_user_data_source, run_usdm_policy_demo_with_placer,
     run_usdm_policy_demo_with_placer_and_user_data, DemoVenue, PolicyDemoConfig, PolicyDemoError,
-    PolicyDemoOrders, PolicyDemoSymbolInventory,
+    PolicyDemoOrders, PolicyDemoSymbolInventory, TapeHop,
 };
 use trolly_gym::{
     write_recorded_mean_mu_onnx, Action, Env, EnvConfig, PolicyProvider,
@@ -78845,4 +78845,91 @@ async fn policy_demo_usdm_live_source_continues_after_thirtieth_wait_fills() {
         "usdm thirtieth-hop fill-backed eth q {}",
         report.thirtieth_continued_observation[44]
     );
+}
+
+#[tokio::test]
+async fn policy_demo_generic_continued_hops_run_without_named_thirtieth_flags() {
+    let mut config = PolicyDemoConfig::new(DemoVenue::Spot, "BTCUSDT,ETHUSDT");
+    config.set_dispatch_symbol("ETHUSDT");
+    config.max_steps = 3;
+    config.window_frames = 1;
+    config.qty = "0.03".into();
+    config.execute_demo_orders = false;
+    config.client_order_id_prefix = "unit-spot-generic-hops".into();
+    config.captured_user_data_json = Some(format!(
+        "{}\n{}",
+        spot_execution_report_json(
+            "ETHUSDT",
+            "unit-spot-generic-hops-spot-0000",
+            1,
+            "BUY",
+            "FILLED"
+        ),
+        spot_execution_report_json(
+            "ETHUSDT",
+            "unit-spot-generic-hops-spot-0001",
+            2,
+            "SELL",
+            "FILLED"
+        ),
+    ));
+    config.continued_hops = vec![
+        TapeHop {
+            depth_json: Some(
+                r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"210.00","qty":"1.0"}],"asks":[{"price":"212.00","qty":"1.0"}],"update_id":9}"#
+                    .into(),
+            ),
+            depth_messages: None,
+            user_data_json: Some(spot_execution_report_json(
+                "ETHUSDT",
+                "unit-spot-generic-hops-spot-0002",
+                3,
+                "BUY",
+                "FILLED",
+            )),
+        },
+        TapeHop {
+            depth_json: Some(
+                r#"{"kind":"depth","symbol":"ETHUSDT","bids":[{"price":"211.00","qty":"1.0"}],"asks":[{"price":"213.00","qty":"1.0"}],"update_id":10}"#
+                    .into(),
+            ),
+            depth_messages: None,
+            user_data_json: None,
+        },
+    ];
+    let policy = SequencePolicy::with_actions(vec![
+        Action::Hold,
+        Action::Buy,
+        Action::Sell,
+        Action::Buy,
+        Action::Sell,
+    ]);
+
+    let report =
+        run_spot_policy_demo_with_placer(config, &policy, "generic-hops", |_| async {
+            panic!("dry-run must not place")
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(report.continued_steps, 0);
+    assert_eq!(report.second_continued_steps, 0);
+    assert_eq!(report.thirtieth_continued_steps, 0);
+    assert!(
+        report.continued_hop_steps.len() >= 32,
+        "generic hops append after the 30 named slots: {:?}",
+        report.continued_hop_steps
+    );
+    assert_eq!(report.continued_hop_steps[30], 1);
+    assert_eq!(report.continued_hop_steps[31], 1);
+    assert_eq!(report.placed_orders, 0);
+    assert_eq!(report.order_count(), 4);
+    let PolicyDemoOrders::Spot(orders) = &report.orders else {
+        panic!("expected spot orders");
+    };
+    assert_eq!(
+        orders[3].new_client_order_id.as_deref(),
+        Some("unit-spot-generic-hops-spot-0003")
+    );
+    assert_eq!(orders[3].side, SpotOrderSide::Sell);
 }

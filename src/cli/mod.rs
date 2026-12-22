@@ -5,7 +5,7 @@ use binance_spot_exec::{
 };
 
 use crate::policy_demo::{
-    run_policy_demo, DemoVenue, PolicyDemoConfig, PolicyDemoOrders, PolicyDemoReport,
+    run_policy_demo, DemoVenue, PolicyDemoConfig, PolicyDemoOrders, PolicyDemoReport, TapeHop,
 };
 
 #[derive(Parser)]
@@ -348,6 +348,12 @@ struct PolicyDemoArgs {
     /// Same envelope as `--twenty-ninth-continued-depth-json`. Unset keeps the harness ending after the thirtieth wait.
     #[clap(long)]
     thirtieth_continued_depth_json: Option<std::path::PathBuf>,
+    /// Repeatable extra hop depth JSON/NDJSON after the 30 named continued hops.
+    #[clap(long, value_name = "PATH")]
+    continued_hop_depth_json: Vec<std::path::PathBuf>,
+    /// Repeatable extra hop user-data JSON/NDJSON paired with `--continued-hop-depth-json`.
+    #[clap(long, value_name = "PATH")]
+    continued_hop_user_data_json: Vec<std::path::PathBuf>,
     /// After guarded demo placement, wait on the Binance demo user-data stream for receipts.
     #[clap(
         long,
@@ -497,553 +503,204 @@ impl PolicyDemoArgs {
             config.public_depth_timeout = std::time::Duration::from_secs(secs);
         }
         if let Some(path) = &self.depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.captured_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.captured_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.reconcile_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.captured_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.captured_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.second_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.second_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.second_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.second_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.second_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.second_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.third_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.third_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.third_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.third_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.third_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.third_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.fourth_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.fourth_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.fourth_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.fourth_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.fourth_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.fourth_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.fifth_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.fifth_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.fifth_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.fifth_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.fifth_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.fifth_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.sixth_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.sixth_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.sixth_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.sixth_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.sixth_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.sixth_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.seventh_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.seventh_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.seventh_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.seventh_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.seventh_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.seventh_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.eighth_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.eighth_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.eighth_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.eighth_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.eighth_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.eighth_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.ninth_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.ninth_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.ninth_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.ninth_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.ninth_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.ninth_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.tenth_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.tenth_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.tenth_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.tenth_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.tenth_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.tenth_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.eleventh_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.eleventh_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.eleventh_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.eleventh_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.eleventh_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.eleventh_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twelfth_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twelfth_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twelfth_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twelfth_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twelfth_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twelfth_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.thirteenth_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.thirteenth_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.thirteenth_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.thirteenth_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.thirteenth_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.thirteenth_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.fourteenth_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.fourteenth_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.fourteenth_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.fourteenth_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.fourteenth_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.fourteenth_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.fifteenth_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.fifteenth_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.fifteenth_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.fifteenth_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.fifteenth_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.fifteenth_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.sixteenth_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.sixteenth_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.sixteenth_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.sixteenth_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.sixteenth_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.sixteenth_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.seventeenth_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.seventeenth_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.seventeenth_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.seventeenth_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.seventeenth_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.seventeenth_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.eighteenth_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.eighteenth_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.eighteenth_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.eighteenth_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.eighteenth_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.eighteenth_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.nineteenth_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.nineteenth_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.nineteenth_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.nineteenth_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.nineteenth_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.nineteenth_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twentieth_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twentieth_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twentieth_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twentieth_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twentieth_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twentieth_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twenty_first_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twenty_first_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twenty_first_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twenty_first_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twenty_first_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twenty_first_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twenty_second_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twenty_second_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twenty_second_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twenty_second_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twenty_second_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twenty_second_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twenty_third_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twenty_third_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twenty_third_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twenty_third_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twenty_third_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twenty_third_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twenty_fourth_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twenty_fourth_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twenty_fourth_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twenty_fourth_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twenty_fourth_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twenty_fourth_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twenty_fifth_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twenty_fifth_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twenty_fifth_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twenty_fifth_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twenty_fifth_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twenty_fifth_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twenty_sixth_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twenty_sixth_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twenty_sixth_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twenty_sixth_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twenty_sixth_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twenty_sixth_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twenty_seventh_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twenty_seventh_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twenty_seventh_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twenty_seventh_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twenty_seventh_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twenty_seventh_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twenty_eighth_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twenty_eighth_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twenty_eighth_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twenty_eighth_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twenty_eighth_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twenty_eighth_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twenty_ninth_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twenty_ninth_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twenty_ninth_continued_depth_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.twenty_ninth_continued_user_data_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.twenty_ninth_continued_user_data_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.twenty_ninth_continued_user_data_json = Some(read_policy_demo_json(path));
         }
         if let Some(path) = &self.thirtieth_continued_depth_json {
-            match std::fs::read_to_string(path) {
-                Ok(input) => config.thirtieth_continued_depth_json = Some(input),
-                Err(err) => {
-                    eprintln!("policy demo failed to read {}: {err}", path.display());
-                    std::process::exit(1);
-                }
-            }
+            config.thirtieth_continued_depth_json = Some(read_policy_demo_json(path));
+        }
+        let hop_n = self
+            .continued_hop_depth_json
+            .len()
+            .max(self.continued_hop_user_data_json.len());
+        for i in 0..hop_n {
+            config.continued_hops.push(TapeHop {
+                depth_json: self
+                    .continued_hop_depth_json
+                    .get(i)
+                    .map(read_policy_demo_json),
+                depth_messages: None,
+                user_data_json: self
+                    .continued_hop_user_data_json
+                    .get(i)
+                    .map(read_policy_demo_json),
+            });
         }
 
         match run_policy_demo(config).await {
@@ -1052,6 +709,17 @@ impl PolicyDemoArgs {
                 eprintln!("policy demo failed: {err}");
                 std::process::exit(1);
             }
+        }
+    }
+}
+
+fn read_policy_demo_json(path: impl AsRef<std::path::Path>) -> String {
+    let path = path.as_ref();
+    match std::fs::read_to_string(path) {
+        Ok(input) => input,
+        Err(err) => {
+            eprintln!("policy demo failed to read {}: {err}", path.display());
+            std::process::exit(1);
         }
     }
 }
