@@ -63,6 +63,13 @@ impl fmt::Display for DemoVenue {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct TapeHop {
+    pub depth_json: Option<String>,
+    pub depth_messages: Option<Vec<Message>>,
+    pub user_data_json: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct PolicyDemoConfig {
     pub venue: DemoVenue,
@@ -501,6 +508,8 @@ pub struct PolicyDemoConfig {
     /// ninth-continue, tenth-continue, eleventh-continue, twelfth-continue,
     /// thirteenth-continue, and fourteenth-continue reconcile only.
     pub fifteenth_continued_user_data_json: Option<String>,
+    /// Extra hops beyond the 30 named CLI aliases (`--continued-hop-depth-json`).
+    pub continued_hops: Vec<TapeHop>,
     /// Use the WP-032 `V×5` ladder so continued extra-symbol `q` is visible.
     /// Default false keeps Hold / 3-logit on 7-D stream frames.
     pub use_ladder_observation: bool,
@@ -625,6 +634,7 @@ impl PolicyDemoConfig {
             twenty_ninth_continued_user_data_json: None,
             twenty_first_continued_user_data_json: None,
             twentieth_continued_user_data_json: None,
+            continued_hops: Vec::new(),
             use_ladder_observation: false,
         }
     }
@@ -828,6 +838,10 @@ pub struct PolicyDemoReport {
     pub thirtieth_continued_steps: usize,
     /// Observation the thirtieth continued tape handed `PolicyProvider::act`.
     pub thirtieth_continued_observation: Vec<f32>,
+    /// Per-hop Env steps for the parameterized continued-tape loop, including hops past 30.
+    pub continued_hop_steps: Vec<usize>,
+    /// Per-hop last observations matching `continued_hop_steps`.
+    pub continued_hop_observation: Vec<Vec<f32>>,
     pub orders: PolicyDemoOrders,
 }
 
@@ -1126,6 +1140,8 @@ where
         twenty_ninth_continued_observation: Vec::new(),
         thirtieth_continued_steps: 0,
         thirtieth_continued_observation: Vec::new(),
+        continued_hop_steps: Vec::new(),
+        continued_hop_observation: Vec::new(),
         orders: PolicyDemoOrders::Spot(orders),
     };
 
@@ -1134,387 +1150,16 @@ where
             wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
     }
     let mut report = finish_policy_demo_report(&config, &mut env, policy, report)?;
-    let extra = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra, &mut report).await?;
-    }
-    if extra > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    finish_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_second_fills(&config, &mut env, policy, &mut report)?;
-    let extra2 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra2, &mut report).await?;
-    }
-    if extra2 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    finish_second_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_third_fills(&config, &mut env, policy, &mut report)?;
-    let extra3 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra3, &mut report).await?;
-    }
-    if extra3 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    finish_third_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_fourth_fills(&config, &mut env, policy, &mut report)?;
-    let extra4 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra4, &mut report).await?;
-    }
-    if extra4 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    finish_fourth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_fifth_fills(&config, &mut env, policy, &mut report)?;
-    let extra5 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra5, &mut report).await?;
-    }
-    if extra5 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    finish_fifth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_sixth_fills(&config, &mut env, policy, &mut report)?;
-    let extra6 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra6, &mut report).await?;
-    }
-    finish_sixth_continued_user_data(&config, &mut env, &mut report)?;
-    if extra6 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_seventh_fills(&config, &mut env, policy, &mut report)?;
-    let extra7 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra7, &mut report).await?;
-    }
-    finish_seventh_continued_user_data(&config, &mut env, &mut report)?;
-    if extra7 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_eighth_fills(&config, &mut env, policy, &mut report)?;
-    let extra8 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra8, &mut report).await?;
-    }
-    finish_eighth_continued_user_data(&config, &mut env, &mut report)?;
-    if extra8 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_ninth_fills(&config, &mut env, policy, &mut report)?;
-    let extra9 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra9, &mut report).await?;
-    }
-    finish_ninth_continued_user_data(&config, &mut env, &mut report)?;
-    if extra9 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_tenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra10 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra10, &mut report).await?;
-    }
-    finish_tenth_continued_user_data(&config, &mut env, &mut report)?;
-    if extra10 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_eleventh_fills(&config, &mut env, policy, &mut report)?;
-    let extra11 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra11, &mut report).await?;
-    }
-    finish_eleventh_continued_user_data(&config, &mut env, &mut report)?;
-    if extra11 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_twelfth_fills(&config, &mut env, policy, &mut report)?;
-    let extra12 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra12, &mut report).await?;
-    }
-    finish_twelfth_continued_user_data(&config, &mut env, &mut report)?;
-    if extra12 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_thirteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra13 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra13, &mut report).await?;
-    }
-    finish_thirteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if extra13 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_fourteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra14 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra14, &mut report).await?;
-    }
-    finish_fourteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if extra14 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_fifteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra15 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra15, &mut report).await?;
-    }
-    finish_fifteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if extra15 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_sixteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra16 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra16, &mut report).await?;
-    }
-    finish_sixteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if extra16 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_seventeenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra17 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra17, &mut report).await?;
-    }
-    finish_seventeenth_continued_user_data(&config, &mut env, &mut report)?;
-    if extra17 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_eighteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra18 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra18, &mut report).await?;
-    }
-    finish_eighteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if extra18 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_nineteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra19 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra19, &mut report).await?;
-    }
-    finish_nineteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if extra19 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_twentieth_fills(&config, &mut env, policy, &mut report)?;
-    let extra20 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra20, &mut report).await?;
-    }
-    finish_twentieth_continued_user_data(&config, &mut env, &mut report)?;
-    if extra20 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_twenty_first_fills(&config, &mut env, policy, &mut report)?;
-    let extra21 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra21, &mut report).await?;
-    }
-    finish_twenty_first_continued_user_data(&config, &mut env, &mut report)?;
-    if extra21 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_twenty_second_fills(&config, &mut env, policy, &mut report)?;
-    let extra22 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra22, &mut report).await?;
-    }
-    finish_twenty_second_continued_user_data(&config, &mut env, &mut report)?;
-    if extra22 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_twenty_third_fills(&config, &mut env, policy, &mut report)?;
-    let extra23 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra23, &mut report).await?;
-    }
-    finish_twenty_third_continued_user_data(&config, &mut env, &mut report)?;
-    if extra23 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_twenty_fourth_fills(&config, &mut env, policy, &mut report)?;
-    let extra24 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra24, &mut report).await?;
-    }
-    finish_twenty_fourth_continued_user_data(&config, &mut env, &mut report)?;
-    if extra24 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_twenty_fifth_fills(&config, &mut env, policy, &mut report)?;
-    let extra25 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra25, &mut report).await?;
-    }
-    finish_twenty_fifth_continued_user_data(&config, &mut env, &mut report)?;
-    if extra25 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_twenty_sixth_fills(&config, &mut env, policy, &mut report)?;
-    let extra26 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra26, &mut report).await?;
-    }
-    finish_twenty_sixth_continued_user_data(&config, &mut env, &mut report)?;
-    if extra26 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_twenty_seventh_fills(&config, &mut env, policy, &mut report)?;
-    let extra27 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra27, &mut report).await?;
-    }
-    finish_twenty_seventh_continued_user_data(&config, &mut env, &mut report)?;
-    if extra27 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_twenty_eighth_fills(&config, &mut env, policy, &mut report)?;
-    let extra28 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra28, &mut report).await?;
-    }
-    finish_twenty_eighth_continued_user_data(&config, &mut env, &mut report)?;
-    if extra28 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
-    let extra29 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra29, &mut report).await?;
-    }
-    finish_twenty_ninth_continued_user_data(&config, &mut env, &mut report)?;
-    if extra29 > 0 {
-        if let Some(socket) = live_socket.as_mut() {
-            let rows =
-                wait_spot_live_reconciliations(socket, &report, config.user_data_timeout).await?;
-            merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-        }
-    }
-    continue_policy_demo_after_thirtieth_fills(&config, &mut env, policy, &mut report)?;
-    let extra30 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    if let Some(credentials) = credentials.clone() {
-        place_continued_spot_demo_orders(credentials, extra30, &mut report).await?;
-    }
+    run_spot_continued_hops_with_demo_orders(
+        &config,
+        &mut env,
+        policy,
+        &mut rx,
+        &mut report,
+        &credentials,
+        &mut live_socket,
+    )
+    .await?;
     Ok(report)
 }
 
@@ -1627,6 +1272,8 @@ where
         twenty_ninth_continued_observation: Vec::new(),
         thirtieth_continued_steps: 0,
         thirtieth_continued_observation: Vec::new(),
+        continued_hop_steps: Vec::new(),
+        continued_hop_observation: Vec::new(),
         orders: PolicyDemoOrders::Usdm(orders),
     };
 
@@ -1639,503 +1286,16 @@ where
         }
 
         let mut report = finish_policy_demo_report(&config, &mut env, policy, report)?;
-        let extra = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra, &mut report).await?;
-        }
-        if extra > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        finish_continued_user_data(&config, &mut env, &mut report)?;
-        continue_policy_demo_after_second_fills(&config, &mut env, policy, &mut report)?;
-        let extra2 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra2, &mut report).await?;
-        }
-        if extra2 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        finish_second_continued_user_data(&config, &mut env, &mut report)?;
-        continue_policy_demo_after_third_fills(&config, &mut env, policy, &mut report)?;
-        let extra3 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra3, &mut report).await?;
-        }
-        if extra3 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        finish_third_continued_user_data(&config, &mut env, &mut report)?;
-        continue_policy_demo_after_fourth_fills(&config, &mut env, policy, &mut report)?;
-        let extra4 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra4, &mut report).await?;
-        }
-        if extra4 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        finish_fourth_continued_user_data(&config, &mut env, &mut report)?;
-        continue_policy_demo_after_fifth_fills(&config, &mut env, policy, &mut report)?;
-        let extra5 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra5, &mut report).await?;
-        }
-        if extra5 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        finish_fifth_continued_user_data(&config, &mut env, &mut report)?;
-        continue_policy_demo_after_sixth_fills(&config, &mut env, policy, &mut report)?;
-        let extra6 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra6, &mut report).await?;
-        }
-        finish_sixth_continued_user_data(&config, &mut env, &mut report)?;
-        if extra6 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_seventh_fills(&config, &mut env, policy, &mut report)?;
-        let extra7 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra7, &mut report).await?;
-        }
-        finish_seventh_continued_user_data(&config, &mut env, &mut report)?;
-        if extra7 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_eighth_fills(&config, &mut env, policy, &mut report)?;
-        let extra8 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra8, &mut report).await?;
-        }
-        finish_eighth_continued_user_data(&config, &mut env, &mut report)?;
-        if extra8 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_ninth_fills(&config, &mut env, policy, &mut report)?;
-        let extra9 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra9, &mut report).await?;
-        }
-        finish_ninth_continued_user_data(&config, &mut env, &mut report)?;
-        if extra9 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_tenth_fills(&config, &mut env, policy, &mut report)?;
-        let extra10 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra10, &mut report).await?;
-        }
-        finish_tenth_continued_user_data(&config, &mut env, &mut report)?;
-        if extra10 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_eleventh_fills(&config, &mut env, policy, &mut report)?;
-        let extra11 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra11, &mut report).await?;
-        }
-        finish_eleventh_continued_user_data(&config, &mut env, &mut report)?;
-        if extra11 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_twelfth_fills(&config, &mut env, policy, &mut report)?;
-        let extra12 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra12, &mut report).await?;
-        }
-        finish_twelfth_continued_user_data(&config, &mut env, &mut report)?;
-        if extra12 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_thirteenth_fills(&config, &mut env, policy, &mut report)?;
-        let extra13 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra13, &mut report).await?;
-        }
-        finish_thirteenth_continued_user_data(&config, &mut env, &mut report)?;
-        if extra13 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_fourteenth_fills(&config, &mut env, policy, &mut report)?;
-        let extra14 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra14, &mut report).await?;
-        }
-        finish_fourteenth_continued_user_data(&config, &mut env, &mut report)?;
-        if extra14 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_fifteenth_fills(&config, &mut env, policy, &mut report)?;
-        let extra15 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra15, &mut report).await?;
-        }
-        finish_fifteenth_continued_user_data(&config, &mut env, &mut report)?;
-        if extra15 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_sixteenth_fills(&config, &mut env, policy, &mut report)?;
-        let extra16 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra16, &mut report).await?;
-        }
-        finish_sixteenth_continued_user_data(&config, &mut env, &mut report)?;
-        if extra16 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_seventeenth_fills(&config, &mut env, policy, &mut report)?;
-        let extra17 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra17, &mut report).await?;
-        }
-        finish_seventeenth_continued_user_data(&config, &mut env, &mut report)?;
-        if extra17 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_eighteenth_fills(&config, &mut env, policy, &mut report)?;
-        let extra18 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra18, &mut report).await?;
-        }
-        finish_eighteenth_continued_user_data(&config, &mut env, &mut report)?;
-        if extra18 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_nineteenth_fills(&config, &mut env, policy, &mut report)?;
-        let extra19 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra19, &mut report).await?;
-        }
-        finish_nineteenth_continued_user_data(&config, &mut env, &mut report)?;
-        if extra19 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_twentieth_fills(&config, &mut env, policy, &mut report)?;
-        let extra20 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra20, &mut report).await?;
-        }
-        finish_twentieth_continued_user_data(&config, &mut env, &mut report)?;
-        if extra20 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_twenty_first_fills(&config, &mut env, policy, &mut report)?;
-        let extra21 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra21, &mut report).await?;
-        }
-        finish_twenty_first_continued_user_data(&config, &mut env, &mut report)?;
-        if extra21 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_twenty_second_fills(&config, &mut env, policy, &mut report)?;
-        let extra22 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra22, &mut report).await?;
-        }
-        finish_twenty_second_continued_user_data(&config, &mut env, &mut report)?;
-        if extra22 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_twenty_third_fills(&config, &mut env, policy, &mut report)?;
-        let extra23 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra23, &mut report).await?;
-        }
-        finish_twenty_third_continued_user_data(&config, &mut env, &mut report)?;
-        if extra23 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_twenty_fourth_fills(&config, &mut env, policy, &mut report)?;
-        let extra24 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra24, &mut report).await?;
-        }
-        finish_twenty_fourth_continued_user_data(&config, &mut env, &mut report)?;
-        if extra24 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_twenty_fifth_fills(&config, &mut env, policy, &mut report)?;
-        let extra25 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra25, &mut report).await?;
-        }
-        finish_twenty_fifth_continued_user_data(&config, &mut env, &mut report)?;
-        if extra25 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_twenty_sixth_fills(&config, &mut env, policy, &mut report)?;
-        let extra26 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra26, &mut report).await?;
-        }
-        finish_twenty_sixth_continued_user_data(&config, &mut env, &mut report)?;
-        if extra26 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_twenty_seventh_fills(&config, &mut env, policy, &mut report)?;
-        let extra27 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra27, &mut report).await?;
-        }
-        finish_twenty_seventh_continued_user_data(&config, &mut env, &mut report)?;
-        if extra27 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_twenty_eighth_fills(&config, &mut env, policy, &mut report)?;
-        let extra28 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra28, &mut report).await?;
-        }
-        finish_twenty_eighth_continued_user_data(&config, &mut env, &mut report)?;
-        if extra28 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
-        let extra29 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra29, &mut report).await?;
-        }
-        finish_twenty_ninth_continued_user_data(&config, &mut env, &mut report)?;
-        if extra29 > 0 {
-            if let Some(live) = live_user_data.as_mut() {
-                let rows = wait_usdm_live_reconciliations(
-                    &mut live.socket,
-                    &report,
-                    config.user_data_timeout,
-                )
-                .await?;
-                merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-            }
-        }
-        continue_policy_demo_after_thirtieth_fills(&config, &mut env, policy, &mut report)?;
-        let extra30 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-        if let Some(credentials) = credentials.clone() {
-            place_continued_usdm_demo_orders(credentials, extra30, &mut report).await?;
-        }
+        run_usdm_continued_hops_with_demo_orders(
+            &config,
+            &mut env,
+            policy,
+            &mut rx,
+            &mut report,
+            &credentials,
+            &mut live_user_data,
+        )
+        .await?;
         Ok(report)
     }
     .await;
@@ -2251,6 +1411,8 @@ where
         twenty_ninth_continued_observation: Vec::new(),
         thirtieth_continued_steps: 0,
         thirtieth_continued_observation: Vec::new(),
+        continued_hop_steps: Vec::new(),
+        continued_hop_observation: Vec::new(),
         orders: PolicyDemoOrders::Spot(orders),
     };
     Ok((config, env, rx, report))
@@ -2362,6 +1524,8 @@ where
         twenty_ninth_continued_observation: Vec::new(),
         thirtieth_continued_steps: 0,
         thirtieth_continued_observation: Vec::new(),
+        continued_hop_steps: Vec::new(),
+        continued_hop_observation: Vec::new(),
         orders: PolicyDemoOrders::Usdm(orders),
     };
     Ok((config, env, rx, report))
@@ -2383,124 +1547,15 @@ where
         prepare_spot_policy_demo_with_placer(config, policy, policy_source, &mut place_order)
             .await?;
     let mut report = finish_policy_demo_report(&config, &mut env, policy, report)?;
-    let extra = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra, &mut report).await?;
-    finish_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_second_fills(&config, &mut env, policy, &mut report)?;
-    let extra2 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra2, &mut report).await?;
-    finish_second_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_third_fills(&config, &mut env, policy, &mut report)?;
-    let extra3 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra3, &mut report).await?;
-    finish_third_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_fourth_fills(&config, &mut env, policy, &mut report)?;
-    let extra4 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra4, &mut report).await?;
-    finish_fourth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_fifth_fills(&config, &mut env, policy, &mut report)?;
-    let extra5 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra5, &mut report).await?;
-    finish_fifth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_sixth_fills(&config, &mut env, policy, &mut report)?;
-    let extra6 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra6, &mut report).await?;
-    finish_sixth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_seventh_fills(&config, &mut env, policy, &mut report)?;
-    let extra7 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra7, &mut report).await?;
-    finish_seventh_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_eighth_fills(&config, &mut env, policy, &mut report)?;
-    let extra8 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra8, &mut report).await?;
-    finish_eighth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_ninth_fills(&config, &mut env, policy, &mut report)?;
-    let extra9 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra9, &mut report).await?;
-    finish_ninth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_tenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra10 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra10, &mut report).await?;
-    finish_tenth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_eleventh_fills(&config, &mut env, policy, &mut report)?;
-    let extra11 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra11, &mut report).await?;
-    finish_eleventh_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twelfth_fills(&config, &mut env, policy, &mut report)?;
-    let extra12 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra12, &mut report).await?;
-    finish_twelfth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_thirteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra13 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra13, &mut report).await?;
-    finish_thirteenth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_fourteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra14 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra14, &mut report).await?;
-    finish_fourteenth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_fifteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra15 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra15, &mut report).await?;
-    finish_fifteenth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_sixteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra16 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra16, &mut report).await?;
-    finish_sixteenth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_seventeenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra17 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra17, &mut report).await?;
-    finish_seventeenth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_eighteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra18 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra18, &mut report).await?;
-    finish_eighteenth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_nineteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra19 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra19, &mut report).await?;
-    finish_nineteenth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twentieth_fills(&config, &mut env, policy, &mut report)?;
-    let extra20 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra20, &mut report).await?;
-    finish_twentieth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twenty_first_fills(&config, &mut env, policy, &mut report)?;
-    let extra21 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra21, &mut report).await?;
-    finish_twenty_first_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twenty_second_fills(&config, &mut env, policy, &mut report)?;
-    let extra22 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra22, &mut report).await?;
-    finish_twenty_second_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twenty_third_fills(&config, &mut env, policy, &mut report)?;
-    let extra23 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra23, &mut report).await?;
-    finish_twenty_third_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twenty_fourth_fills(&config, &mut env, policy, &mut report)?;
-    let extra24 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra24, &mut report).await?;
-    finish_twenty_fourth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twenty_fifth_fills(&config, &mut env, policy, &mut report)?;
-    let extra25 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra25, &mut report).await?;
-    finish_twenty_fifth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twenty_sixth_fills(&config, &mut env, policy, &mut report)?;
-    let extra26 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra26, &mut report).await?;
-    finish_twenty_sixth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twenty_seventh_fills(&config, &mut env, policy, &mut report)?;
-    let extra27 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra27, &mut report).await?;
-    finish_twenty_seventh_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twenty_eighth_fills(&config, &mut env, policy, &mut report)?;
-    let extra28 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra28, &mut report).await?;
-    finish_twenty_eighth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
-    let extra29 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra29, &mut report).await?;
-    finish_twenty_ninth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_thirtieth_fills(&config, &mut env, policy, &mut report)?;
-    let extra30 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra30, &mut report).await?;
+    run_spot_continued_hops_with_placer(
+        &config,
+        &mut env,
+        policy,
+        &mut rx,
+        &mut report,
+        &mut place_order,
+    )
+    .await?;
     Ok(report)
 }
 
@@ -2520,124 +1575,15 @@ where
         prepare_usdm_policy_demo_with_placer(config, policy, policy_source, &mut place_order)
             .await?;
     let mut report = finish_policy_demo_report(&config, &mut env, policy, report)?;
-    let extra = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra, &mut report).await?;
-    finish_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_second_fills(&config, &mut env, policy, &mut report)?;
-    let extra2 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra2, &mut report).await?;
-    finish_second_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_third_fills(&config, &mut env, policy, &mut report)?;
-    let extra3 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra3, &mut report).await?;
-    finish_third_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_fourth_fills(&config, &mut env, policy, &mut report)?;
-    let extra4 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra4, &mut report).await?;
-    finish_fourth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_fifth_fills(&config, &mut env, policy, &mut report)?;
-    let extra5 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra5, &mut report).await?;
-    finish_fifth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_sixth_fills(&config, &mut env, policy, &mut report)?;
-    let extra6 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra6, &mut report).await?;
-    finish_sixth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_seventh_fills(&config, &mut env, policy, &mut report)?;
-    let extra7 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra7, &mut report).await?;
-    finish_seventh_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_eighth_fills(&config, &mut env, policy, &mut report)?;
-    let extra8 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra8, &mut report).await?;
-    finish_eighth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_ninth_fills(&config, &mut env, policy, &mut report)?;
-    let extra9 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra9, &mut report).await?;
-    finish_ninth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_tenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra10 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra10, &mut report).await?;
-    finish_tenth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_eleventh_fills(&config, &mut env, policy, &mut report)?;
-    let extra11 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra11, &mut report).await?;
-    finish_eleventh_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twelfth_fills(&config, &mut env, policy, &mut report)?;
-    let extra12 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra12, &mut report).await?;
-    finish_twelfth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_thirteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra13 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra13, &mut report).await?;
-    finish_thirteenth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_fourteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra14 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra14, &mut report).await?;
-    finish_fourteenth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_fifteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra15 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra15, &mut report).await?;
-    finish_fifteenth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_sixteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra16 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra16, &mut report).await?;
-    finish_sixteenth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_seventeenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra17 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra17, &mut report).await?;
-    finish_seventeenth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_eighteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra18 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra18, &mut report).await?;
-    finish_eighteenth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_nineteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra19 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra19, &mut report).await?;
-    finish_nineteenth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twentieth_fills(&config, &mut env, policy, &mut report)?;
-    let extra20 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra20, &mut report).await?;
-    finish_twentieth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twenty_first_fills(&config, &mut env, policy, &mut report)?;
-    let extra21 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra21, &mut report).await?;
-    finish_twenty_first_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twenty_second_fills(&config, &mut env, policy, &mut report)?;
-    let extra22 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra22, &mut report).await?;
-    finish_twenty_second_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twenty_third_fills(&config, &mut env, policy, &mut report)?;
-    let extra23 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra23, &mut report).await?;
-    finish_twenty_third_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twenty_fourth_fills(&config, &mut env, policy, &mut report)?;
-    let extra24 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra24, &mut report).await?;
-    finish_twenty_fourth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twenty_fifth_fills(&config, &mut env, policy, &mut report)?;
-    let extra25 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra25, &mut report).await?;
-    finish_twenty_fifth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twenty_sixth_fills(&config, &mut env, policy, &mut report)?;
-    let extra26 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra26, &mut report).await?;
-    finish_twenty_sixth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twenty_seventh_fills(&config, &mut env, policy, &mut report)?;
-    let extra27 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra27, &mut report).await?;
-    finish_twenty_seventh_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twenty_eighth_fills(&config, &mut env, policy, &mut report)?;
-    let extra28 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra28, &mut report).await?;
-    finish_twenty_eighth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
-    let extra29 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra29, &mut report).await?;
-    finish_twenty_ninth_continued_user_data(&config, &mut env, &mut report)?;
-    continue_policy_demo_after_thirtieth_fills(&config, &mut env, policy, &mut report)?;
-    let extra30 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra30, &mut report).await?;
+    run_usdm_continued_hops_with_placer(
+        &config,
+        &mut env,
+        policy,
+        &mut rx,
+        &mut report,
+        &mut place_order,
+    )
+    .await?;
     Ok(report)
 }
 
@@ -2668,240 +1614,17 @@ where
         reconcile_policy_demo_report(&mut report, messages);
     }
     let mut report = finish_policy_demo_report(&config, &mut env, policy, report)?;
-    let extra = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra, &mut report).await?;
-    finish_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_second_fills(&config, &mut env, policy, &mut report)?;
-    let extra2 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra2, &mut report).await?;
-    finish_second_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra2 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_third_fills(&config, &mut env, policy, &mut report)?;
-    let extra3 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra3, &mut report).await?;
-    finish_third_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra3 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_fourth_fills(&config, &mut env, policy, &mut report)?;
-    let extra4 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra4, &mut report).await?;
-    finish_fourth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra4 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_fifth_fills(&config, &mut env, policy, &mut report)?;
-    let extra5 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra5, &mut report).await?;
-    finish_fifth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra5 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_sixth_fills(&config, &mut env, policy, &mut report)?;
-    let extra6 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra6, &mut report).await?;
-    finish_sixth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra6 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_seventh_fills(&config, &mut env, policy, &mut report)?;
-    let extra7 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra7, &mut report).await?;
-    finish_seventh_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra7 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_eighth_fills(&config, &mut env, policy, &mut report)?;
-    let extra8 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra8, &mut report).await?;
-    finish_eighth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra8 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_ninth_fills(&config, &mut env, policy, &mut report)?;
-    let extra9 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra9, &mut report).await?;
-    finish_ninth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra9 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_tenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra10 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra10, &mut report).await?;
-    finish_tenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra10 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_eleventh_fills(&config, &mut env, policy, &mut report)?;
-    let extra11 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra11, &mut report).await?;
-    finish_eleventh_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra11 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twelfth_fills(&config, &mut env, policy, &mut report)?;
-    let extra12 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra12, &mut report).await?;
-    finish_twelfth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra12 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_thirteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra13 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra13, &mut report).await?;
-    finish_thirteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra13 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_fourteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra14 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra14, &mut report).await?;
-    finish_fourteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra14 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_fifteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra15 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra15, &mut report).await?;
-    finish_fifteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra15 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_sixteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra16 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra16, &mut report).await?;
-    finish_sixteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra16 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_seventeenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra17 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra17, &mut report).await?;
-    finish_seventeenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra17 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_eighteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra18 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra18, &mut report).await?;
-    finish_eighteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra18 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_nineteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra19 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra19, &mut report).await?;
-    finish_nineteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra19 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twentieth_fills(&config, &mut env, policy, &mut report)?;
-    let extra20 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra20, &mut report).await?;
-    finish_twentieth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra20 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twenty_first_fills(&config, &mut env, policy, &mut report)?;
-    let extra21 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra21, &mut report).await?;
-    finish_twenty_first_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra21 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twenty_second_fills(&config, &mut env, policy, &mut report)?;
-    let extra22 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra22, &mut report).await?;
-    finish_twenty_second_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra22 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twenty_third_fills(&config, &mut env, policy, &mut report)?;
-    let extra23 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra23, &mut report).await?;
-    finish_twenty_third_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra23 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twenty_fourth_fills(&config, &mut env, policy, &mut report)?;
-    let extra24 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra24, &mut report).await?;
-    finish_twenty_fourth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra24 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twenty_fifth_fills(&config, &mut env, policy, &mut report)?;
-    let extra25 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra25, &mut report).await?;
-    finish_twenty_fifth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra25 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twenty_sixth_fills(&config, &mut env, policy, &mut report)?;
-    let extra26 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra26, &mut report).await?;
-    finish_twenty_sixth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra26 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twenty_seventh_fills(&config, &mut env, policy, &mut report)?;
-    let extra27 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra27, &mut report).await?;
-    finish_twenty_seventh_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra27 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twenty_eighth_fills(&config, &mut env, policy, &mut report)?;
-    let extra28 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra28, &mut report).await?;
-    finish_twenty_eighth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra28 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
-    let extra29 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra29, &mut report).await?;
-    finish_twenty_ninth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra29 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_thirtieth_fills(&config, &mut env, policy, &mut report)?;
-    let extra30 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra30, &mut report).await?;
+    run_spot_continued_hops_with_placer_and_user_data(
+        &config,
+        &mut env,
+        policy,
+        &mut rx,
+        &mut report,
+        &mut place_order,
+        &mut user_data_messages,
+        should_wait,
+    )
+    .await?;
     Ok(report)
 }
 
@@ -2932,240 +1655,17 @@ where
         reconcile_policy_demo_report(&mut report, messages);
     }
     let mut report = finish_policy_demo_report(&config, &mut env, policy, report)?;
-    let extra = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra, &mut report).await?;
-    finish_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_second_fills(&config, &mut env, policy, &mut report)?;
-    let extra2 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra2, &mut report).await?;
-    finish_second_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra2 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_third_fills(&config, &mut env, policy, &mut report)?;
-    let extra3 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra3, &mut report).await?;
-    finish_third_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra3 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_fourth_fills(&config, &mut env, policy, &mut report)?;
-    let extra4 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra4, &mut report).await?;
-    finish_fourth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra4 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_fifth_fills(&config, &mut env, policy, &mut report)?;
-    let extra5 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra5, &mut report).await?;
-    finish_fifth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra5 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_sixth_fills(&config, &mut env, policy, &mut report)?;
-    let extra6 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra6, &mut report).await?;
-    finish_sixth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra6 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_seventh_fills(&config, &mut env, policy, &mut report)?;
-    let extra7 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra7, &mut report).await?;
-    finish_seventh_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra7 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_eighth_fills(&config, &mut env, policy, &mut report)?;
-    let extra8 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra8, &mut report).await?;
-    finish_eighth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra8 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_ninth_fills(&config, &mut env, policy, &mut report)?;
-    let extra9 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra9, &mut report).await?;
-    finish_ninth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra9 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_tenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra10 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra10, &mut report).await?;
-    finish_tenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra10 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_eleventh_fills(&config, &mut env, policy, &mut report)?;
-    let extra11 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra11, &mut report).await?;
-    finish_eleventh_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra11 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twelfth_fills(&config, &mut env, policy, &mut report)?;
-    let extra12 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra12, &mut report).await?;
-    finish_twelfth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra12 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_thirteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra13 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra13, &mut report).await?;
-    finish_thirteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra13 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_fourteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra14 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra14, &mut report).await?;
-    finish_fourteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra14 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_fifteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra15 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra15, &mut report).await?;
-    finish_fifteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra15 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_sixteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra16 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra16, &mut report).await?;
-    finish_sixteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra16 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_seventeenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra17 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra17, &mut report).await?;
-    finish_seventeenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra17 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_eighteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra18 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra18, &mut report).await?;
-    finish_eighteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra18 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_nineteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra19 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra19, &mut report).await?;
-    finish_nineteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra19 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twentieth_fills(&config, &mut env, policy, &mut report)?;
-    let extra20 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra20, &mut report).await?;
-    finish_twentieth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra20 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twenty_first_fills(&config, &mut env, policy, &mut report)?;
-    let extra21 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra21, &mut report).await?;
-    finish_twenty_first_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra21 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twenty_second_fills(&config, &mut env, policy, &mut report)?;
-    let extra22 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra22, &mut report).await?;
-    finish_twenty_second_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra22 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twenty_third_fills(&config, &mut env, policy, &mut report)?;
-    let extra23 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra23, &mut report).await?;
-    finish_twenty_third_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra23 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twenty_fourth_fills(&config, &mut env, policy, &mut report)?;
-    let extra24 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra24, &mut report).await?;
-    finish_twenty_fourth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra24 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twenty_fifth_fills(&config, &mut env, policy, &mut report)?;
-    let extra25 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra25, &mut report).await?;
-    finish_twenty_fifth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra25 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twenty_sixth_fills(&config, &mut env, policy, &mut report)?;
-    let extra26 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra26, &mut report).await?;
-    finish_twenty_sixth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra26 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twenty_seventh_fills(&config, &mut env, policy, &mut report)?;
-    let extra27 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra27, &mut report).await?;
-    finish_twenty_seventh_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra27 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twenty_eighth_fills(&config, &mut env, policy, &mut report)?;
-    let extra28 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra28, &mut report).await?;
-    finish_twenty_eighth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra28 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
-    let extra29 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra29, &mut report).await?;
-    finish_twenty_ninth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra29 > 0 {
-        let messages = user_data_messages(&report).await?;
-        merge_continued_reconciliations(&mut env, &mut report, messages);
-    }
-    continue_policy_demo_after_thirtieth_fills(&config, &mut env, policy, &mut report)?;
-    let extra30 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra30, &mut report).await?;
+    run_usdm_continued_hops_with_placer_and_user_data(
+        &config,
+        &mut env,
+        policy,
+        &mut rx,
+        &mut report,
+        &mut place_order,
+        &mut user_data_messages,
+        should_wait,
+    )
+    .await?;
     Ok(report)
 }
 
@@ -3248,356 +1748,17 @@ where
         .await?;
     }
     let mut report = finish_policy_demo_report(&config, &mut env, policy, report)?;
-    let extra = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra, &mut report).await?;
-    finish_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_second_fills(&config, &mut env, policy, &mut report)?;
-    let extra2 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra2, &mut report).await?;
-    finish_second_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra2 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_third_fills(&config, &mut env, policy, &mut report)?;
-    let extra3 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra3, &mut report).await?;
-    finish_third_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra3 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_fourth_fills(&config, &mut env, policy, &mut report)?;
-    let extra4 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra4, &mut report).await?;
-    finish_fourth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra4 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_fifth_fills(&config, &mut env, policy, &mut report)?;
-    let extra5 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra5, &mut report).await?;
-    finish_fifth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra5 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_sixth_fills(&config, &mut env, policy, &mut report)?;
-    let extra6 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra6, &mut report).await?;
-    finish_sixth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra6 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_seventh_fills(&config, &mut env, policy, &mut report)?;
-    let extra7 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra7, &mut report).await?;
-    finish_seventh_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra7 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_eighth_fills(&config, &mut env, policy, &mut report)?;
-    let extra8 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra8, &mut report).await?;
-    finish_eighth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra8 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_ninth_fills(&config, &mut env, policy, &mut report)?;
-    let extra9 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra9, &mut report).await?;
-    finish_ninth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra9 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_tenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra10 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra10, &mut report).await?;
-    finish_tenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra10 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_eleventh_fills(&config, &mut env, policy, &mut report)?;
-    let extra11 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra11, &mut report).await?;
-    finish_eleventh_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra11 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twelfth_fills(&config, &mut env, policy, &mut report)?;
-    let extra12 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra12, &mut report).await?;
-    finish_twelfth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra12 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_thirteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra13 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra13, &mut report).await?;
-    finish_thirteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra13 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_fourteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra14 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra14, &mut report).await?;
-    finish_fourteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra14 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_fifteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra15 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra15, &mut report).await?;
-    finish_fifteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra15 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_sixteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra16 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra16, &mut report).await?;
-    finish_sixteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra16 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_seventeenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra17 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra17, &mut report).await?;
-    finish_seventeenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra17 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_eighteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra18 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra18, &mut report).await?;
-    finish_eighteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra18 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_nineteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra19 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra19, &mut report).await?;
-    finish_nineteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra19 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twentieth_fills(&config, &mut env, policy, &mut report)?;
-    let extra20 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra20, &mut report).await?;
-    finish_twentieth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra20 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twenty_first_fills(&config, &mut env, policy, &mut report)?;
-    let extra21 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra21, &mut report).await?;
-    finish_twenty_first_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra21 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twenty_second_fills(&config, &mut env, policy, &mut report)?;
-    let extra22 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra22, &mut report).await?;
-    finish_twenty_second_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra22 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twenty_third_fills(&config, &mut env, policy, &mut report)?;
-    let extra23 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra23, &mut report).await?;
-    finish_twenty_third_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra23 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twenty_fourth_fills(&config, &mut env, policy, &mut report)?;
-    let extra24 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra24, &mut report).await?;
-    finish_twenty_fourth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra24 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twenty_fifth_fills(&config, &mut env, policy, &mut report)?;
-    let extra25 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra25, &mut report).await?;
-    finish_twenty_fifth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra25 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twenty_sixth_fills(&config, &mut env, policy, &mut report)?;
-    let extra26 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra26, &mut report).await?;
-    finish_twenty_sixth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra26 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twenty_seventh_fills(&config, &mut env, policy, &mut report)?;
-    let extra27 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra27, &mut report).await?;
-    finish_twenty_seventh_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra27 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twenty_eighth_fills(&config, &mut env, policy, &mut report)?;
-    let extra28 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra28, &mut report).await?;
-    finish_twenty_eighth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra28 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
-    let extra29 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra29, &mut report).await?;
-    finish_twenty_ninth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra29 > 0 {
-        let rows = wait_spot_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_thirtieth_fills(&config, &mut env, policy, &mut report)?;
-    let extra30 = append_continued_spot_orders(&config, &mut rx, &mut report);
-    place_continued_spot_orders(&config, &mut place_order, extra30, &mut report).await?;
+    run_spot_continued_hops_with_live_source(
+        &config,
+        &mut env,
+        policy,
+        &mut rx,
+        &mut report,
+        &mut place_order,
+        &mut frames,
+        should_wait,
+    )
+    .await?;
     Ok(report)
 }
 
@@ -3679,356 +1840,17 @@ where
         .await?;
     }
     let mut report = finish_policy_demo_report(&config, &mut env, policy, report)?;
-    let extra = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra, &mut report).await?;
-    finish_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_second_fills(&config, &mut env, policy, &mut report)?;
-    let extra2 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra2, &mut report).await?;
-    finish_second_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra2 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_third_fills(&config, &mut env, policy, &mut report)?;
-    let extra3 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra3, &mut report).await?;
-    finish_third_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra3 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_fourth_fills(&config, &mut env, policy, &mut report)?;
-    let extra4 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra4, &mut report).await?;
-    finish_fourth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra4 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_fifth_fills(&config, &mut env, policy, &mut report)?;
-    let extra5 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra5, &mut report).await?;
-    finish_fifth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra5 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_sixth_fills(&config, &mut env, policy, &mut report)?;
-    let extra6 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra6, &mut report).await?;
-    finish_sixth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra6 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_seventh_fills(&config, &mut env, policy, &mut report)?;
-    let extra7 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra7, &mut report).await?;
-    finish_seventh_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra7 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_eighth_fills(&config, &mut env, policy, &mut report)?;
-    let extra8 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra8, &mut report).await?;
-    finish_eighth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra8 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_ninth_fills(&config, &mut env, policy, &mut report)?;
-    let extra9 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra9, &mut report).await?;
-    finish_ninth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra9 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_tenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra10 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra10, &mut report).await?;
-    finish_tenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra10 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_eleventh_fills(&config, &mut env, policy, &mut report)?;
-    let extra11 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra11, &mut report).await?;
-    finish_eleventh_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra11 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twelfth_fills(&config, &mut env, policy, &mut report)?;
-    let extra12 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra12, &mut report).await?;
-    finish_twelfth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra12 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_thirteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra13 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra13, &mut report).await?;
-    finish_thirteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra13 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_fourteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra14 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra14, &mut report).await?;
-    finish_fourteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra14 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_fifteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra15 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra15, &mut report).await?;
-    finish_fifteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra15 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_sixteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra16 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra16, &mut report).await?;
-    finish_sixteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra16 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_seventeenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra17 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra17, &mut report).await?;
-    finish_seventeenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra17 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_eighteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra18 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra18, &mut report).await?;
-    finish_eighteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra18 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_nineteenth_fills(&config, &mut env, policy, &mut report)?;
-    let extra19 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra19, &mut report).await?;
-    finish_nineteenth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra19 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twentieth_fills(&config, &mut env, policy, &mut report)?;
-    let extra20 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra20, &mut report).await?;
-    finish_twentieth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra20 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twenty_first_fills(&config, &mut env, policy, &mut report)?;
-    let extra21 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra21, &mut report).await?;
-    finish_twenty_first_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra21 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twenty_second_fills(&config, &mut env, policy, &mut report)?;
-    let extra22 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra22, &mut report).await?;
-    finish_twenty_second_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra22 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twenty_third_fills(&config, &mut env, policy, &mut report)?;
-    let extra23 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra23, &mut report).await?;
-    finish_twenty_third_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra23 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twenty_fourth_fills(&config, &mut env, policy, &mut report)?;
-    let extra24 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra24, &mut report).await?;
-    finish_twenty_fourth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra24 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twenty_fifth_fills(&config, &mut env, policy, &mut report)?;
-    let extra25 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra25, &mut report).await?;
-    finish_twenty_fifth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra25 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twenty_sixth_fills(&config, &mut env, policy, &mut report)?;
-    let extra26 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra26, &mut report).await?;
-    finish_twenty_sixth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra26 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twenty_seventh_fills(&config, &mut env, policy, &mut report)?;
-    let extra27 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra27, &mut report).await?;
-    finish_twenty_seventh_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra27 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twenty_eighth_fills(&config, &mut env, policy, &mut report)?;
-    let extra28 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra28, &mut report).await?;
-    finish_twenty_eighth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra28 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_twenty_ninth_fills(&config, &mut env, policy, &mut report)?;
-    let extra29 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra29, &mut report).await?;
-    finish_twenty_ninth_continued_user_data(&config, &mut env, &mut report)?;
-    if should_wait && extra29 > 0 {
-        let rows = wait_usdm_live_reconciliations_from(&report, || {
-            let message = frames.pop_front();
-            async move { Ok(message) }
-        })
-        .await?;
-        merge_continued_reconciliation_rows(&mut env, &mut report, rows);
-    }
-    continue_policy_demo_after_thirtieth_fills(&config, &mut env, policy, &mut report)?;
-    let extra30 = append_continued_usdm_orders(&config, &mut rx, &mut report);
-    place_continued_usdm_orders(&config, &mut place_order, extra30, &mut report).await?;
+    run_usdm_continued_hops_with_live_source(
+        &config,
+        &mut env,
+        policy,
+        &mut rx,
+        &mut report,
+        &mut place_order,
+        &mut frames,
+        should_wait,
+    )
+    .await?;
     Ok(report)
 }
 
@@ -4358,7 +2180,7 @@ where
 fn finish_policy_demo_report<E, P>(
     config: &PolicyDemoConfig,
     env: &mut Env<E>,
-    policy: &P,
+    _policy: &P,
     mut report: PolicyDemoReport,
 ) -> Result<PolicyDemoReport, PolicyDemoError>
 where
@@ -4374,19 +2196,414 @@ where
     }
     apply_extra_symbol_fills_to_env(env, &report);
     report.extra_symbol_inventory = extra_symbol_positions(env, &report);
-    continue_policy_demo_after_fills(config, env, policy, &mut report)?;
     Ok(report)
 }
 
-fn finish_continued_user_data<E>(
+
+const CONTINUED_HOP_LABELS: [&str; 30] = [
+    "continued",
+    "second continued",
+    "third continued",
+    "fourth continued",
+    "fifth continued",
+    "sixth continued",
+    "seventh continued",
+    "eighth continued",
+    "ninth continued",
+    "tenth continued",
+    "eleventh continued",
+    "twelfth continued",
+    "thirteenth continued",
+    "fourteenth continued",
+    "fifteenth continued",
+    "sixteenth continued",
+    "seventeenth continued",
+    "eighteenth continued",
+    "nineteenth continued",
+    "twentieth continued",
+    "twenty-first continued",
+    "twenty-second continued",
+    "twenty-third continued",
+    "twenty-fourth continued",
+    "twenty-fifth continued",
+    "twenty-sixth continued",
+    "twenty-seventh continued",
+    "twenty-eighth continued",
+    "twenty-ninth continued",
+    "thirtieth continued",
+];
+
+fn continued_hop_label(index: usize) -> String {
+    CONTINUED_HOP_LABELS
+        .get(index)
+        .copied()
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("continued hop {}", index + 1))
+}
+
+fn continued_hops_from_config(config: &PolicyDemoConfig) -> Vec<TapeHop> {
+    let mut hops = vec![
+        TapeHop {
+            depth_json: config.continued_depth_json.clone(),
+            depth_messages: config.continued_depth_messages.clone(),
+            user_data_json: config.continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.second_continued_depth_json.clone(),
+            depth_messages: config.second_continued_depth_messages.clone(),
+            user_data_json: config.second_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.third_continued_depth_json.clone(),
+            depth_messages: config.third_continued_depth_messages.clone(),
+            user_data_json: config.third_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.fourth_continued_depth_json.clone(),
+            depth_messages: config.fourth_continued_depth_messages.clone(),
+            user_data_json: config.fourth_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.fifth_continued_depth_json.clone(),
+            depth_messages: config.fifth_continued_depth_messages.clone(),
+            user_data_json: config.fifth_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.sixth_continued_depth_json.clone(),
+            depth_messages: config.sixth_continued_depth_messages.clone(),
+            user_data_json: config.sixth_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.seventh_continued_depth_json.clone(),
+            depth_messages: config.seventh_continued_depth_messages.clone(),
+            user_data_json: config.seventh_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.eighth_continued_depth_json.clone(),
+            depth_messages: config.eighth_continued_depth_messages.clone(),
+            user_data_json: config.eighth_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.ninth_continued_depth_json.clone(),
+            depth_messages: config.ninth_continued_depth_messages.clone(),
+            user_data_json: config.ninth_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.tenth_continued_depth_json.clone(),
+            depth_messages: config.tenth_continued_depth_messages.clone(),
+            user_data_json: config.tenth_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.eleventh_continued_depth_json.clone(),
+            depth_messages: config.eleventh_continued_depth_messages.clone(),
+            user_data_json: config.eleventh_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.twelfth_continued_depth_json.clone(),
+            depth_messages: config.twelfth_continued_depth_messages.clone(),
+            user_data_json: config.twelfth_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.thirteenth_continued_depth_json.clone(),
+            depth_messages: config.thirteenth_continued_depth_messages.clone(),
+            user_data_json: config.thirteenth_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.fourteenth_continued_depth_json.clone(),
+            depth_messages: config.fourteenth_continued_depth_messages.clone(),
+            user_data_json: config.fourteenth_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.fifteenth_continued_depth_json.clone(),
+            depth_messages: config.fifteenth_continued_depth_messages.clone(),
+            user_data_json: config.fifteenth_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.sixteenth_continued_depth_json.clone(),
+            depth_messages: config.sixteenth_continued_depth_messages.clone(),
+            user_data_json: config.sixteenth_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.seventeenth_continued_depth_json.clone(),
+            depth_messages: config.seventeenth_continued_depth_messages.clone(),
+            user_data_json: config.seventeenth_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.eighteenth_continued_depth_json.clone(),
+            depth_messages: config.eighteenth_continued_depth_messages.clone(),
+            user_data_json: config.eighteenth_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.nineteenth_continued_depth_json.clone(),
+            depth_messages: config.nineteenth_continued_depth_messages.clone(),
+            user_data_json: config.nineteenth_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.twentieth_continued_depth_json.clone(),
+            depth_messages: config.twentieth_continued_depth_messages.clone(),
+            user_data_json: config.twentieth_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.twenty_first_continued_depth_json.clone(),
+            depth_messages: config.twenty_first_continued_depth_messages.clone(),
+            user_data_json: config.twenty_first_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.twenty_second_continued_depth_json.clone(),
+            depth_messages: config.twenty_second_continued_depth_messages.clone(),
+            user_data_json: config.twenty_second_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.twenty_third_continued_depth_json.clone(),
+            depth_messages: config.twenty_third_continued_depth_messages.clone(),
+            user_data_json: config.twenty_third_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.twenty_fourth_continued_depth_json.clone(),
+            depth_messages: config.twenty_fourth_continued_depth_messages.clone(),
+            user_data_json: config.twenty_fourth_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.twenty_fifth_continued_depth_json.clone(),
+            depth_messages: config.twenty_fifth_continued_depth_messages.clone(),
+            user_data_json: config.twenty_fifth_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.twenty_sixth_continued_depth_json.clone(),
+            depth_messages: config.twenty_sixth_continued_depth_messages.clone(),
+            user_data_json: config.twenty_sixth_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.twenty_seventh_continued_depth_json.clone(),
+            depth_messages: config.twenty_seventh_continued_depth_messages.clone(),
+            user_data_json: config.twenty_seventh_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.twenty_eighth_continued_depth_json.clone(),
+            depth_messages: config.twenty_eighth_continued_depth_messages.clone(),
+            user_data_json: config.twenty_eighth_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.twenty_ninth_continued_depth_json.clone(),
+            depth_messages: config.twenty_ninth_continued_depth_messages.clone(),
+            user_data_json: config.twenty_ninth_continued_user_data_json.clone(),
+        },
+        TapeHop {
+            depth_json: config.thirtieth_continued_depth_json.clone(),
+            depth_messages: config.thirtieth_continued_depth_messages.clone(),
+            user_data_json: None,
+        },
+    ];
+    hops.extend(config.continued_hops.iter().cloned());
+    hops
+}
+
+fn record_hop_result(
+    report: &mut PolicyDemoReport,
+    index: usize,
+    steps: usize,
+    observation: Vec<f32>,
+) {
+    if report.continued_hop_steps.len() <= index {
+        report.continued_hop_steps.resize(index + 1, 0);
+        report.continued_hop_observation.resize(index + 1, Vec::new());
+    }
+    report.continued_hop_steps[index] = steps;
+    report.continued_hop_observation[index] = observation.clone();
+    match index {
+        0 => {
+            report.continued_steps = steps;
+            report.continued_observation = observation;
+        }
+        1 => {
+            report.second_continued_steps = steps;
+            report.second_continued_observation = observation;
+        }
+        2 => {
+            report.third_continued_steps = steps;
+            report.third_continued_observation = observation;
+        }
+        3 => {
+            report.fourth_continued_steps = steps;
+            report.fourth_continued_observation = observation;
+        }
+        4 => {
+            report.fifth_continued_steps = steps;
+            report.fifth_continued_observation = observation;
+        }
+        5 => {
+            report.sixth_continued_steps = steps;
+            report.sixth_continued_observation = observation;
+        }
+        6 => {
+            report.seventh_continued_steps = steps;
+            report.seventh_continued_observation = observation;
+        }
+        7 => {
+            report.eighth_continued_steps = steps;
+            report.eighth_continued_observation = observation;
+        }
+        8 => {
+            report.ninth_continued_steps = steps;
+            report.ninth_continued_observation = observation;
+        }
+        9 => {
+            report.tenth_continued_steps = steps;
+            report.tenth_continued_observation = observation;
+        }
+        10 => {
+            report.eleventh_continued_steps = steps;
+            report.eleventh_continued_observation = observation;
+        }
+        11 => {
+            report.twelfth_continued_steps = steps;
+            report.twelfth_continued_observation = observation;
+        }
+        12 => {
+            report.thirteenth_continued_steps = steps;
+            report.thirteenth_continued_observation = observation;
+        }
+        13 => {
+            report.fourteenth_continued_steps = steps;
+            report.fourteenth_continued_observation = observation;
+        }
+        14 => {
+            report.fifteenth_continued_steps = steps;
+            report.fifteenth_continued_observation = observation;
+        }
+        15 => {
+            report.sixteenth_continued_steps = steps;
+            report.sixteenth_continued_observation = observation;
+        }
+        16 => {
+            report.seventeenth_continued_steps = steps;
+            report.seventeenth_continued_observation = observation;
+        }
+        17 => {
+            report.eighteenth_continued_steps = steps;
+            report.eighteenth_continued_observation = observation;
+        }
+        18 => {
+            report.nineteenth_continued_steps = steps;
+            report.nineteenth_continued_observation = observation;
+        }
+        19 => {
+            report.twentieth_continued_steps = steps;
+            report.twentieth_continued_observation = observation;
+        }
+        20 => {
+            report.twenty_first_continued_steps = steps;
+            report.twenty_first_continued_observation = observation;
+        }
+        21 => {
+            report.twenty_second_continued_steps = steps;
+            report.twenty_second_continued_observation = observation;
+        }
+        22 => {
+            report.twenty_third_continued_steps = steps;
+            report.twenty_third_continued_observation = observation;
+        }
+        23 => {
+            report.twenty_fourth_continued_steps = steps;
+            report.twenty_fourth_continued_observation = observation;
+        }
+        24 => {
+            report.twenty_fifth_continued_steps = steps;
+            report.twenty_fifth_continued_observation = observation;
+        }
+        25 => {
+            report.twenty_sixth_continued_steps = steps;
+            report.twenty_sixth_continued_observation = observation;
+        }
+        26 => {
+            report.twenty_seventh_continued_steps = steps;
+            report.twenty_seventh_continued_observation = observation;
+        }
+        27 => {
+            report.twenty_eighth_continued_steps = steps;
+            report.twenty_eighth_continued_observation = observation;
+        }
+        28 => {
+            report.twenty_ninth_continued_steps = steps;
+            report.twenty_ninth_continued_observation = observation;
+        }
+        29 => {
+            report.thirtieth_continued_steps = steps;
+            report.thirtieth_continued_observation = observation;
+        }
+        _ => {}
+    }
+}
+
+fn hop_depth_messages(
+    hop: &TapeHop,
+    symbol: &str,
+    hop_index: usize,
+) -> Result<Vec<Message>, PolicyDemoError> {
+    let label = continued_hop_label(hop_index);
+    if let Some(input) = &hop.depth_json {
+        let trimmed = input.trim();
+        if !trimmed.is_empty() {
+            let messages = policy_demo_depth_messages_from_json(trimmed, symbol)?;
+            if messages.is_empty() {
+                return Err(PolicyDemoError::DepthInput(format!(
+                    "{label} depth JSON contained no usable frames"
+                )));
+            }
+            return Ok(messages);
+        }
+    }
+    if let Some(messages) = &hop.depth_messages {
+        if messages.is_empty() {
+            return Err(PolicyDemoError::DepthInput(format!(
+                "{label} depth source returned no frames"
+            )));
+        }
+        return Ok(messages.clone());
+    }
+    Ok(Vec::new())
+}
+
+fn continue_policy_demo_after_hop_fills<E, P>(
     config: &PolicyDemoConfig,
     env: &mut Env<E>,
+    policy: &P,
     report: &mut PolicyDemoReport,
+    hop: &TapeHop,
+    hop_index: usize,
+) -> Result<(usize, Vec<f32>), PolicyDemoError>
+where
+    E: trolly_strategy::StreamEgress,
+    E::Error: fmt::Debug,
+    P: PolicyProvider + ?Sized,
+{
+    let messages = hop_depth_messages(hop, &config.symbol, hop_index)?;
+    if messages.is_empty() {
+        return Ok((0, Vec::new()));
+    }
+    env.allow_more_steps(messages.len() as u64);
+    let steps = if let Some(symbol) = &config.dispatch_symbol {
+        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
+        run_offline_policy_harness(env, &pinned, messages)
+    } else {
+        run_offline_policy_harness(env, policy, messages)
+    }
+    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
+    let observation = env.last_observation().to_vec();
+    record_hop_result(report, hop_index, steps.len(), observation.clone());
+    report.extra_symbol_inventory = extra_symbol_positions(env, report);
+    Ok((steps.len(), observation))
+}
+
+fn finish_hop_user_data<E>(
+    env: &mut Env<E>,
+    report: &mut PolicyDemoReport,
+    hop: &TapeHop,
 ) -> Result<(), PolicyDemoError>
 where
     E: trolly_strategy::StreamEgress,
 {
-    let Some(input) = &config.continued_user_data_json else {
+    let Some(input) = &hop.user_data_json else {
         return Ok(());
     };
     let messages = policy_demo_user_data_messages_from_json(input)?;
@@ -4397,536 +2614,252 @@ where
     Ok(())
 }
 
-fn finish_second_continued_user_data<E>(
+async fn run_spot_continued_hops_with_demo_orders<E, P>(
     config: &PolicyDemoConfig,
     env: &mut Env<E>,
+    policy: &P,
+    rx: &mut mpsc::UnboundedReceiver<SpotPlaceOrderRequest>,
     report: &mut PolicyDemoReport,
+    credentials: &Option<DemoCredentials>,
+    live_socket: &mut Option<DemoWebSocket>,
 ) -> Result<(), PolicyDemoError>
 where
     E: trolly_strategy::StreamEgress,
+    E::Error: fmt::Debug,
+    P: PolicyProvider + ?Sized,
 {
-    let Some(input) = &config.second_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
+    for (hop_index, hop) in continued_hops_from_config(config).iter().enumerate() {
+        continue_policy_demo_after_hop_fills(config, env, policy, report, hop, hop_index)?;
+        let extra = append_continued_spot_orders(config, rx, report);
+        if let Some(credentials) = credentials.clone() {
+            place_continued_spot_demo_orders(credentials, extra, report).await?;
+        }
+        finish_hop_user_data(env, report, hop)?;
+        if extra > 0 {
+            if let Some(socket) = live_socket.as_mut() {
+                let rows =
+                    wait_spot_live_reconciliations(socket, report, config.user_data_timeout)
+                        .await?;
+                merge_continued_reconciliation_rows(env, report, rows);
+            }
+        }
     }
-    merge_continued_reconciliations(env, report, messages);
     Ok(())
 }
 
-fn finish_third_continued_user_data<E>(
+async fn run_usdm_continued_hops_with_demo_orders<E, P>(
     config: &PolicyDemoConfig,
     env: &mut Env<E>,
+    policy: &P,
+    rx: &mut mpsc::UnboundedReceiver<UsdmPlaceOrderRequest>,
     report: &mut PolicyDemoReport,
+    credentials: &Option<DemoCredentials>,
+    live_user_data: &mut Option<UsdmLiveUserData>,
 ) -> Result<(), PolicyDemoError>
 where
     E: trolly_strategy::StreamEgress,
+    E::Error: fmt::Debug,
+    P: PolicyProvider + ?Sized,
 {
-    let Some(input) = &config.third_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
+    for (hop_index, hop) in continued_hops_from_config(config).iter().enumerate() {
+        continue_policy_demo_after_hop_fills(config, env, policy, report, hop, hop_index)?;
+        let extra = append_continued_usdm_orders(config, rx, report);
+        if let Some(credentials) = credentials.clone() {
+            place_continued_usdm_demo_orders(credentials, extra, report).await?;
+        }
+        finish_hop_user_data(env, report, hop)?;
+        if extra > 0 {
+            if let Some(live) = live_user_data.as_mut() {
+                let rows = wait_usdm_live_reconciliations(
+                    &mut live.socket,
+                    report,
+                    config.user_data_timeout,
+                )
+                .await?;
+                merge_continued_reconciliation_rows(env, report, rows);
+            }
+        }
     }
-    merge_continued_reconciliations(env, report, messages);
     Ok(())
 }
 
-fn finish_fourth_continued_user_data<E>(
+async fn run_spot_continued_hops_with_placer<E, P, F, Fut>(
     config: &PolicyDemoConfig,
     env: &mut Env<E>,
+    policy: &P,
+    rx: &mut mpsc::UnboundedReceiver<SpotPlaceOrderRequest>,
     report: &mut PolicyDemoReport,
+    place_order: &mut F,
 ) -> Result<(), PolicyDemoError>
 where
     E: trolly_strategy::StreamEgress,
+    E::Error: fmt::Debug,
+    P: PolicyProvider + ?Sized,
+    F: FnMut(SpotPlaceOrderRequest) -> Fut,
+    Fut: Future<Output = Result<SpotPlaceOrderResponse, PolicyDemoError>>,
 {
-    let Some(input) = &config.fourth_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
+    for (hop_index, hop) in continued_hops_from_config(config).iter().enumerate() {
+        continue_policy_demo_after_hop_fills(config, env, policy, report, hop, hop_index)?;
+        let extra = append_continued_spot_orders(config, rx, report);
+        place_continued_spot_orders(config, place_order, extra, report).await?;
+        finish_hop_user_data(env, report, hop)?;
     }
-    merge_continued_reconciliations(env, report, messages);
     Ok(())
 }
 
-fn finish_fifth_continued_user_data<E>(
+async fn run_usdm_continued_hops_with_placer<E, P, F, Fut>(
     config: &PolicyDemoConfig,
     env: &mut Env<E>,
+    policy: &P,
+    rx: &mut mpsc::UnboundedReceiver<UsdmPlaceOrderRequest>,
     report: &mut PolicyDemoReport,
+    place_order: &mut F,
 ) -> Result<(), PolicyDemoError>
 where
     E: trolly_strategy::StreamEgress,
+    E::Error: fmt::Debug,
+    P: PolicyProvider + ?Sized,
+    F: FnMut(UsdmPlaceOrderRequest) -> Fut,
+    Fut: Future<Output = Result<UsdmPlaceOrderResponse, PolicyDemoError>>,
 {
-    let Some(input) = &config.fifth_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
+    for (hop_index, hop) in continued_hops_from_config(config).iter().enumerate() {
+        continue_policy_demo_after_hop_fills(config, env, policy, report, hop, hop_index)?;
+        let extra = append_continued_usdm_orders(config, rx, report);
+        place_continued_usdm_orders(config, place_order, extra, report).await?;
+        finish_hop_user_data(env, report, hop)?;
     }
-    merge_continued_reconciliations(env, report, messages);
     Ok(())
 }
 
-fn finish_sixth_continued_user_data<E>(
+async fn run_spot_continued_hops_with_placer_and_user_data<E, P, F, Fut, S, SFut>(
     config: &PolicyDemoConfig,
     env: &mut Env<E>,
+    policy: &P,
+    rx: &mut mpsc::UnboundedReceiver<SpotPlaceOrderRequest>,
     report: &mut PolicyDemoReport,
+    place_order: &mut F,
+    user_data_messages: &mut S,
+    should_wait: bool,
 ) -> Result<(), PolicyDemoError>
 where
     E: trolly_strategy::StreamEgress,
+    E::Error: fmt::Debug,
+    P: PolicyProvider + ?Sized,
+    F: FnMut(SpotPlaceOrderRequest) -> Fut,
+    Fut: Future<Output = Result<SpotPlaceOrderResponse, PolicyDemoError>>,
+    S: FnMut(&PolicyDemoReport) -> SFut,
+    SFut: Future<Output = Result<Vec<Message>, PolicyDemoError>>,
 {
-    let Some(input) = &config.sixth_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
+    for (hop_index, hop) in continued_hops_from_config(config).iter().enumerate() {
+        continue_policy_demo_after_hop_fills(config, env, policy, report, hop, hop_index)?;
+        let extra = append_continued_spot_orders(config, rx, report);
+        place_continued_spot_orders(config, place_order, extra, report).await?;
+        finish_hop_user_data(env, report, hop)?;
+        if should_wait && extra > 0 {
+            let messages = user_data_messages(report).await?;
+            merge_continued_reconciliations(env, report, messages);
+        }
     }
-    merge_continued_reconciliations(env, report, messages);
     Ok(())
 }
 
-fn finish_seventh_continued_user_data<E>(
+async fn run_usdm_continued_hops_with_placer_and_user_data<E, P, F, Fut, S, SFut>(
     config: &PolicyDemoConfig,
     env: &mut Env<E>,
+    policy: &P,
+    rx: &mut mpsc::UnboundedReceiver<UsdmPlaceOrderRequest>,
     report: &mut PolicyDemoReport,
+    place_order: &mut F,
+    user_data_messages: &mut S,
+    should_wait: bool,
 ) -> Result<(), PolicyDemoError>
 where
     E: trolly_strategy::StreamEgress,
+    E::Error: fmt::Debug,
+    P: PolicyProvider + ?Sized,
+    F: FnMut(UsdmPlaceOrderRequest) -> Fut,
+    Fut: Future<Output = Result<UsdmPlaceOrderResponse, PolicyDemoError>>,
+    S: FnMut(&PolicyDemoReport) -> SFut,
+    SFut: Future<Output = Result<Vec<Message>, PolicyDemoError>>,
 {
-    let Some(input) = &config.seventh_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
+    for (hop_index, hop) in continued_hops_from_config(config).iter().enumerate() {
+        continue_policy_demo_after_hop_fills(config, env, policy, report, hop, hop_index)?;
+        let extra = append_continued_usdm_orders(config, rx, report);
+        place_continued_usdm_orders(config, place_order, extra, report).await?;
+        finish_hop_user_data(env, report, hop)?;
+        if should_wait && extra > 0 {
+            let messages = user_data_messages(report).await?;
+            merge_continued_reconciliations(env, report, messages);
+        }
     }
-    merge_continued_reconciliations(env, report, messages);
     Ok(())
 }
 
-fn finish_eighth_continued_user_data<E>(
+async fn run_spot_continued_hops_with_live_source<E, P, F, Fut>(
     config: &PolicyDemoConfig,
     env: &mut Env<E>,
+    policy: &P,
+    rx: &mut mpsc::UnboundedReceiver<SpotPlaceOrderRequest>,
     report: &mut PolicyDemoReport,
+    place_order: &mut F,
+    frames: &mut VecDeque<Message>,
+    should_wait: bool,
 ) -> Result<(), PolicyDemoError>
 where
     E: trolly_strategy::StreamEgress,
+    E::Error: fmt::Debug,
+    P: PolicyProvider + ?Sized,
+    F: FnMut(SpotPlaceOrderRequest) -> Fut,
+    Fut: Future<Output = Result<SpotPlaceOrderResponse, PolicyDemoError>>,
 {
-    let Some(input) = &config.eighth_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
+    for (hop_index, hop) in continued_hops_from_config(config).iter().enumerate() {
+        continue_policy_demo_after_hop_fills(config, env, policy, report, hop, hop_index)?;
+        let extra = append_continued_spot_orders(config, rx, report);
+        place_continued_spot_orders(config, place_order, extra, report).await?;
+        finish_hop_user_data(env, report, hop)?;
+        if should_wait && extra > 0 {
+            let rows = wait_spot_live_reconciliations_from(report, || {
+                let message = frames.pop_front();
+                async move { Ok(message) }
+            })
+            .await?;
+            merge_continued_reconciliation_rows(env, report, rows);
+        }
     }
-    merge_continued_reconciliations(env, report, messages);
     Ok(())
 }
 
-fn finish_ninth_continued_user_data<E>(
+async fn run_usdm_continued_hops_with_live_source<E, P, F, Fut>(
     config: &PolicyDemoConfig,
     env: &mut Env<E>,
+    policy: &P,
+    rx: &mut mpsc::UnboundedReceiver<UsdmPlaceOrderRequest>,
     report: &mut PolicyDemoReport,
+    place_order: &mut F,
+    frames: &mut VecDeque<Message>,
+    should_wait: bool,
 ) -> Result<(), PolicyDemoError>
 where
     E: trolly_strategy::StreamEgress,
+    E::Error: fmt::Debug,
+    P: PolicyProvider + ?Sized,
+    F: FnMut(UsdmPlaceOrderRequest) -> Fut,
+    Fut: Future<Output = Result<UsdmPlaceOrderResponse, PolicyDemoError>>,
 {
-    let Some(input) = &config.ninth_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
+    for (hop_index, hop) in continued_hops_from_config(config).iter().enumerate() {
+        continue_policy_demo_after_hop_fills(config, env, policy, report, hop, hop_index)?;
+        let extra = append_continued_usdm_orders(config, rx, report);
+        place_continued_usdm_orders(config, place_order, extra, report).await?;
+        finish_hop_user_data(env, report, hop)?;
+        if should_wait && extra > 0 {
+            let rows = wait_usdm_live_reconciliations_from(report, || {
+                let message = frames.pop_front();
+                async move { Ok(message) }
+            })
+            .await?;
+            merge_continued_reconciliation_rows(env, report, rows);
+        }
     }
-    merge_continued_reconciliations(env, report, messages);
-    Ok(())
-}
-
-fn finish_tenth_continued_user_data<E>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-{
-    let Some(input) = &config.tenth_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    merge_continued_reconciliations(env, report, messages);
-    Ok(())
-}
-
-fn finish_eleventh_continued_user_data<E>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-{
-    let Some(input) = &config.eleventh_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    merge_continued_reconciliations(env, report, messages);
-    Ok(())
-}
-
-fn finish_twelfth_continued_user_data<E>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-{
-    let Some(input) = &config.twelfth_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    merge_continued_reconciliations(env, report, messages);
-    Ok(())
-}
-
-fn finish_thirteenth_continued_user_data<E>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-{
-    let Some(input) = &config.thirteenth_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    merge_continued_reconciliations(env, report, messages);
-    Ok(())
-}
-
-fn finish_fourteenth_continued_user_data<E>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-{
-    let Some(input) = &config.fourteenth_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    merge_continued_reconciliations(env, report, messages);
-    Ok(())
-}
-
-fn finish_fifteenth_continued_user_data<E>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-{
-    let Some(input) = &config.fifteenth_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    merge_continued_reconciliations(env, report, messages);
-    Ok(())
-}
-
-fn finish_sixteenth_continued_user_data<E>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-{
-    let Some(input) = &config.sixteenth_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    merge_continued_reconciliations(env, report, messages);
-    Ok(())
-}
-
-fn finish_seventeenth_continued_user_data<E>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-{
-    let Some(input) = &config.seventeenth_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    merge_continued_reconciliations(env, report, messages);
-    Ok(())
-}
-
-fn finish_eighteenth_continued_user_data<E>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-{
-    let Some(input) = &config.eighteenth_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    merge_continued_reconciliations(env, report, messages);
-    Ok(())
-}
-
-
-fn finish_nineteenth_continued_user_data<E>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-{
-    let Some(input) = &config.nineteenth_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    merge_continued_reconciliations(env, report, messages);
-    Ok(())
-}
-
-fn finish_twentieth_continued_user_data<E>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-{
-    let Some(input) = &config.twentieth_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    merge_continued_reconciliations(env, report, messages);
-    Ok(())
-}
-
-fn finish_twenty_first_continued_user_data<E>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-{
-    let Some(input) = &config.twenty_first_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    merge_continued_reconciliations(env, report, messages);
-    Ok(())
-}
-
-fn finish_twenty_second_continued_user_data<E>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-{
-    let Some(input) = &config.twenty_second_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    merge_continued_reconciliations(env, report, messages);
-    Ok(())
-}
-
-fn finish_twenty_third_continued_user_data<E>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-{
-    let Some(input) = &config.twenty_third_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    merge_continued_reconciliations(env, report, messages);
-    Ok(())
-}
-
-fn finish_twenty_fourth_continued_user_data<E>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-{
-    let Some(input) = &config.twenty_fourth_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    merge_continued_reconciliations(env, report, messages);
-    Ok(())
-}
-
-fn finish_twenty_fifth_continued_user_data<E>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-{
-    let Some(input) = &config.twenty_fifth_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    merge_continued_reconciliations(env, report, messages);
-    Ok(())
-}
-
-fn finish_twenty_sixth_continued_user_data<E>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-{
-    let Some(input) = &config.twenty_sixth_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    merge_continued_reconciliations(env, report, messages);
-    Ok(())
-}
-
-fn finish_twenty_seventh_continued_user_data<E>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-{
-    let Some(input) = &config.twenty_seventh_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    merge_continued_reconciliations(env, report, messages);
-    Ok(())
-}
-
-fn finish_twenty_eighth_continued_user_data<E>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-{
-    let Some(input) = &config.twenty_eighth_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    merge_continued_reconciliations(env, report, messages);
-    Ok(())
-}
-
-fn finish_twenty_ninth_continued_user_data<E>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-{
-    let Some(input) = &config.twenty_ninth_continued_user_data_json else {
-        return Ok(());
-    };
-    let messages = policy_demo_user_data_messages_from_json(input)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    merge_continued_reconciliations(env, report, messages);
     Ok(())
 }
 
@@ -4979,1658 +2912,6 @@ fn merge_new_reconciliation_rows<E>(
     apply_extra_symbol_fills_to_env(env, &continued_report);
     report.extra_symbol_inventory = extra_symbol_positions(env, report);
 }
-
-fn continue_policy_demo_after_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.continued_steps = steps.len();
-    report.continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_second_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = second_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.second_continued_steps = steps.len();
-    report.second_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_third_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = third_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.third_continued_steps = steps.len();
-    report.third_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_fourth_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = fourth_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.fourth_continued_steps = steps.len();
-    report.fourth_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_fifth_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = fifth_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.fifth_continued_steps = steps.len();
-    report.fifth_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_sixth_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = sixth_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.sixth_continued_steps = steps.len();
-    report.sixth_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_seventh_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = seventh_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.seventh_continued_steps = steps.len();
-    report.seventh_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_eighth_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = eighth_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.eighth_continued_steps = steps.len();
-    report.eighth_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_ninth_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = ninth_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.ninth_continued_steps = steps.len();
-    report.ninth_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_tenth_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = tenth_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.tenth_continued_steps = steps.len();
-    report.tenth_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_eleventh_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = eleventh_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.eleventh_continued_steps = steps.len();
-    report.eleventh_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_twelfth_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = twelfth_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.twelfth_continued_steps = steps.len();
-    report.twelfth_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_thirteenth_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = thirteenth_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.thirteenth_continued_steps = steps.len();
-    report.thirteenth_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_fourteenth_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = fourteenth_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.fourteenth_continued_steps = steps.len();
-    report.fourteenth_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_fifteenth_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = fifteenth_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.fifteenth_continued_steps = steps.len();
-    report.fifteenth_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_sixteenth_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = sixteenth_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.sixteenth_continued_steps = steps.len();
-    report.sixteenth_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_seventeenth_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = seventeenth_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.seventeenth_continued_steps = steps.len();
-    report.seventeenth_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_eighteenth_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = eighteenth_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.eighteenth_continued_steps = steps.len();
-    report.eighteenth_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_nineteenth_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = nineteenth_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.nineteenth_continued_steps = steps.len();
-    report.nineteenth_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_twentieth_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = twentieth_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.twentieth_continued_steps = steps.len();
-    report.twentieth_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_twenty_first_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = twenty_first_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.twenty_first_continued_steps = steps.len();
-    report.twenty_first_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-
-fn continue_policy_demo_after_twenty_second_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = twenty_second_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.twenty_second_continued_steps = steps.len();
-    report.twenty_second_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_twenty_eighth_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = twenty_eighth_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.twenty_eighth_continued_steps = steps.len();
-    report.twenty_eighth_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_twenty_ninth_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = twenty_ninth_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.twenty_ninth_continued_steps = steps.len();
-    report.twenty_ninth_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_thirtieth_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = thirtieth_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.thirtieth_continued_steps = steps.len();
-    report.thirtieth_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_twenty_seventh_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = twenty_seventh_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.twenty_seventh_continued_steps = steps.len();
-    report.twenty_seventh_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_twenty_sixth_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = twenty_sixth_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.twenty_sixth_continued_steps = steps.len();
-    report.twenty_sixth_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_twenty_fifth_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = twenty_fifth_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.twenty_fifth_continued_steps = steps.len();
-    report.twenty_fifth_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_twenty_fourth_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = twenty_fourth_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.twenty_fourth_continued_steps = steps.len();
-    report.twenty_fourth_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continue_policy_demo_after_twenty_third_fills<E, P>(
-    config: &PolicyDemoConfig,
-    env: &mut Env<E>,
-    policy: &P,
-    report: &mut PolicyDemoReport,
-) -> Result<(), PolicyDemoError>
-where
-    E: trolly_strategy::StreamEgress,
-    E::Error: fmt::Debug,
-    P: PolicyProvider + ?Sized,
-{
-    let messages = twenty_third_continued_depth_messages_for_config(config)?;
-    if messages.is_empty() {
-        return Ok(());
-    }
-    env.allow_more_steps(messages.len() as u64);
-    let steps = if let Some(symbol) = &config.dispatch_symbol {
-        let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
-        run_offline_policy_harness(env, &pinned, messages)
-    } else {
-        run_offline_policy_harness(env, policy, messages)
-    }
-    .map_err(|err| PolicyDemoError::Harness(err.to_string()))?;
-    report.twenty_third_continued_steps = steps.len();
-    report.twenty_third_continued_observation = env.last_observation().to_vec();
-    report.extra_symbol_inventory = extra_symbol_positions(env, report);
-    Ok(())
-}
-
-fn continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn second_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.second_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "second continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.second_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "second continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn third_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.third_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "third continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.third_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "third continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn fourth_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.fourth_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "fourth continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.fourth_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "fourth continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn fifth_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.fifth_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "fifth continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.fifth_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "fifth continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn sixth_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.sixth_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "sixth continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.sixth_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "sixth continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn seventh_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.seventh_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "seventh continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.seventh_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "seventh continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn eighth_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.eighth_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "eighth continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.eighth_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "eighth continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn ninth_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.ninth_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "ninth continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.ninth_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "ninth continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn tenth_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.tenth_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "tenth continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.tenth_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "tenth continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn eleventh_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.eleventh_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "eleventh continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.eleventh_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "eleventh continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn twelfth_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.twelfth_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "twelfth continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.twelfth_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "twelfth continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn thirteenth_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.thirteenth_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "thirteenth continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.thirteenth_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "thirteenth continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn fourteenth_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.fourteenth_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "fourteenth continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.fourteenth_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "fourteenth continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn fifteenth_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.fifteenth_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "fifteenth continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.fifteenth_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "fifteenth continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn sixteenth_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.sixteenth_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "sixteenth continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.sixteenth_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "sixteenth continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn seventeenth_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.seventeenth_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "seventeenth continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.seventeenth_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "seventeenth continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn eighteenth_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.eighteenth_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "eighteenth continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.eighteenth_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "eighteenth continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn nineteenth_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.nineteenth_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "nineteenth continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.nineteenth_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "nineteenth continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn twentieth_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.twentieth_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "twentieth continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.twentieth_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "twentieth continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn twenty_first_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.twenty_first_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "twenty-first continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.twenty_first_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "twenty-first continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn twenty_second_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.twenty_second_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "twenty-second continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.twenty_second_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "twenty-second continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn twenty_eighth_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.twenty_eighth_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "twenty-eighth continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.twenty_eighth_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "twenty-eighth continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn twenty_ninth_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.twenty_ninth_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "twenty-ninth continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.twenty_ninth_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "twenty-ninth continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn thirtieth_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.thirtieth_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "thirtieth continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.thirtieth_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "thirtieth continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn twenty_seventh_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.twenty_seventh_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "twenty-seventh continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.twenty_seventh_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "twenty-seventh continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn twenty_sixth_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.twenty_sixth_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "twenty-sixth continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.twenty_sixth_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "twenty-sixth continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn twenty_fifth_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.twenty_fifth_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "twenty-fifth continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.twenty_fifth_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "twenty-fifth continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn twenty_fourth_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.twenty_fourth_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "twenty-fourth continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.twenty_fourth_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "twenty-fourth continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
-fn twenty_third_continued_depth_messages_for_config(
-    config: &PolicyDemoConfig,
-) -> Result<Vec<Message>, PolicyDemoError> {
-    if let Some(input) = &config.twenty_third_continued_depth_json {
-        let trimmed = input.trim();
-        if !trimmed.is_empty() {
-            let messages = policy_demo_depth_messages_from_json(trimmed, &config.symbol)?;
-            if messages.is_empty() {
-                return Err(PolicyDemoError::DepthInput(
-                    "twenty-third continued depth JSON contained no usable frames".into(),
-                ));
-            }
-            return Ok(messages);
-        }
-    }
-    if let Some(messages) = &config.twenty_third_continued_depth_messages {
-        if messages.is_empty() {
-            return Err(PolicyDemoError::DepthInput(
-                "twenty-third continued depth source returned no frames".into(),
-            ));
-        }
-        return Ok(messages.clone());
-    }
-    Ok(Vec::new())
-}
-
 
 fn depth_messages_for_config(config: &PolicyDemoConfig) -> Result<Vec<Message>, PolicyDemoError> {
     if let Some(input) = &config.captured_depth_json {
