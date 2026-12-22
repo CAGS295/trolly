@@ -308,7 +308,7 @@
         {
           "attempt_id": "P4-a2",
           "date": "2026-12-22",
-          "git_head": "pending_commit",
+          "git_head": "b889f1f",
           "run_stamp": "pending_next_pop_os_run",
           "what": "Selector recovery toward incumbent db0f9a5 + minimal targeted fixes: restore DEFAULT_INVENTORY_RISK_AVERSION=0.25 and black-swan:3.0, dial linear calm floor to DEFAULT_INVENTORY_HOLD_COST_BPS=0.75 (calm |q|=1 still costs 1.0625 >= 1.0 bps/tick while taking <4% of shock drift), set GAUSSIAN_MU_SMOOTH_COEF=0.0, and use delayed_cosine_lr_scale (hold alpha_lose=2.5e-4 for first 40% = 8,000 updates, then cosine decay to 0.15x over 8,000..20,000). One-shot reset off the paralyzed 20261222T172645Z checkpoint.",
           "rationale": "Recover the proven db0f9a5 Merton shock-sizing regime (risk_aversion=0.25, black-swan:3.0, mu_smooth=0.0, high early LR) while retaining ONLY the two non-conflicting improvements validated by P1/P3/P4: (a) a gentle 0.75 bps/tick calm hold floor that breaks always-short without crushing shock q*, and (b) delayed cosine LR annealing after update 8,000 so saddle escape completes before settling.",
