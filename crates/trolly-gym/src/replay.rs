@@ -588,6 +588,9 @@ pub struct SliceBenchmarkResult {
     pub hold_reward: f32,
     pub excess_reward: f32,
     pub mean_abs_inventory: f32,
+    /// Signed mean inventory (eval-only; omitted from serde so WP-235 schema stays stable).
+    #[serde(default, skip_serializing)]
+    pub mean_inventory: f32,
     pub trades: usize,
     pub max_drawdown: f32,
 }

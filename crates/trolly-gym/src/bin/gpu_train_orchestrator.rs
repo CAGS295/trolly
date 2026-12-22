@@ -783,7 +783,7 @@ fn train_microstructure(
                         stale_windows += 1;
                     }
                     println!(
-                        "  checkpoint updates={} lr={:.2e} loss={:.4} vloss={:.4} best_loss={:.4} stale={}/{} mean_action={:.3} hold={:.3} mean_|q|={:.3}{} elapsed={:.1}s",
+                        "  checkpoint updates={} lr={:.2e} loss={:.4} vloss={:.4} best_loss={:.4} stale={}/{} mean_action={:.3} hold={:.3} mean_|q|={:.3} mean_q={:.3}{} elapsed={:.1}s",
                         session.update_count,
                         last_lr,
                         mean_loss,
@@ -794,6 +794,7 @@ fn train_microstructure(
                         eval.mean_action_reward,
                         eval.hold_reward,
                         eval.mean_abs_inventory,
+                        eval.mean_inventory,
                         bench_tag,
                         start.elapsed().as_secs_f64()
                     );
@@ -813,7 +814,7 @@ fn train_microstructure(
                     }
                 } else {
                     println!(
-                        "  checkpoint updates={} lr={:.2e} loss={:.4} vloss={:.4} mean_action={:.3} hold={:.3} mean_|q|={:.3}{} elapsed={:.1}s",
+                        "  checkpoint updates={} lr={:.2e} loss={:.4} vloss={:.4} mean_action={:.3} hold={:.3} mean_|q|={:.3} mean_q={:.3}{} elapsed={:.1}s",
                         session.update_count,
                         last_lr,
                         mean_loss,
@@ -821,6 +822,7 @@ fn train_microstructure(
                         eval.mean_action_reward,
                         eval.hold_reward,
                         eval.mean_abs_inventory,
+                        eval.mean_inventory,
                         bench_tag,
                         start.elapsed().as_secs_f64()
                     );
@@ -866,13 +868,14 @@ fn train_microstructure(
             String::new()
         };
         println!(
-            "  done {arch_name} updates={} best_updates={}{} mean_action={:.3} vs hold={:.3} mean_|q|={:.3} elapsed={:.1}s",
+            "  done {arch_name} updates={} best_updates={}{} mean_action={:.3} vs hold={:.3} mean_|q|={:.3} mean_q={:.3} elapsed={:.1}s",
             session.update_count,
             best_updates,
             best_bench_note,
             eval.mean_action_reward,
             eval.hold_reward,
             eval.mean_abs_inventory,
+            eval.mean_inventory,
             start.elapsed().as_secs_f64()
         );
         println!(
@@ -884,7 +887,7 @@ fn train_microstructure(
         let benchmarks = session.evaluate_benchmarks();
         for b in &benchmarks {
             println!(
-                "  benchmark arch={arch_name} slice={} tags=[{}] ticks={} mean_action={:.3} hold={:.3} excess={:.3} mean_|q|={:.3} trades={} max_dd={:.3}",
+                "  benchmark arch={arch_name} slice={} tags=[{}] ticks={} mean_action={:.3} hold={:.3} excess={:.3} mean_|q|={:.3} mean_q={:.3} trades={} max_dd={:.3}",
                 b.slice_id,
                 b.tags.join(","),
                 b.ticks,
@@ -892,6 +895,7 @@ fn train_microstructure(
                 b.hold_reward,
                 b.excess_reward,
                 b.mean_abs_inventory,
+                b.mean_inventory,
                 b.trades,
                 b.max_drawdown
             );
@@ -929,6 +933,7 @@ mod tests {
             hold_reward: 0.0,
             excess_reward: excess,
             mean_abs_inventory: 0.5,
+            mean_inventory: 0.0,
             trades: 10,
             max_drawdown: 10.0,
         }

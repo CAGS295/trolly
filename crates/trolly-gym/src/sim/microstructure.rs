@@ -134,6 +134,8 @@ pub struct MicrostructureEvalStats {
     pub final_position: i8,
     /// Mean `|q|` over the episode (WP-033 mean-reversion diagnostic).
     pub mean_abs_inventory: f32,
+    /// Signed mean inventory over the episode (WP-237 one-sided lock diagnostic).
+    pub mean_inventory: f32,
     /// Terminal inventory (continuous).
     pub final_inventory: f32,
     /// Peak-to-trough drop in cumulative reward during the episode (`>= 0`).
@@ -214,6 +216,7 @@ where
     let mut trades = 0usize;
     let mut step_idx = 0usize;
     let mut abs_q_sum = 0.0_f32;
+    let mut signed_q_sum = 0.0_f32;
     let mut cum_reward = 0.0_f32;
     let mut peak_reward = 0.0_f32;
     let mut max_drawdown = 0.0_f32;
@@ -226,6 +229,7 @@ where
             trades += 1;
         }
         abs_q_sum += sim.inventory().abs();
+        signed_q_sum += sim.inventory();
         cum_reward += result.reward;
         if cum_reward > peak_reward {
             peak_reward = cum_reward;
@@ -234,7 +238,7 @@ where
         step_idx += 1;
         obs = result.observation.clone();
         if result.done {
-            return finish_eval_stats(&sim, trades, abs_q_sum, max_drawdown);
+            return finish_eval_stats(&sim, trades, abs_q_sum, signed_q_sum, max_drawdown);
         }
     }
 }
@@ -312,6 +316,7 @@ where
     let mut trades = 0usize;
     let mut step_idx = 0usize;
     let mut abs_q_sum = 0.0_f32;
+    let mut signed_q_sum = 0.0_f32;
     let mut cum_reward = 0.0_f32;
     let mut peak_reward = 0.0_f32;
     let mut max_drawdown = 0.0_f32;
@@ -325,6 +330,7 @@ where
             trades += 1;
         }
         abs_q_sum += sim.inventory().abs();
+        signed_q_sum += sim.inventory();
         cum_reward += result.reward;
         if cum_reward > peak_reward {
             peak_reward = cum_reward;
@@ -333,7 +339,7 @@ where
         step_idx += 1;
         let _ = result.observation;
         if result.done {
-            return finish_eval_stats(sim, trades, abs_q_sum, max_drawdown);
+            return finish_eval_stats(sim, trades, abs_q_sum, signed_q_sum, max_drawdown);
         }
     }
 }
@@ -342,6 +348,7 @@ fn finish_eval_stats(
     sim: &MicrostructureSim,
     trades: usize,
     abs_q_sum: f32,
+    signed_q_sum: f32,
     max_drawdown: f32,
 ) -> MicrostructureEvalStats {
     let stats = sim.finish_episode();
@@ -354,6 +361,11 @@ fn finish_eval_stats(
             0.0
         } else {
             abs_q_sum / stats.steps as f32
+        },
+        mean_inventory: if stats.steps == 0 {
+            0.0
+        } else {
+            signed_q_sum / stats.steps as f32
         },
         final_inventory: sim.inventory(),
         max_drawdown,
@@ -1239,7 +1251,41 @@ mod tests {
         let stats = run_episode_with_targets(&config, 3, |_, _| 0.0);
         assert_eq!(stats.trades, 0);
         assert!(stats.mean_abs_inventory.abs() < 1e-6);
+        assert!(stats.mean_inventory.abs() < 1e-6);
         assert!(stats.total_reward.abs() < 1e-6);
+    }
+
+    #[test]
+    fn opposite_signed_mid_drift_oracles_produce_opposite_signed_mean_inventory() {
+        let long_cfg = MicrostructureConfig {
+            mid_drift: 8.0,
+            mid_noise: 0.0,
+            episode_steps: 16,
+            resample_episode_seeds: false,
+            trade_cost: 0.0,
+            lambda: 0.0,
+            ..Default::default()
+        };
+        let mut short_cfg = long_cfg.clone();
+        short_cfg.mid_drift = -8.0;
+        let long_stats = run_baseline_episode(&long_cfg, 11, BaselinePolicy::Oracle);
+        let short_stats = run_baseline_episode(&short_cfg, 11, BaselinePolicy::Oracle);
+        assert!(
+            long_stats.mean_inventory > 0.5,
+            "oracle long on +drift must have positive mean_q, got {}",
+            long_stats.mean_inventory
+        );
+        assert!(
+            short_stats.mean_inventory < -0.5,
+            "oracle short on -drift must have negative mean_q, got {}",
+            short_stats.mean_inventory
+        );
+        assert!(
+            long_stats.mean_inventory.signum() != short_stats.mean_inventory.signum(),
+            "signed mean inventory must flip with oracle direction: {} vs {}",
+            long_stats.mean_inventory,
+            short_stats.mean_inventory
+        );
     }
 
     #[test]

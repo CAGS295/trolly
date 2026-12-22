@@ -64,16 +64,41 @@ pub fn cosine_lr_scale(update: usize, decay_updates: usize, min_scale: f64) -> f
 /// normalizes advantages and gradients across a mix of calm and tail regimes.
 pub const DEFAULT_EPISODES_PER_UPDATE: usize = 8;
 
-/// Default volatility-scaled quadratic inventory risk aversion applied during
-/// training reward shaping (`r_train = r_pnl - c * q^2 * risk_bps`).
+/// Default inventory risk aversion applied during training reward shaping
+/// (`r_train = r_pnl - c * q^2 * risk_bps - HOLD_COST * |q|`).
 ///
 /// Gives a Merton-style interior target `q* = clamp(drift / (2 * c * risk_bps), -1, 1)`
 /// so policies flatten during zero-drift whipsaw / liquidity freezes while still
 /// sizing into sustained crash or squeeze trends. Evaluations remain pure PnL.
-pub const DEFAULT_INVENTORY_RISK_AVERSION: f32 = 0.25;
+/// Raised from 0.25 (WP-237): the old quadratic-only term was ~0.3 bps/tick on
+/// calm vol versus 500+ bps crash mark-to-market, so stay-at-`q=-1` had no walk cost.
+pub const DEFAULT_INVENTORY_RISK_AVERSION: f32 = 1.0;
 
-/// Compute the volatility/spread-scaled quadratic inventory penalty in bps
-/// used for training reward shaping (evaluation rewards stay unshaped PnL).
+/// Linear per-tick `|q|` holding cost in bps (training shaping only).
+///
+/// At `|q| = 1` this is 2 bps/tick even on a calm/zero-vol tape, so a one-sided
+/// inventory lock is strictly more expensive than Hold (`q = 0`).
+pub const DEFAULT_INVENTORY_HOLD_COST_BPS: f32 = 2.0;
+
+/// Env `TROLLY_RESET_GAUSSIAN_CHECKPOINT` is `1` / `true` / `yes` (case-insensitive).
+/// When set, [`GaussianMicrostructureTrainSession::resume_from`] skips
+/// `latest.safetensors` and starts fresh weights.
+pub fn reset_gaussian_checkpoint_requested() -> bool {
+    match std::env::var("TROLLY_RESET_GAUSSIAN_CHECKPOINT") {
+        Ok(raw) => {
+            let v = raw.trim().to_ascii_lowercase();
+            matches!(v.as_str(), "1" | "true" | "yes")
+        }
+        Err(_) => false,
+    }
+}
+
+/// Compute the inventory penalty in bps used for training reward shaping
+/// (evaluation rewards stay unshaped PnL).
+///
+/// When `risk_aversion > 0`: quadratic `c * q² * max(vol_ema, 0.25 * half_spread)`
+/// plus linear `DEFAULT_INVENTORY_HOLD_COST_BPS * |q|`. `risk_aversion == 0`
+/// disables shaping entirely (returns 0).
 pub fn inventory_risk_penalty_bps(
     inventory: f32,
     vol_ema_bps: f32,
@@ -83,11 +108,14 @@ pub fn inventory_risk_penalty_bps(
     if risk_aversion <= 0.0 || !risk_aversion.is_finite() {
         return 0.0;
     }
+    let q = if inventory.is_finite() { inventory } else { 0.0 };
     let risk_bps = vol_ema_bps.max(0.0).max(half_spread_bps.max(0.0) * 0.25);
-    if !risk_bps.is_finite() || risk_bps <= 0.0 {
-        return 0.0;
-    }
-    risk_aversion * inventory * inventory * risk_bps
+    let quadratic = if risk_bps.is_finite() && risk_bps > 0.0 {
+        risk_aversion * q * q * risk_bps
+    } else {
+        0.0
+    };
+    quadratic + DEFAULT_INVENTORY_HOLD_COST_BPS * q.abs()
 }
 
 /// Recommended WoLF-PPO hyperparameters for the continuous Gaussian ladder policy.
@@ -1077,6 +1105,8 @@ pub struct GaussianMeanActionEval {
     pub hold_reward: f32,
     pub mean_abs_inventory: f32,
     pub hold_mean_abs_inventory: f32,
+    /// Signed mean inventory of the mean-action policy (WP-237 sign-lock diagnostic).
+    pub mean_inventory: f32,
 }
 
 /// Long-lived Gaussian ladder session. Refuses retired unit-lot checkpoints.
@@ -1094,6 +1124,8 @@ pub struct GaussianMicrostructureTrainSession {
     tag_sample_counts: BTreeMap<String, usize>,
     symbol_sample_counts: BTreeMap<String, usize>,
     pub update_count: usize,
+    /// True when this session did not load `latest.safetensors` (fresh weights).
+    pub started_fresh: bool,
 }
 
 impl GaussianMicrostructureTrainSession {
@@ -1131,6 +1163,7 @@ impl GaussianMicrostructureTrainSession {
             tag_sample_counts: BTreeMap::new(),
             symbol_sample_counts: BTreeMap::new(),
             update_count: 0,
+            started_fresh: true,
         }
     }
 
@@ -1144,13 +1177,23 @@ impl GaussianMicrostructureTrainSession {
         if is_retired_unit_lot_dir(checkpoint_dir) {
             return session;
         }
+        if reset_gaussian_checkpoint_requested() {
+            println!(
+                "TROLLY_RESET_GAUSSIAN_CHECKPOINT: starting fresh gaussian weights (skipping latest.safetensors under {})",
+                checkpoint_dir.display()
+            );
+            return session;
+        }
         if let Some(path) = resolve_resume_checkpoint(checkpoint_dir) {
             if !is_retired_unit_lot_dir(&path) {
-                if let Err(err) = load_checkpoint(&mut session.driver.trainer.inner.vs, &path) {
-                    eprintln!(
-                        "warn: starting fresh gaussian weights because checkpoint {} is incompatible ({err})",
-                        path.display()
-                    );
+                match load_checkpoint(&mut session.driver.trainer.inner.vs, &path) {
+                    Ok(()) => session.started_fresh = false,
+                    Err(err) => {
+                        eprintln!(
+                            "warn: starting fresh gaussian weights because checkpoint {} is incompatible ({err})",
+                            path.display()
+                        );
+                    }
                 }
             }
         }
@@ -1324,6 +1367,7 @@ pub fn evaluate_gaussian_mean_action(
     let obs_dim = config.ladder_obs_dim();
     let mut policy_rewards = Vec::new();
     let mut policy_abs_q = Vec::new();
+    let mut policy_signed_q = Vec::new();
     let mut hold_rewards = Vec::new();
     let mut hold_abs_q = Vec::new();
 
@@ -1337,6 +1381,7 @@ pub fn evaluate_gaussian_mean_action(
         });
         policy_rewards.push(stats.total_reward);
         policy_abs_q.push(stats.mean_abs_inventory);
+        policy_signed_q.push(stats.mean_inventory);
 
         let hold = run_episode_with_targets(config, seed, |_, _| 0.0);
         hold_rewards.push(hold.total_reward);
@@ -1348,6 +1393,7 @@ pub fn evaluate_gaussian_mean_action(
         hold_reward: mean_f32(&hold_rewards),
         mean_abs_inventory: mean_f32(&policy_abs_q),
         hold_mean_abs_inventory: mean_f32(&hold_abs_q),
+        mean_inventory: mean_f32(&policy_signed_q),
     }
 }
 
@@ -1387,6 +1433,7 @@ pub fn evaluate_gaussian_benchmarks(
             hold_reward: hold_stats.total_reward,
             excess_reward: policy_stats.total_reward - hold_stats.total_reward,
             mean_abs_inventory: policy_stats.mean_abs_inventory,
+            mean_inventory: policy_stats.mean_inventory,
             trades: policy_stats.trades,
             max_drawdown: policy_stats.max_drawdown,
         });
@@ -1650,14 +1697,61 @@ mod tests {
     fn inventory_risk_penalty_scales_quadratically_and_penalizes_high_vol() {
         assert_eq!(inventory_risk_penalty_bps(1.0, 100.0, 50.0, 0.0), 0.0);
         assert_eq!(inventory_risk_penalty_bps(0.0, 160.0, 400.0, 0.25), 0.0);
-        // Quadratic in q: q=0.5 pays 1/4 of q=1.0.
+        // Quadratic in q: q=0.5 pays 1/4 of q=1.0; linear |q| hold cost is extra.
         let p_full = inventory_risk_penalty_bps(1.0, 80.0, 50.0, 0.25);
         let p_half = inventory_risk_penalty_bps(0.5, 80.0, 50.0, 0.25);
-        assert!((p_full - 20.0).abs() < 1e-5);
-        assert!((p_half - 5.0).abs() < 1e-5);
+        assert!((p_full - 20.0 - DEFAULT_INVENTORY_HOLD_COST_BPS).abs() < 1e-5);
+        assert!((p_half - 5.0 - 0.5 * DEFAULT_INVENTORY_HOLD_COST_BPS).abs() < 1e-5);
         // Spread blowout floor applies even before vol_ema ramps up.
         let p_spread = inventory_risk_penalty_bps(-1.0, 0.0, 400.0, 0.25);
-        assert!((p_spread - 25.0).abs() < 1e-5);
+        assert!((p_spread - 25.0 - DEFAULT_INVENTORY_HOLD_COST_BPS).abs() < 1e-5);
+    }
+
+    #[test]
+    fn inventory_risk_penalty_full_inventory_on_calm_vol_is_at_least_one_bps() {
+        let p = inventory_risk_penalty_bps(1.0, 0.0, 5.0, DEFAULT_INVENTORY_RISK_AVERSION);
+        assert!(
+            p >= 1.0,
+            "calm |q|=1 must cost >= 1 bps/tick under shaping, got {p}"
+        );
+    }
+
+    #[test]
+    fn zero_drift_shaped_full_inventory_costs_more_than_hold() {
+        let config = MicrostructureConfig {
+            mid_drift: 0.0,
+            mid_noise: 0.0,
+            trade_cost: 0.0,
+            lambda: 0.0,
+            episode_steps: 24,
+            resample_episode_seeds: false,
+            ..Default::default()
+        };
+        let shaped = |target: f32| {
+            let mut sim = MicrostructureSim::new(config.clone());
+            let _ = sim.reset();
+            let mut total = 0.0_f32;
+            for _ in 0..config.episode_steps {
+                let result = sim.step_target(target);
+                let penalty = inventory_risk_penalty_bps(
+                    sim.inventory(),
+                    sim.current_vol_ema_bps(),
+                    sim.ladder_spec().delta,
+                    DEFAULT_INVENTORY_RISK_AVERSION,
+                );
+                total += result.reward - penalty;
+                if result.done {
+                    break;
+                }
+            }
+            total
+        };
+        let hold = shaped(0.0);
+        let locked = shaped(1.0);
+        assert!(
+            locked < hold,
+            "shaped |q|=1 must cost strictly more than Hold on zero-drift: locked={locked} hold={hold}"
+        );
     }
 
     #[test]
@@ -1840,5 +1934,124 @@ mod tests {
         let liq = gaussian_wolf_config_for(GaussianArchitecture::LiquidRungs);
         assert!(liq.alpha_lose < mlp.alpha_lose);
         assert!(liq.alpha_win < mlp.alpha_win);
+    }
+
+    static RESET_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct ResetEnvGuard {
+        prev: Option<String>,
+    }
+
+    impl ResetEnvGuard {
+        fn set(value: &str) -> Self {
+            let prev = std::env::var("TROLLY_RESET_GAUSSIAN_CHECKPOINT").ok();
+            // SAFETY: tests that mutate this env var hold `RESET_ENV_LOCK` for the
+            // process, and Drop restores the previous value.
+            unsafe { std::env::set_var("TROLLY_RESET_GAUSSIAN_CHECKPOINT", value) };
+            Self { prev }
+        }
+    }
+
+    impl Drop for ResetEnvGuard {
+        fn drop(&mut self) {
+            unsafe {
+                match &self.prev {
+                    Some(v) => std::env::set_var("TROLLY_RESET_GAUSSIAN_CHECKPOINT", v),
+                    None => std::env::remove_var("TROLLY_RESET_GAUSSIAN_CHECKPOINT"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reset_gaussian_checkpoint_env_accepts_truthy_values() {
+        let _lock = RESET_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        {
+            let _g = ResetEnvGuard::set("1");
+            assert!(reset_gaussian_checkpoint_requested());
+        }
+        {
+            let _g = ResetEnvGuard::set("TRUE");
+            assert!(reset_gaussian_checkpoint_requested());
+        }
+        {
+            let _g = ResetEnvGuard::set("Yes");
+            assert!(reset_gaussian_checkpoint_requested());
+        }
+        {
+            let _g = ResetEnvGuard::set("0");
+            assert!(!reset_gaussian_checkpoint_requested());
+        }
+        {
+            let _g = ResetEnvGuard::set("false");
+            assert!(!reset_gaussian_checkpoint_requested());
+        }
+    }
+
+    #[test]
+    fn resume_from_skips_latest_when_reset_env_set() {
+        let _lock = RESET_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let sim = MicrostructureConfig {
+            episode_steps: 8,
+            rung_count: 4,
+            resample_episode_seeds: false,
+            ..Default::default()
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "trolly_gym_gaussian_reset_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = GaussianMicrostructureTrainConfig {
+            sim: sim.clone(),
+            driver: GaussianTrainDriverConfig {
+                obs_dim: sim.ladder_obs_dim(),
+                horizon: 8,
+                rung_count: 4,
+                ..Default::default()
+            },
+            checkpoint_dir: Some(dir.clone()),
+            episodes_per_update: 1,
+            ..Default::default()
+        };
+        let mut trained = GaussianMicrostructureTrainSession::new(&cfg);
+        let _ = trained.train_step();
+        trained.save_checkpoint(&dir, false);
+        assert!(dir.join(LATEST_CHECKPOINT).exists());
+
+        let probe = Tensor::zeros(&[1, sim.ladder_obs_dim()], (Kind::Float, Device::Cpu));
+        let mu_of = |session: &GaussianMicrostructureTrainSession| {
+            let _g = tch::no_grad_guard();
+            session.actor_critic().mean_action(&probe).double_value(&[])
+        };
+        let trained_mu = mu_of(&trained);
+
+        {
+            let _g = ResetEnvGuard::set("0");
+            let resumed = GaussianMicrostructureTrainSession::resume_from(&dir, &cfg);
+            assert!(!resumed.started_fresh, "unset reset must load latest.safetensors");
+            assert!(
+                (mu_of(&resumed) - trained_mu).abs() < 1e-5,
+                "resume without reset must restore trained mu"
+            );
+        }
+        {
+            let _g = ResetEnvGuard::set("1");
+            let fresh = GaussianMicrostructureTrainSession::resume_from(&dir, &cfg);
+            assert!(fresh.started_fresh, "reset env must skip latest.safetensors");
+            assert!(
+                (mu_of(&fresh) - trained_mu).abs() > 1e-6,
+                "fresh session must not reuse the locked checkpoint mu ({trained_mu})"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
