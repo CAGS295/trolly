@@ -27,23 +27,30 @@ Do not block on sudo ROCm.
 - Do not open pull requests, run `gh pr create`, or create `cursor/workplan-orchestrator-process-*` branches.
 - Never skip hooks. Never force-push. Never amend unless this run created HEAD and it is unpushed.
 
-## Live training telemetry (MANDATORY Orient input)
+## Live training telemetry & Self-Improvement Memory (MANDATORY Orient inputs)
 
 - **Always run `bash scripts/read-train-metrics.sh 10`** at the start of Orient. `origin/trainer/metrics` is the **primary source of truth** for what actually ran on pop-os (`latest/run.json`, `latest/progress.json`, `bench_summary`, `diagnostics[...]`, `latest/metrics.log` checkpoint trajectory, and `history.tsv`).
+- **Always read `docs/training-sim.json` IN FULL (no truncation)** at Orient before authoring, selecting, or modifying any ML/RL/reward/architecture WP. `docs/training-sim.json` is the persistent Self-Improvement Memory (SIM, modeled after arXiv:2611.18856): it records `incumbent_best`, root-cause problems `P1..Pn`, every prior attempt (including failed and reverted ones), provenance (`arch`, `data_mode`, `resumed_checkpoint`, `reset_checkpoint`), and pre-registered predictions.
 - Also read `WORKPLAN.md` → `## Trainer guidance`, but **never** treat a stale `## Trainer guidance` timestamp as "trainer silent" if `origin/trainer/metrics` has recent rows.
-- Note on metrics: `hold = 0.000` in `micro_mean_action/hold` is expected because Hold keeps `q = 0` (`0 × Δmid = 0`). Do **not** misattribute `hold = 0.000` to `WP-023` (`reward_stub` was retired in `WP-023`). Judge policy quality by **`bench_score`**, per-slice `excess_reward`, `mean_|q|`, `trades`, and `latest/metrics.log` checkpoint stability.
+- Note on metrics: `hold = 0.000` in `micro_mean_action/hold` is expected because Hold keeps `q = 0` (`0 × Δmid = 0`). Do **not** misattribute `hold = 0.000` to `WP-023` (`reward_stub` was retired in `WP-023`). Judge policy quality by **`bench_score`**, per-slice `excess_reward`, `mean_|q|`, signed `mean_q`, `trades`, and `latest/metrics.log` checkpoint stability.
 - Honor `stop_training_until` and `do_not_schedule`. Do not run GPU training or ClickHouse on cloud VMs.
 
-## ML steering priority (diagnose before plumbing)
+## ML steering priority & SIM Selector discipline (diagnose before plumbing)
 
 When `scripts/read-train-metrics.sh` reports **any** policy pathology or regression — such as:
 - `ONE-SIDED_SIGN_LOCK` (high `mean_|q|` with one tail strongly positive and the opposite tail deeply negative),
 - `CALM_MARKET_CHURN` (normal baseline losing spread from tick-to-tick micro-trading),
-- `NEGATIVE_BENCH_SCORE` or a regression vs prior `history.tsv` runs,
+- shock paralysis / over-damping (`mean_|q| < 0.15` on melt-up/flash-crash with negative excess),
+- `NEGATIVE_BENCH_SCORE` or a regression vs `incumbent_best` in `docs/training-sim.json`,
 - checkpoint oscillation / basin jumps in `latest/metrics.log` (e.g. `bench_score` peaking then collapsing),
-- architecture or simulator gaps (e.g. missing temporal state, unused `Δt`, scale-erasing normalization, unrepresentative benchmark slices):
+- architecture or simulator gaps (e.g. missing temporal state, unused `Δt`, scale-erasing normalization, synthetic-only or unsplit benchmark slices):
 
-**Prioritize authoring and shipping targeted `trolly-gym` modeling / RL / evaluation WPs** (`crates/trolly-gym/src/{ppo,train,sim,observation,replay}.rs`) over peripheral CLI chores. Inspect the actual Rust model/trainer code and `latest/metrics.log`, identify the root cause with evidence, write a focused WP with unit tests proving the fix, and implement it in the same wave.
+**Prioritize authoring and shipping targeted `trolly-gym` modeling / RL / evaluation WPs** (`crates/trolly-gym/src/{ppo,train,sim,observation,replay}.rs`) over peripheral CLI chores. Follow the **SIM discipline**:
+1. **Check prior attempts first:** never repeat an attempt already marked `regressed` or `reverted` in `docs/training-sim.json` without a concrete, new mechanism explaining why the prior failure will not recur.
+2. **Selector Keep-or-Revert gate:** if the latest pop-os run regressed vs `incumbent_best`, **revert or revise the regressed mechanism toward `incumbent_best`** rather than stacking compensating hacks on top of a broken `HEAD`. Keep the failure record permanently in `docs/training-sim.json`.
+3. **Single-hypothesis attributable edits:** change ONE root-cause mechanism per ML WP (do not bundle architecture + normalization + reward + LR + smoothness into a single unattributable commit).
+4. **Pre-register a falsifiable prediction:** every ML/training WP commit MUST append a `verdict: "pending"` attempt entry to `docs/training-sim.json` under its target `problem_id` (`P1..Pn`) specifying `what`, `rationale`, `files`, `provenance`, and numeric `predicted` thresholds + `falsification_condition`.
+5. Inspect the actual Rust model/trainer code and `latest/metrics.log`, write unit tests proving the fix, and implement it in the same wave.
 
 ## Hard ban on copy-paste hop treadmills
 

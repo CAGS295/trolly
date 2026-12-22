@@ -29,8 +29,8 @@ Shipped so far (not the destination): global book CLI; stream-native spot/USDM b
 
 ## Orchestrator notes
 
-- **GPU train ↔ orchestration feedback:** diagram and automation prompts in [`docs/gpu-train-orchestration-flow.md`](docs/gpu-train-orchestration-flow.md) and [`docs/automations/README.md`](docs/automations/README.md). **Always run `bash scripts/read-train-metrics.sh 10` at Orient** (primary live telemetry from `origin/trainer/metrics`) and read **`## Trainer guidance`**. **This cloud orchestrator does not train** — WoLF-PPO slices run on **pop-os** (`trolly-gpu-train.timer`).
-- **ML performance first:** when `origin/trainer/metrics` flags a policy pathology (`ONE-SIDED_SIGN_LOCK`, `CALM_MARKET_CHURN`, `NEGATIVE_BENCH_SCORE`, checkpoint collapse, or architecture/sim blind spots), prioritize diagnosing the Rust model/trainer/observation code in `crates/trolly-gym/` and shipping a targeted ML WP over peripheral CLI chores.
+- **GPU train ↔ orchestration feedback:** diagram and automation prompts in [`docs/gpu-train-orchestration-flow.md`](docs/gpu-train-orchestration-flow.md) and [`docs/automations/README.md`](docs/automations/README.md). **Always run `bash scripts/read-train-metrics.sh 10` AND read [`docs/training-sim.json`](docs/training-sim.json) IN FULL at Orient** (live telemetry from `origin/trainer/metrics` + persistent Self-Improvement Memory per arXiv:2611.18856) alongside **`## Trainer guidance`**. **This cloud orchestrator does not train** — WoLF-PPO slices run on **pop-os** (`trolly-gpu-train.timer`).
+- **ML performance & SIM Selector discipline first:** when `origin/trainer/metrics` flags a policy pathology (`ONE-SIDED_SIGN_LOCK`, `CALM_MARKET_CHURN`, `NEGATIVE_BENCH_SCORE`, shock paralysis, checkpoint collapse, or evaluation blind spots), consult `docs/training-sim.json` first, apply keep-or-revert selection against `incumbent_best` (never stack compensating hacks on a regressed HEAD), pre-register one falsifiable hypothesis per ML WP in `docs/training-sim.json`, and ship a targeted Rust fix in `crates/trolly-gym/` ahead of peripheral CLI chores.
 - **No numbered copy-paste hop treadmills:** **NEVER** author another hardcoded sequential `policy_demo.rs` hop WP (`--thirty-first-continued-*`, `extra31`, `WP-055..WP-233` style). Multi-hop demo execution belongs in one parameterized loop (`WP-234`), not per-hop CLI flags.
 - **Git ship workflow (no PRs):** checkout `ship_branch` from Meta (`integrate/orchestrator-branches`). At run start, `git fetch origin` then `git rebase @{u}` (or `git pull --rebase`) when the working tree is clean so this host matches what cloud agents already pushed. If rebase would destroy uncommitted work, fetch, warn, and continue — never `reset --hard`, never `git rebase -i`, never `--no-verify`, never force-push. All commits from this run land on the ship branch. Push `ship_branch` to origin at end of run. Do **not** open pull requests, run `gh pr create`, or create `cursor/workplan-orchestrator-process-*` branches.
 - **Daily progress (mandatory):** each run must leave a real increment toward the **Broad goal** (moved WPs, tests, policy-demo hops, wiring). A health check, empty ready-set log, or “WP-001–WP-022 all done” line is a **failed run**. Use **Trainer guidance** and repo state (`WORKPLAN.md` statuses, [`changelog.md`](changelog.md) WIP, failing tests) — not cloud GPU training — to pick work. Do not run `gpu_train_orchestrator` or ClickHouse from this automation; pop-os owns training and publishes guidance.
@@ -3257,6 +3257,19 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
     Evidence from `origin/trainer/metrics` @ `e0f8473` (`20261221T212849Z --continue` on HEAD `28884bc`, LayerNorm already removed): `bench_score=-665.4`, `ONE-SIDED_SIGN_LOCK`, `CALM_MARKET_CHURN`, melt-up excess `-947` vs flash-crash `+503` (always-short). First checkpoint `|q|=0.727` then training *increased* lock to `|q|=0.98`; `resume_from` reloaded the locked `latest.safetensors`. Quadratic `risk_aversion=0.25` is ~0.3 bps/tick vs 500+ bps crash mark-to-market, and stay-at-`q=-1` has zero walk cost. Live replay samples (55k) dominate melt-up (6k). LayerNorm-off `--once` from *fresh* weights has not been tried; the `--continue` row is not a valid test of 28884bc. Do not author numbered `policy_demo` hops.
 - worker/orchestrator (2026-12-22): linear `|q|` hold cost `DEFAULT_INVENTORY_HOLD_COST_BPS=2.0`; default `risk_aversion=1.0`; `TROLLY_RESET_GAUSSIAN_CHECKPOINT=1` in `train.env` skips locked `latest.safetensors`; signed `mean_inventory` on eval stats / checkpoint logs. Acceptance: `cargo +stable test -p trolly-gym --lib --locked` 109 pass (torch tests compile-gated; no compatible libtorch on this host).
 
+### WP-238 — Disjoint `benchmark-evolve` vs frozen `benchmark-holdout` evaluation split (SIM P5)
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-235]
+- scope: crates/trolly-gym/src/replay.rs, crates/trolly-gym/src/bin/gpu_train_orchestrator.rs, crates/trolly-gym/scripts/publish-train-metrics.sh, scripts/read-train-metrics.sh
+- acceptance:
+  - partition ClickHouse benchmark slices into disjoint `benchmark-evolve` (used to select `best.safetensors` and guide iterative SIM edits) and `benchmark-holdout` (frozen slices evaluated at run end ONLY, never used for checkpoint selection or hyperparameter selection), covering both synthetic shock regimes and live Binance tapes
+  - persist separate `evolve_bench_score` and `holdout_bench_score` summaries in `progress.json`, `history.tsv`, and `scripts/read-train-metrics.sh` output (arXiv:2611.18856 §3.1 anti-overfitting gate)
+  - offline unit tests prove zero slice-id overlap between train, `benchmark-evolve`, and `benchmark-holdout` partitions and deterministic split assignment
+  - `cargo test -p trolly-gym` (and `--features torch` when libtorch present) passes
+- notes: Prevents `best.safetensors` checkpoint selection and outer-loop SIM edits from overfitting the 4 synthetic `SYNTHUSDT` tapes (`docs/training-sim.json` problem `P5`).
+
 ## Integration test reference
 
 ## Integration test reference
@@ -3354,26 +3367,25 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
 - [x] **RPI overlay:** `binance-usd-m:RPI:SYMBOL` routing end-to-end, TUI Δ tab, isolation from canonical merge.
 
 ## Trainer guidance
-- generated_at: 2026-12-21T16:01:05Z
-- run: `--once` on pop-os (`origin/trainer/metrics` @ `f11df05`, head `e104b0760f2a`)
+- generated_at: 2026-12-22T17:26:45Z
+- run: `--once` on pop-os (`origin/trainer/metrics`, head `dce9686` / `0a1464f` WP-237)
 - device: `cuda:0` AMD Radeon Graphics `gfx1102` (ROCm/HIP)
 - duration_secs: 3600
-- ticks: 9003 (`263` slices: `259` train, `4` benchmark across `17` symbols; `live=256`, `black-swan=16`)
-- checkpoint: `checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid/latest.safetensors` (`8,431` updates; `best.safetensors` at update `698`)
-- fingerprints: `gaussian_liquid` weights=`ea9279d57083`, `gaussian_mlp` weights=`7a5c18b48536`
+- checkpoint: `checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid/latest.safetensors` (reset fresh via `TROLLY_RESET_GAUSSIAN_CHECKPOINT=1`)
+- sim_memory: `docs/training-sim.json` (incumbent best: `db0f9a5` `20261219T021328Z` `bench_score = +342.7`; latest attempt `P4-a1` marked `regressed`; recovery attempt `P4-a2` pre-registered as `pending`)
 - metrics:
-  - `bench_summary[gaussian_liquid]`: `bench_score = -696.9` (`mean_excess = -195.6`, `min_excess = -1002.6`) — **regression vs prior `db0f9a5` CfC peak (`+342.7`)**
-  - `bench-black-swan-melt-up-squeeze-SYNTHUSDT`: `excess = -1002.6`, `mean_|q| = 0.939`, `trades = 128`
-  - `bench-black-swan-liquidity-freeze-SYNTHUSDT`: `excess = -296.2`, `mean_|q| = 0.940`, `trades = 127`
-  - `bench-black-swan-flash-crash-SYNTHUSDT`: `excess = +533.3`, `mean_|q| = 0.940`, `trades = 127`
-  - `bench-normal-baseline-SYNTHUSDT`: `excess = -17.1`, `mean_|q| = 0.923`, `trades = 133`
-  - `diagnostics[gaussian_liquid]`: `ONE-SIDED_SIGN_LOCK`; `CALM_MARKET_CHURN`; `NEGATIVE_BENCH_SCORE`
-  - `micro_mean_action_vs_hold`: `-0.778/0.000` (note: `hold = 0.000` is normal because Hold keeps `q = 0`, NOT `WP-023` `reward_stub`)
-- vs_broad_goal: Today's `e773e4e` CfC run locked into an always-short basin (`|q| ≈ 0.94` even on `normal` baseline) because `LayerNorm` (`in_norm` / `state_norm`) in `TemporalLiquidCell` erased calm-vs-shock input/state amplitude and amplified near-zero calm hidden states into full-scale actions, compounded by lower entropy (`0.015`). Fix landed: removed `in_norm`/`state_norm`, restored `entropy_coef = 0.02` and `alpha_lose = 2.0e-4` (with 20k cosine decay), while keeping fast `tau_bias [-2.5, 2.0]`, temporal `μ`-smoothness, and real inter-tick `Δt`. Next pop-os run will validate recovery above `+350` `bench_score`.
-- stop_training_until: none — pop-os should sync this commit, rebuild release `gpu_train_orchestrator`, and run a fresh `gaussian_liquid` slice to verify `bench_score > +350` and calm `normal` baseline (`excess >= -5 bps`, `mean_|q| <= 0.25`).
+  - `bench_summary[gaussian_liquid]`: `bench_score = -260.9` (`REVERT_RECOMMENDED` vs incumbent `+342.7`)
+  - `bench-black-swan-melt-up-squeeze-SYNTHUSDT`: `excess = -115.7`, `mean_|q| = 0.047`
+  - `bench-black-swan-liquidity-freeze-SYNTHUSDT`: `excess = -272.4`, `mean_|q| = 0.035`
+  - `bench-black-swan-flash-crash-SYNTHUSDT`: `excess = -108.0`, `mean_|q| = 0.047`
+  - `bench-normal-baseline-SYNTHUSDT`: `excess = -2.8`, `mean_|q| = 0.036`
+  - `diagnostics[gaussian_liquid]`: `NEGATIVE_BENCH_SCORE` (shock over-damping / paralysis; `ONE-SIDED_SIGN_LOCK` and `CALM_MARKET_CHURN` both cleared)
+- vs_broad_goal: WP-237 (`dce9686`) broke the always-short lock and calmed `normal` (`-2.8 bps`, `mean_|q| = 0.036`), but quadrupling `risk_aversion` (`0.25 -> 1.0`) + adding `2.0 bps/tick` linear hold cost made `|q|=1` cost `~102 bps/tick` on shock vol (~5x shock drift), crushing shock `mean_|q|` to `0.035..0.047` (`bench_score = -260.9`). SIM Selector recovery (`P4-a2`) now landed: restored `risk_aversion = 0.25`, `black-swan:3.0`, `GAUSSIAN_MU_SMOOTH_COEF = 0.0`, dialed calm hold floor to `0.75 bps/tick` (still `1.0625 >= 1.0 bps/tick` at calm `|q|=1` while `< 4%` of shock drift), and switched to `delayed_cosine_lr_scale` (`alpha_lose = 2.5e-4` held flat for first `40% = 8,000` updates before cosine decay to `0.15x`).
+- stop_training_until: none — pop-os should sync `P4-a2`, rebuild release `gpu_train_orchestrator`, and run one fresh `gaussian_liquid` slice (`TROLLY_RESET_GAUSSIAN_CHECKPOINT=1`, then training-script-maintainer clears back to `0` and backfills `P4-a2` in `docs/training-sim.json`).
 - recommended_ready_work:
-  1. `WP-235` — Add held-out live Binance calm/volatile benchmarks + signed `mean_q` & turnover diagnostics in `trolly-gym` (closes the synthetic-only eval blind spot).
-  2. `WP-236` — Wire temporal CfC `GaussianCheckpointPolicy` (`reset_state` + wall-clock `Δt`) with calm turnover guard into `trolly-strategy` / demo runner.
-- do_not_schedule: numbered `N`-th-continued-tape WPs on `src/policy_demo.rs`; cloud-hosted GPU training; matrix-only NES work ahead of microstructure policy quality.
-- trainer_notes: `origin/trainer/metrics` (`scripts/read-train-metrics.sh`) is the primary live source of truth; `training-script-maintainer` updates this section after each run.
-- orchestrator_last_read: 2026-12-22 (shipped WP-237 + WP-234; live `origin/trainer/metrics` @ `e0f8473` `20261221T212849Z --continue` still `ONE-SIDED_SIGN_LOCK` / `bench_score=-665.4`; pop-os next `--once` should honor `TROLLY_RESET_GAUSSIAN_CHECKPOINT=1`)
+  1. `WP-235` — Add held-out live Binance calm/volatile benchmarks + turnover diagnostics in `trolly-gym` (closes synthetic-only eval blind spot, SIM `P5`).
+  2. `WP-238` — Disjoint `benchmark-evolve` vs frozen `benchmark-holdout` evaluation split (depends on `WP-235`, SIM `P5`).
+  3. `WP-236` — Wire temporal CfC `GaussianCheckpointPolicy` (`reset_state` + wall-clock `Δt`) with calm turnover guard into `trolly-strategy` / demo runner.
+- do_not_schedule: numbered `N`-th-continued-tape WPs on `src/policy_demo.rs`; cloud-hosted GPU training; matrix-only NES work ahead of microstructure policy quality; stacking compensating penalties on a regressed HEAD without checking `docs/training-sim.json`.
+- trainer_notes: `origin/trainer/metrics` (`scripts/read-train-metrics.sh`) + `docs/training-sim.json` are the primary live telemetry and memory sources; `training-script-maintainer` backfills `docs/training-sim.json` and updates this section after each run.
+- orchestrator_last_read: 2026-12-22 (SIM `docs/training-sim.json` wired + `P4-a2` recovery landed + `WP-238` authored)

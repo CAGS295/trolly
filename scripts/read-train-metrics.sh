@@ -73,16 +73,27 @@ if isinstance(bench, dict) and bench:
             sid = row.get("slice_id", "?")
             ex = float(row.get("excess_reward", 0.0))
             mq = float(row.get("mean_abs_inventory", 0.0))
+            sq = row.get("mean_inventory")
+            sq_s = f" mean_q={float(sq):+.3f}" if sq is not None else ""
             tr = row.get("trades", "?")
             dd = float(row.get("max_drawdown", 0.0))
             lines.append(
-                f"  slice[{arch}] {sid}: excess={ex:+.1f} mean_|q|={mq:.3f} trades={tr} max_dd={dd:.1f}"
+                f"  slice[{arch}] {sid}: excess={ex:+.1f} mean_|q|={mq:.3f}{sq_s} trades={tr} max_dd={dd:.1f}"
             )
         # Flag high-signal training pathologies automatically for orchestrator / maintainer.
         flags = []
         high_q = [float(r.get("mean_abs_inventory", 0.0)) > 0.85 for r in valid]
         if any(high_q) and max_ex > 200.0 and min_ex < -200.0:
             flags.append("ONE-SIDED_SIGN_LOCK (high |q| + opposite tails >+200 / <-200)")
+        shock_rows = [
+            r for r in valid if "black-swan" in (r.get("tags") or []) or "black-swan" in str(r.get("slice_id", ""))
+        ]
+        if shock_rows and all(
+            float(r.get("mean_abs_inventory", 0.0)) < 0.15 and float(r.get("excess_reward", 0.0)) < 0.0
+            for r in shock_rows
+        ):
+            max_shock_q = max(float(r.get("mean_abs_inventory", 0.0)) for r in shock_rows)
+            flags.append(f"SHOCK_PARALYSIS (all shock slices mean_|q|<={max_shock_q:.3f} & negative excess)")
         for row in valid:
             tags = row.get("tags") or []
             if "normal" in tags:
@@ -95,6 +106,26 @@ if isinstance(bench, dict) and bench:
             flags.append(f"NEGATIVE_BENCH_SCORE ({score:.1f})")
         elif not flags and min_ex > -5.0:
             flags.append("ALL_WEATHER_PASS")
+        # Compare against Self-Improvement Memory incumbent_best if present.
+        try:
+            with open("docs/training-sim.json", "r", encoding="utf-8") as fh:
+                sim = json.load(fh)
+            inc = sim.get("incumbent_best") or {}
+            inc_score = inc.get("bench_score")
+            if inc_score is not None and score < float(inc_score):
+                flags.append(
+                    f"BELOW_SIM_INCUMBENT ({score:.1f} < {float(inc_score):.1f} @ {inc.get('git_head', '?')})"
+                )
+            pending = [
+                f"{p['id']}/{a['attempt_id']}"
+                for p in (sim.get("problems") or [])
+                for a in (p.get("attempts") or [])
+                if a.get("verdict") == "pending"
+            ]
+            if pending:
+                lines.append(f"sim_pending: {', '.join(pending)} (see docs/training-sim.json)")
+        except OSError:
+            pass
         if flags:
             lines.append(f"diagnostics[{arch}]: " + "; ".join(flags))
 print("\n".join(lines))

@@ -37,14 +37,21 @@ pub const GAUSSIAN_MAX_GRAD_NORM: f64 = 0.5;
 /// boundary plateaus (`|μ| >> 5`, `d(tanh)/dμ ≈ 0`).
 pub const GAUSSIAN_MU_REG_COEF: f64 = 5e-3;
 
-/// Temporal smoothness penalty on tick-to-tick `μ_t - μ_{t-1}` changes over valid
-/// adjacent episode steps so policies stop micro-churning spread in calm markets
-/// while still permitting decisive regime shifts on crashes and squeezes.
-pub const GAUSSIAN_MU_SMOOTH_COEF: f64 = 2e-3;
+/// Temporal smoothness penalty on tick-to-tick `μ_t - μ_{t-1}` changes.
+///
+/// Disabled (`0.0`) after SIM `P1/P2` showed a global `(μ_t - μ_{t-1})²` term
+/// gives zero penalty to a stuck constant `q = ±1` sign lock while penalizing
+/// decisive `0 -> ±1` shock transitions.
+pub const GAUSSIAN_MU_SMOOTH_COEF: f64 = 0.0;
 
 /// Default cosine LR decay horizon (in PPO updates) for recurrent temporal CfC
 /// liquid training so 128-step BPTT settles smoothly without basin oscillation.
 pub const DEFAULT_LIQUID_LR_DECAY_UPDATES: usize = 20_000;
+
+/// Fraction of `lr_decay_updates` held at full `1.0` LR scale before cosine
+/// decay begins so early training retains full momentum to escape one-sided
+/// saddle basins (SIM `P3`: `db0f9a5` broke out around update 4,000–8,000).
+pub const LIQUID_LR_HOLD_FRACTION: f64 = 0.40;
 
 /// Floor multiplier for cosine LR annealing (`lr_min = base_lr * MIN_LR_SCALE`).
 pub const MIN_LR_SCALE: f64 = 0.15;
@@ -60,6 +67,25 @@ pub fn cosine_lr_scale(update: usize, decay_updates: usize, min_scale: f64) -> f
     floor + 0.5 * (1.0 - floor) * (1.0 + (std::f64::consts::PI * progress).cos())
 }
 
+/// Hold-then-cosine LR scale: keeps `1.0` for the first `hold_fraction` of
+/// `decay_updates`, then cosine-anneals smoothly down to `min_scale`.
+pub fn delayed_cosine_lr_scale(
+    update: usize,
+    decay_updates: usize,
+    hold_fraction: f64,
+    min_scale: f64,
+) -> f64 {
+    if decay_updates == 0 {
+        return 1.0;
+    }
+    let hold_updates = ((decay_updates as f64) * hold_fraction.clamp(0.0, 0.9)).round() as usize;
+    if update <= hold_updates {
+        return 1.0;
+    }
+    let tail = decay_updates.saturating_sub(hold_updates).max(1);
+    cosine_lr_scale(update - hold_updates, tail, min_scale)
+}
+
 /// Default number of episodes pooled into each PPO batch so every update
 /// normalizes advantages and gradients across a mix of calm and tail regimes.
 pub const DEFAULT_EPISODES_PER_UPDATE: usize = 8;
@@ -67,18 +93,19 @@ pub const DEFAULT_EPISODES_PER_UPDATE: usize = 8;
 /// Default inventory risk aversion applied during training reward shaping
 /// (`r_train = r_pnl - c * q^2 * risk_bps - HOLD_COST * |q|`).
 ///
-/// Gives a Merton-style interior target `q* = clamp(drift / (2 * c * risk_bps), -1, 1)`
-/// so policies flatten during zero-drift whipsaw / liquidity freezes while still
-/// sizing into sustained crash or squeeze trends. Evaluations remain pure PnL.
-/// Raised from 0.25 (WP-237): the old quadratic-only term was ~0.3 bps/tick on
-/// calm vol versus 500+ bps crash mark-to-market, so stay-at-`q=-1` had no walk cost.
-pub const DEFAULT_INVENTORY_RISK_AVERSION: f32 = 1.0;
+/// Kept at `0.25` (the proven `+342.7` Merton shock-sizing scale; SIM `P4`
+/// showed `c = 1.0` crushed shock `mean_|q|` to `0.035`), paired with a gentle
+/// linear calm holding cost (`DEFAULT_INVENTORY_HOLD_COST_BPS = 0.75`) so
+/// `|q| = 1` still costs `> 1 bps/tick` on calm zero-drift markets without
+/// paralyzing shock sizing. Evaluations remain pure unshaped PnL.
+pub const DEFAULT_INVENTORY_RISK_AVERSION: f32 = 0.25;
 
 /// Linear per-tick `|q|` holding cost in bps (training shaping only).
 ///
-/// At `|q| = 1` this is 2 bps/tick even on a calm/zero-vol tape, so a one-sided
-/// inventory lock is strictly more expensive than Hold (`q = 0`).
-pub const DEFAULT_INVENTORY_HOLD_COST_BPS: f32 = 2.0;
+/// At `|q| = 1` on calm 5 bps half-spread zero-vol tape, total penalty is
+/// `0.75 + 0.25 * 1.25 = 1.0625 bps/tick` (> 1 bps/tick), strictly worse than
+/// Hold (`q = 0`) while taking `< 4%` of a 20 bps/tick shock move.
+pub const DEFAULT_INVENTORY_HOLD_COST_BPS: f32 = 0.75;
 
 /// Env `TROLLY_RESET_GAUSSIAN_CHECKPOINT` is `1` / `true` / `yes` (case-insensitive).
 /// When set, [`GaussianMicrostructureTrainSession::resume_from`] skips
@@ -146,12 +173,12 @@ pub fn gaussian_microstructure_wolf_config() -> WolfPpoConfig {
 /// Recurrent-tuned WoLF-PPO hyperparameters for the temporal CfC / LTC Gaussian
 /// policy (`gaussian_liquid`).
 ///
-/// Uses a moderately gentler Adam step size (`alpha_lose = 2.0e-4`,
-/// `alpha_win = 5.0e-5`) paired with cosine LR annealing and full `0.02`
-/// entropy so 128-step BPTT explores both crash and squeeze tails cleanly and
-/// then settles smoothly without jumping out of high-scoring validation basins.
+/// Holds `alpha_lose = 2.5e-4`, `alpha_win = 6.25e-5` with `entropy_coef = 0.02`
+/// across the initial hold window (`LIQUID_LR_HOLD_FRACTION` of `lr_decay_updates`)
+/// for fast saddle escape, then cosine-decays to `0.15×` to prevent post-peak
+/// BPTT basin oscillation (SIM `P3`).
 pub fn gaussian_liquid_wolf_config() -> WolfPpoConfig {
-    let alpha_lose = 2.0e-4;
+    let alpha_lose = 2.5e-4;
     WolfPpoConfig {
         ppo: PpoConfig {
             clip_epsilon: 0.2,
@@ -1215,7 +1242,12 @@ impl GaussianMicrostructureTrainSession {
     }
 
     pub fn train_step(&mut self) -> (TrainMetrics, MicrostructureStats) {
-        let lr_scale = cosine_lr_scale(self.update_count, self.lr_decay_updates, MIN_LR_SCALE);
+        let lr_scale = delayed_cosine_lr_scale(
+            self.update_count,
+            self.lr_decay_updates,
+            LIQUID_LR_HOLD_FRACTION,
+            MIN_LR_SCALE,
+        );
         self.driver.trainer.set_lr_scale(lr_scale);
 
         let sim_config = &self.sim_config;
@@ -1929,6 +1961,12 @@ mod tests {
         assert!((cosine_lr_scale(500, 1000, MIN_LR_SCALE) - 0.575).abs() < 1e-6);
         assert!((cosine_lr_scale(1000, 1000, MIN_LR_SCALE) - MIN_LR_SCALE).abs() < 1e-9);
         assert!((cosine_lr_scale(5000, 1000, MIN_LR_SCALE) - MIN_LR_SCALE).abs() < 1e-9);
+
+        // Hold-then-cosine stays at 1.0 across the initial hold window, then anneals.
+        assert!((delayed_cosine_lr_scale(0, 1000, 0.4, MIN_LR_SCALE) - 1.0).abs() < 1e-9);
+        assert!((delayed_cosine_lr_scale(400, 1000, 0.4, MIN_LR_SCALE) - 1.0).abs() < 1e-9);
+        assert!((delayed_cosine_lr_scale(700, 1000, 0.4, MIN_LR_SCALE) - 0.575).abs() < 1e-6);
+        assert!((delayed_cosine_lr_scale(1000, 1000, 0.4, MIN_LR_SCALE) - MIN_LR_SCALE).abs() < 1e-9);
 
         let mlp = gaussian_wolf_config_for(GaussianArchitecture::Mlp);
         let liq = gaussian_wolf_config_for(GaussianArchitecture::LiquidRungs);

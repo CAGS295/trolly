@@ -1,0 +1,353 @@
+{
+  "$schema_version": 1,
+  "description": "Self-Improvement Memory (SIM) for trolly-gym RL training loops, modeled after Yu et al. (arXiv:2611.18856, 'Self-Improvement Memory Enables Continual Recursive Self-Improvement'). Read this file IN FULL (no truncation) before proposing or selecting any training, reward, architecture, or hyperparameter change. Retain failed and reverted attempts permanently so the outer loop never repeats dead ends or stacks compensating hacks on top of a regressed HEAD.",
+  "protocol": {
+    "source_paper": "arXiv:2611.18856v2 (Nov 2026)",
+    "rules": [
+      "Read this entire file before editing crates/trolly-gym or crates/trolly-gym/train.env.",
+      "Every training/modeling WP must target ONE root-cause problem_id (P1..Pn) with ONE clear, attributable mechanism change.",
+      "Before a pop-os run evaluates an edit, pre-register a falsifiable 'predicted' block (target bench_score, per-slice excess, mean_|q|, mean_q) with status='pending'.",
+      "After pop-os publishes to origin/trainer/metrics, the training-script-maintainer MUST backfill 'observed', 'fixed', 'missed', 'verdict', and 'provenance' for the evaluated attempt.",
+      "Selector / Keep-or-Revert gate: if verdict is 'regressed' vs incumbent_best (or vs the prior kept baseline when debugging), revert or revise the regressed mechanism instead of stacking new compensating penalties on top of broken settings. Always keep the failed attempt record in this file.",
+      "Never treat --continue runs that reload a locked checkpoint as a clean test of fresh-init code changes; always record provenance.resumed_checkpoint and provenance.reset_checkpoint.",
+      "Track disjoint evolve vs frozen holdout benchmark scores once WP-238 lands so best.safetensors and outer-loop edits cannot overfit the same 4 synthetic tapes."
+    ]
+  },
+  "incumbent_best": {
+    "run_stamp": "20261219T021328Z",
+    "metrics_branch_commit": "2026-12-19",
+    "git_head": "db0f9a5",
+    "arch": "gaussian_liquid",
+    "device": "cuda:0 (gfx1102)",
+    "data_mode": "replay",
+    "bench_score": 342.7,
+    "mean_excess": 354.1,
+    "min_excess": -22.8,
+    "slices": {
+      "melt_up_squeeze": { "excess": 835.4, "mean_abs_q": 0.903 },
+      "flash_crash": { "excess": 505.6, "mean_abs_q": 0.892 },
+      "liquidity_freeze": { "excess": 98.4, "mean_abs_q": 0.720 },
+      "normal_baseline": { "excess": -22.8, "mean_abs_q": 0.157 }
+    },
+    "peak_update": 8044,
+    "recipe": {
+      "layer_norm": false,
+      "tau_bias_init": "Uniform[-1.5, 2.0]",
+      "min_tau": 0.25,
+      "real_dt": false,
+      "mu_smooth_coef": 0.0,
+      "inventory_risk_aversion": 0.25,
+      "inventory_hold_cost_bps": 0.0,
+      "alpha_lose": 3.0e-4,
+      "alpha_win": 7.5e-5,
+      "lr_schedule": "constant",
+      "entropy_coef": 0.02,
+      "replay_tag_weights": "black-swan:3.0,live:1.5"
+    },
+    "key_trajectory_insight": "Even the +342.7 winner started in the always-short saddle (-590 to -765) for updates 706..3,391, broke out around update 4,043, hit +11.7 at 4,654 and +342.7 at 8,044, then oscillated (-887 -> +238 -> -889) at later updates because LR never decayed."
+  },
+  "problems": [
+    {
+      "id": "P1",
+      "name": "one_sided_inventory_sign_lock",
+      "symptom": "Policy collapses to constant q ~= -1 (always short) across all regimes: flash-crash positive (~+500 bps), melt-up deeply negative (~-950 to -1000 bps), normal baseline churning at high mean_|q| (~0.89-0.94), bench_score ~= -665 to -700.",
+      "root_causes": [
+        "Early in fresh training, crash episodes reward shorting sharply while live calm/drifting replay episodes outnumber melt-up episodes, creating an attractive always-short saddle basin.",
+        "Any architectural or optimizer change that reduces calm-vs-shock contrast (LayerNorm), rewards constant actions (global mu_smooth), or slows early LR/entropy prevents escape from the initial saddle during updates 0..8,000.",
+        "Resuming from a sign-locked latest.safetensors via --continue preserves the lock across runs even after code fixes land."
+      ],
+      "attempts": [
+        {
+          "attempt_id": "P1-a1",
+          "date": "2026-12-19",
+          "git_head": "db0f9a5",
+          "run_stamp": "20261219T021328Z",
+          "what": "Temporal CfC liquid cell without LayerNorm, risk_aversion=0.25 (quadratic only), mu_smooth=0.0, alpha_lose=3.0e-4 constant, entropy_coef=0.02, black-swan:3.0.",
+          "rationale": "Baseline temporal CfC policy with Merton quadratic inventory cost and un-damped LR/entropy.",
+          "files": [
+            "crates/trolly-gym/src/ppo/rung_liquid.rs",
+            "crates/trolly-gym/src/train/gaussian.rs"
+          ],
+          "provenance": {
+            "arch": "gaussian_liquid",
+            "data_mode": "replay",
+            "resumed_checkpoint": false,
+            "reset_checkpoint": false
+          },
+          "predicted": null,
+          "observed": {
+            "bench_score": 342.7,
+            "melt_up_excess": 835.4,
+            "flash_crash_excess": 505.6,
+            "freeze_excess": 98.4,
+            "normal_excess": -22.8,
+            "normal_mean_abs_q": 0.157,
+            "peak_update": 8044
+          },
+          "fixed": [
+            "Escaped initial always-short saddle around update 4,043 and achieved symmetric +835 melt-up / +506 flash-crash / +98 freeze with low calm mean_|q|=0.157."
+          ],
+          "missed": [
+            "Normal baseline still bled -22.8 bps (target >= -5 bps).",
+            "Post-peak LR oscillation collapsed later checkpoints back to -887 / -889 (see P3)."
+          ],
+          "verdict": "incumbent_best"
+        },
+        {
+          "attempt_id": "P1-a2",
+          "date": "2026-12-21",
+          "git_head": "e773e4e",
+          "run_stamp": "20261221T160105Z",
+          "what": "Added in_norm/state_norm LayerNorm to TemporalLiquidCell, fast tau_bias [-2.5, 2.0], MIN_TAU=0.15, real inter-tick dt, GAUSSIAN_MU_SMOOTH_COEF=2e-3, alpha_lose=1.2e-4 with immediate 20k cosine decay, entropy_coef=0.015.",
+          "rationale": "Bundled multiple stability/temporal improvements together to fix post-peak oscillation and calm churn.",
+          "files": [
+            "crates/trolly-gym/src/ppo/rung_liquid.rs",
+            "crates/trolly-gym/src/train/gaussian.rs",
+            "crates/trolly-gym/src/sim/microstructure.rs"
+          ],
+          "provenance": {
+            "arch": "gaussian_liquid",
+            "data_mode": "replay",
+            "resumed_checkpoint": false,
+            "reset_checkpoint": false
+          },
+          "predicted": {
+            "bench_score": "> 350",
+            "normal_excess": ">= -5.0"
+          },
+          "observed": {
+            "bench_score": -696.9,
+            "melt_up_excess": -1002.6,
+            "flash_crash_excess": 533.3,
+            "freeze_excess": -296.2,
+            "normal_excess": -17.1,
+            "normal_mean_abs_q": 0.923
+          },
+          "fixed": [
+            "Real inter-tick dt plumbing and fast tau_bias compiled and ran stably on ROCm."
+          ],
+          "missed": [
+            "Severe regression (-1039.6 bench_score vs incumbent). LayerNorm erased calm-vs-shock magnitude and amplified near-zero calm hidden states to unit variance, locking mean_|q|~=0.94 across all regimes.",
+            "Lower LR (1.2e-4) + lower entropy (0.015) + mu_smooth prevented escaping the always-short saddle.",
+            "Bundling 6 simultaneous changes violated single-hypothesis attribution."
+          ],
+          "verdict": "regressed"
+        },
+        {
+          "attempt_id": "P1-a3",
+          "date": "2026-12-21",
+          "git_head": "28884bc",
+          "run_stamp": "20261221T212849Z",
+          "what": "Removed LayerNorm from TemporalLiquidCell, raised alpha_lose to 2.0e-4 and entropy_coef to 0.02, kept GAUSSIAN_MU_SMOOTH_COEF=2e-3 and immediate 20k cosine decay; ran via --continue.",
+          "rationale": "Undo LayerNorm scale erasure while keeping temporal smoothness and cosine decay.",
+          "files": [
+            "crates/trolly-gym/src/ppo/rung_liquid.rs",
+            "crates/trolly-gym/src/train/gaussian.rs"
+          ],
+          "provenance": {
+            "arch": "gaussian_liquid",
+            "data_mode": "replay",
+            "resumed_checkpoint": true,
+            "reset_checkpoint": false
+          },
+          "predicted": {
+            "bench_score": "> 350",
+            "normal_mean_abs_q": "<= 0.25"
+          },
+          "observed": {
+            "bench_score": -665.4,
+            "melt_up_excess": -947.2,
+            "flash_crash_excess": 503.3,
+            "freeze_excess": -308.4,
+            "normal_excess": -14.7,
+            "normal_mean_abs_q": 0.89
+          },
+          "fixed": [
+            "Removing LayerNorm restored un-normalized hidden state dynamics; late updates (7,500-8,527) began lifting (-728 -> -699)."
+          ],
+          "missed": [
+            "Still trapped in always-short saddle: (1) --continue resumed the locked e773e4e checkpoint, (2) global GAUSSIAN_MU_SMOOTH_COEF=2e-3 gives ZERO penalty to constant mu=-2.5 while penalizing fast 0->+/-2 shock transitions, (3) immediate cosine decay from update 0 cut LR during the 0..8,000 saddle-escape window."
+          ],
+          "verdict": "regressed"
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "calm_market_micro_churn_bleed",
+      "symptom": "On normal baseline (zero drift, 5 bps half-spread), policy bleeds -15 to -23 bps across 128 ticks despite low mean_|q| (~0.157 in db0f9a5), failing the calm gate (excess >= -5 bps).",
+      "root_causes": [
+        "Gaussian exploration/residual micro-jitter around q=0 crosses spread on every tick when no gentle calm holding floor or inference deadband exists.",
+        "Global (mu_t - mu_{t-1})^2 smoothness is the WRONG fix because it rewards constant full-size sign lock (P1) equally with constant zero."
+      ],
+      "attempts": [
+        {
+          "attempt_id": "P2-a1",
+          "date": "2026-12-21",
+          "git_head": "e773e4e",
+          "run_stamp": "20261221T160105Z",
+          "what": "Global temporal mu-smoothness penalty GAUSSIAN_MU_SMOOTH_COEF=2e-3.",
+          "rationale": "Penalize tick-to-tick action changes to stop spread micro-churn.",
+          "files": [
+            "crates/trolly-gym/src/train/gaussian.rs"
+          ],
+          "provenance": {
+            "arch": "gaussian_liquid",
+            "data_mode": "replay",
+            "resumed_checkpoint": false,
+            "reset_checkpoint": false
+          },
+          "predicted": {
+            "normal_excess": ">= -5.0"
+          },
+          "observed": {
+            "normal_excess": -17.1,
+            "normal_mean_abs_q": 0.923
+          },
+          "fixed": [],
+          "missed": [
+            "Penalizes constant q=-1 with 0 cost while penalizing legitimate 0->+/-1 regime shifts; worsened P1 sign lock."
+          ],
+          "verdict": "reverted_in_P4-a2"
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "recurrent_bptt_post_peak_oscillation",
+      "symptom": "After escaping the initial saddle and reaching high bench_score (+342.7 at update 8,044 in db0f9a5), later checkpoints collapse sharply (-887 -> +238 -> -889) under constant Adam LR=3.0e-4.",
+      "root_causes": [
+        "128-step truncated BPTT through CfC recurrent weights has sharp loss curvature around symmetric long/short basins; full constant LR=3.0e-4 overshoots the basin after convergence.",
+        "Conversely, starting cosine decay at update 0 cuts step size too early before saddle escape (updates 0..8,000)."
+      ],
+      "attempts": [
+        {
+          "attempt_id": "P3-a1",
+          "date": "2026-12-21",
+          "git_head": "28884bc",
+          "run_stamp": "20261221T212849Z",
+          "what": "Immediate cosine LR decay over 20,000 updates from update 0 (alpha_lose=2.0e-4 -> 3.0e-5).",
+          "rationale": "Anneal LR so BPTT settles inside high-scoring validation basins.",
+          "files": [
+            "crates/trolly-gym/src/train/gaussian.rs"
+          ],
+          "provenance": {
+            "arch": "gaussian_liquid",
+            "data_mode": "replay",
+            "resumed_checkpoint": true,
+            "reset_checkpoint": false
+          },
+          "predicted": {
+            "post_peak_stability": "monotonic or small variance after peak"
+          },
+          "observed": {
+            "bench_score": -665.4,
+            "note": "Never escaped initial saddle within 9,299 updates because effective LR had already decayed to ~1.2e-4 by update 8,000."
+          },
+          "fixed": [],
+          "missed": [
+            "Decaying LR from update 0 starved early saddle-escape momentum."
+          ],
+          "verdict": "revised_in_P4-a2"
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "shock_sizing_over_damping_paralysis",
+      "symptom": "Policy flattens calm baseline (normal excess=-2.8 bps, mean_|q|=0.036) but is paralyzed on all black-swan shocks (melt-up -115.7, freeze -272.4, flash-crash -108.0; mean_|q|=0.035-0.047 across every slice; bench_score=-260.9).",
+      "root_causes": [
+        "WP-237 stacked TWO aggressive penalties simultaneously: quadrupled quadratic risk_aversion (0.25 -> 1.0) AND added linear hold_cost=2.0 bps/tick.",
+        "On a 100 bps shock tick, |q|=1 pays 1.0 * 100 + 2.0 = 102 bps/tick (~5x the ~20 bps/tick shock drift), crushing the Merton optimal q* = drift / (2 * c * risk_bps) down to ~0.04.",
+        "Additionally left TROLLY_RESET_GAUSSIAN_CHECKPOINT=1 sticky in train.env and kept GAUSSIAN_MU_SMOOTH_COEF=2e-3 active."
+      ],
+      "attempts": [
+        {
+          "attempt_id": "P4-a1",
+          "date": "2026-12-22",
+          "git_head": "dce9686",
+          "run_stamp": "20261222T172645Z",
+          "what": "WP-237: raised DEFAULT_INVENTORY_RISK_AVERSION 0.25->1.0, added DEFAULT_INVENTORY_HOLD_COST_BPS=2.0, added TROLLY_RESET_GAUSSIAN_CHECKPOINT=1, added signed mean_q telemetry, kept GAUSSIAN_MU_SMOOTH_COEF=2e-3 and black-swan:2.5.",
+          "rationale": "Make stay-at-|q|=1 strictly more expensive than Hold on calm tapes and skip locked latest.safetensors.",
+          "files": [
+            "crates/trolly-gym/src/train/gaussian.rs",
+            "crates/trolly-gym/src/sim/microstructure.rs",
+            "crates/trolly-gym/train.env"
+          ],
+          "provenance": {
+            "arch": "gaussian_liquid",
+            "data_mode": "replay",
+            "resumed_checkpoint": false,
+            "reset_checkpoint": true
+          },
+          "predicted": {
+            "calm_mean_abs_q": "< 0.25",
+            "bench_score": "> 0"
+          },
+          "observed": {
+            "bench_score": -260.9,
+            "melt_up_excess": -115.7,
+            "flash_crash_excess": -108.0,
+            "freeze_excess": -272.4,
+            "normal_excess": -2.8,
+            "melt_up_mean_abs_q": 0.047,
+            "flash_crash_mean_abs_q": 0.047,
+            "freeze_mean_abs_q": 0.035,
+            "normal_mean_abs_q": 0.036,
+            "signed_mean_q": "approx -0.025 to +0.023 (symmetric, no sign lock)"
+          },
+          "fixed": [
+            "Broke one-sided sign lock completely (signed mean_q near 0).",
+            "Fixed calm-market churn (normal excess -2.8 bps, mean_|q|=0.036)."
+          ],
+          "missed": [
+            "Quadrupling risk_aversion to 1.0 + 2.0 bps/tick hold cost over-damped Merton q* by ~20x, paralyzing all shock regimes (bench_score=-260.9, -603.6 below incumbent +342.7)."
+          ],
+          "verdict": "regressed"
+        },
+        {
+          "attempt_id": "P4-a2",
+          "date": "2026-12-22",
+          "git_head": "pending_commit",
+          "run_stamp": "pending_next_pop_os_run",
+          "what": "Selector recovery toward incumbent db0f9a5 + minimal targeted fixes: restore DEFAULT_INVENTORY_RISK_AVERSION=0.25 and black-swan:3.0, dial linear calm floor to DEFAULT_INVENTORY_HOLD_COST_BPS=0.75 (calm |q|=1 still costs 1.0625 >= 1.0 bps/tick while taking <4% of shock drift), set GAUSSIAN_MU_SMOOTH_COEF=0.0, and use delayed_cosine_lr_scale (hold alpha_lose=2.5e-4 for first 40% = 8,000 updates, then cosine decay to 0.15x over 8,000..20,000). One-shot reset off the paralyzed 20261222T172645Z checkpoint.",
+          "rationale": "Recover the proven db0f9a5 Merton shock-sizing regime (risk_aversion=0.25, black-swan:3.0, mu_smooth=0.0, high early LR) while retaining ONLY the two non-conflicting improvements validated by P1/P3/P4: (a) a gentle 0.75 bps/tick calm hold floor that breaks always-short without crushing shock q*, and (b) delayed cosine LR annealing after update 8,000 so saddle escape completes before settling.",
+          "files": [
+            "crates/trolly-gym/src/train/gaussian.rs",
+            "crates/trolly-gym/train.env"
+          ],
+          "provenance": {
+            "arch": "gaussian_liquid",
+            "data_mode": "replay",
+            "resumed_checkpoint": false,
+            "reset_checkpoint": true
+          },
+          "predicted": {
+            "bench_score": "> 200 (target beat incumbent +342.7)",
+            "melt_up_excess": "> 200",
+            "flash_crash_excess": "> 200",
+            "freeze_excess": "> 0",
+            "normal_excess": ">= -10.0 (target >= -5.0)",
+            "shock_mean_abs_q": "0.35..0.90 (not paralyzed at 0.04)",
+            "normal_mean_abs_q": "<= 0.25",
+            "falsification_condition": "If shock mean_|q| remains < 0.15, lower DEFAULT_INVENTORY_HOLD_COST_BPS to 0.25; if ONE-SIDED_SIGN_LOCK recurs after 8,000 updates, inspect replay melt-up vs crash sampling balance instead of raising risk_aversion."
+          },
+          "observed": null,
+          "fixed": [],
+          "missed": [],
+          "verdict": "pending"
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "synthetic_only_benchmark_and_evolve_holdout_coupling",
+      "symptom": "All 4 benchmark slices are synthetic SYNTHUSDT 1.0s tapes AND the same 4 slices drive both best.safetensors checkpoint selection and outer-loop steering decisions.",
+      "root_causes": [
+        "No live Binance held-out calm/volatile benchmark slices yet (WP-235).",
+        "No disjoint evolve vs frozen holdout benchmark split yet (WP-238), creating risk of checkpoint/outer-loop overfitting to the 4 synthetic tapes (arXiv:2611.18856 §3.1)."
+      ],
+      "attempts": []
+    }
+  ]
+}
