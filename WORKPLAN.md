@@ -23,7 +23,7 @@ Shipped so far (not the destination): global book CLI; stream-native spot/USDM b
 ## Meta
 
 - owner: Daily workplan orchestrator
-- last_run: 2026-12-22
+- last_run: 2026-12-23
 - max_parallel: 3
 - ship_branch: integrate/orchestrator-branches
 
@@ -3219,7 +3219,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 
 ### WP-235 — Live-Binance multi-regime held-out benchmarks & training diagnostics (`trolly-gym`)
 
-- status: todo
+- status: in_progress
 - repos: trolly
 - depends_on: [WP-034]
 - scope: crates/trolly-gym/src/replay.rs, crates/trolly-gym/src/bin/gpu_train_orchestrator.rs, crates/trolly-gym/src/bin/tick_feeder.rs, crates/trolly-gym/src/train/gaussian.rs
@@ -3231,7 +3231,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 
 ### WP-236 — Temporal CfC `GaussianCheckpointPolicy` live/demo strategy loop & turnover guard
 
-- status: todo
+- status: in_progress
 - repos: trolly
 - depends_on: [WP-036]
 - scope: crates/trolly-gym/src/policy.rs, crates/trolly-strategy/, src/policy_demo.rs, tests/
@@ -3388,4 +3388,4 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
   3. `WP-236` — Wire temporal CfC `GaussianCheckpointPolicy` (`reset_state` + wall-clock `Δt`) with calm turnover guard into `trolly-strategy` / demo runner.
 - do_not_schedule: numbered `N`-th-continued-tape WPs on `src/policy_demo.rs`; cloud-hosted GPU training; matrix-only NES work ahead of microstructure policy quality; stacking compensating penalties on a regressed HEAD without checking `docs/training-sim.json`.
 - trainer_notes: `origin/trainer/metrics` (`scripts/read-train-metrics.sh`) + `docs/training-sim.json` are the primary live telemetry and memory sources; `training-script-maintainer` backfills `docs/training-sim.json` and updates this section after each run.
-- orchestrator_last_read: 2026-12-22 (SIM `docs/training-sim.json` wired + `P4-a2` recovery landed + `WP-238` authored)
+- orchestrator_last_read: 2026-12-23 (`origin/trainer/metrics` still `20261222T172645Z` WP-237 / `P4-a1` `bench_score=-260.9` `SHOCK_PARALYSIS`; `P4-a2` pending next pop-os `--once`. Wave: WP-235 + WP-236; do not stack further reward hacks.)
