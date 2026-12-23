@@ -19,7 +19,7 @@ echo "## $BRANCH @ $(git log -1 --format='%h %cI %s' "$REF")"
 if git cat-file -e "$REF:latest/run.json" 2>/dev/null; then
   export REF EXPECTED_TRAIN_BRANCH
   meta="$(python3 <<'PY'
-import json, os, subprocess
+import json, os, re, subprocess
 
 ref = os.environ["REF"]
 expected = os.environ.get("EXPECTED_TRAIN_BRANCH", "integrate/orchestrator-branches")
@@ -31,6 +31,29 @@ try:
     )
 except subprocess.CalledProcessError:
     pass
+metrics_log = ""
+try:
+    metrics_log = subprocess.check_output(["git", "show", f"{ref}:latest/metrics.log"], text=True)
+except subprocess.CalledProcessError:
+    pass
+
+# Parse per-arch checkpoint trajectories from metrics.log for POST_PEAK_COLLAPSE detection.
+arch_ckpts = {}
+cur_arch = None
+header_re = re.compile(r"^===\s+microstructure\s+(\S+)")
+ckpt_re = re.compile(
+    r"^\s*checkpoint\s+updates=(\d+)\s+lr=([^\s]+).*?bench_score=([+-]?\d+(?:\.\d+)?)"
+)
+for raw_line in metrics_log.splitlines():
+    mh = header_re.match(raw_line)
+    if mh:
+        cur_arch = mh.group(1)
+        arch_ckpts[cur_arch] = []
+        continue
+    if cur_arch:
+        mc = ckpt_re.match(raw_line)
+        if mc:
+            arch_ckpts[cur_arch].append((int(mc.group(1)), float(mc.group(3)), mc.group(2)))
 dev = r.get("device") or "?"
 branch = r.get("git_branch") or "?"
 exit_code = r.get("exit_code", "?")
@@ -82,6 +105,21 @@ if isinstance(bench, dict) and bench:
             )
         # Flag high-signal training pathologies automatically for orchestrator / maintainer.
         flags = []
+        ckpts = arch_ckpts.get(arch) or []
+        if len(ckpts) >= 2:
+            peak_upd, peak_sc, _ = max(ckpts, key=lambda x: x[1])
+            after = [c for c in ckpts if c[0] > peak_upd]
+            if after:
+                last_upd, last_sc, last_lr = after[-1]
+                worst_upd, worst_sc, _ = min(after, key=lambda x: x[1])
+                if (peak_sc - last_sc) >= 150.0 or (
+                    (peak_sc - worst_sc) >= 250.0 and (peak_sc - last_sc) >= 100.0
+                ):
+                    flags.append(
+                        f"POST_PEAK_COLLAPSE (peak={peak_sc:.1f} @ upd={peak_upd} -> "
+                        f"worst={worst_sc:.1f} @ upd={worst_upd}, last={last_sc:.1f} @ upd={last_upd}, "
+                        f"last_lr={last_lr})"
+                    )
         high_q = [float(r.get("mean_abs_inventory", 0.0)) > 0.85 for r in valid]
         if any(high_q) and max_ex > 200.0 and min_ex < -200.0:
             flags.append("ONE-SIDED_SIGN_LOCK (high |q| + opposite tails >+200 / <-200)")

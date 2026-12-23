@@ -38,6 +38,7 @@ Do not block on sudo ROCm.
 ## ML steering priority & SIM Selector discipline (diagnose before plumbing)
 
 When `scripts/read-train-metrics.sh` reports **any** policy pathology or regression — such as:
+- `POST_PEAK_COLLAPSE` (checkpoint `bench_score` peaked then dropped sharply at later updates under high LR — SIM `P3`),
 - `ONE-SIDED_SIGN_LOCK` (high `mean_|q|` with one tail strongly positive and the opposite tail deeply negative),
 - `CALM_MARKET_CHURN` (normal baseline losing spread from tick-to-tick micro-trading),
 - shock paralysis / over-damping (`mean_|q| < 0.15` on melt-up/flash-crash with negative excess),

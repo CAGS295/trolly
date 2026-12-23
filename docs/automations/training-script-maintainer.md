@@ -24,7 +24,7 @@ Training runs on **pop-os** via `trolly-gpu-train.timer` → `crates/trolly-gym/
    - **One-shot checkpoint reset hygiene:** if `TROLLY_RESET_GAUSSIAN_CHECKPOINT=1` was set for a single recovery run and the run completed, clear it back to `0` in `train.env` unless the new checkpoint itself is still locked/paralyzed.
 6. Decide **steering for the next local run** (not "train longer" unless metrics support it):
    - Fix failures (`exit_code` ≠ 0, empty `device`, ClickHouse timeouts) → scripts, `TROLLY_CLICKHOUSE_WAIT_SECS`, compose wait logic.
-   - If `diagnostics[...]` flags **`ONE-SIDED_SIGN_LOCK`**, **`CALM_MARKET_CHURN`**, **`NEGATIVE_BENCH_SCORE`**, shock paralysis (`mean_|q| < 0.15`), or checkpoint oscillation in `latest/metrics.log`:
+   - If `diagnostics[...]` flags **`POST_PEAK_COLLAPSE`**, **`ONE-SIDED_SIGN_LOCK`**, **`SHOCK_PARALYSIS`**, **`CALM_MARKET_CHURN`**, **`NEGATIVE_BENCH_SCORE`**, or **`BELOW_SIM_INCUMBENT`**:
      - Adjust `crates/trolly-gym/train.env` knobs if appropriate (`TROLLY_MICROSTRUCTURE_ARCHS`, `TROLLY_TRAIN_DURATION_SECS`, `TROLLY_REPLAY_TAG_WEIGHTS`, `TROLLY_EPISODES_PER_UPDATE`, `TROLLY_INVENTORY_RISK_AVERSION`, `TROLLY_LR_DECAY_UPDATES`, `TROLLY_PLATEAU_PATIENCE`, `TROLLY_RESET_GAUSSIAN_CHECKPOINT`) — and pre-register any knob experiment as a `pending` attempt in `docs/training-sim.json`!
      - **Explicitly document the exact ML/model failure mode in `WORKPLAN.md → ## Trainer guidance`** (`vs_broad_goal`, `metrics`, `recommended_ready_work`) so the Daily Workplan Orchestrator immediately schedules a Rust modeling/RL fix WP in `crates/trolly-gym/` instead of doing unrelated CLI chores!
    - If `run.json` marks a knob `(host)`, pop-os exports override repo — document in your report; do not fight host env in git.
