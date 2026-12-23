@@ -866,6 +866,27 @@ async fn policy_demo_recorded_mean_actions_quantize_to_usdm_orders() {
 }
 
 #[tokio::test]
+async fn policy_demo_turnover_guard_suppresses_small_mean_delta() {
+    let mut config = PolicyDemoConfig::new(DemoVenue::Spot, "BTCUSDT");
+    config.max_steps = 3;
+    config.qty = "0.002".into();
+    config.gaussian_mean_actions = Some("0.80,0.82,-0.80".into());
+    config.turnover_min_delta = 0.10;
+
+    let report = run_policy_demo(config).await.unwrap();
+
+    assert!(report.policy_source.starts_with("gaussian-mean-actions:"));
+    let PolicyDemoOrders::Spot(orders) = report.orders else {
+        panic!("expected spot orders");
+    };
+    // 0.82 is sticky-filtered back to 0.80 (Buy); -0.80 still Sell.
+    assert_eq!(orders.len(), 3);
+    assert_eq!(orders[0].side, SpotOrderSide::Buy);
+    assert_eq!(orders[1].side, SpotOrderSide::Buy);
+    assert_eq!(orders[2].side, SpotOrderSide::Sell);
+}
+
+#[tokio::test]
 async fn policy_demo_gaussian_source_feeds_ladder_observation() {
     let mut config = PolicyDemoConfig::new(DemoVenue::Spot, "BTCUSDT");
     config.max_steps = 1;

@@ -55,8 +55,9 @@ pub use onnx::{OnnxGaussianMeanPolicy, OnnxPolicy, OnnxPolicyError};
 #[cfg(feature = "torch")]
 pub use policy::CheckpointPolicy;
 pub use policy::{
-    decode_gaussian_mean_output, CheckpointOrHoldPolicy, DispatchSymbolPolicy,
-    GaussianMeanDecodeError, HoldPolicy, PolicyProvider, QuantizeInventoryPolicy,
+    decode_gaussian_mean_output, CheckpointOrHoldPolicy, DeadbandedMeanPolicy,
+    DispatchSymbolPolicy, GaussianMeanDecodeError, HoldPolicy, PolicyProvider,
+    QuantizeInventoryPolicy, DEFAULT_INVENTORY_DEADZONE, DEFAULT_TURNOVER_MIN_DELTA,
 };
 pub use replay::{
     parse_tag_weights, promote_live_held_out_benchmarks, replay_slice_from_tagged,

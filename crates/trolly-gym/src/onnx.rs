@@ -414,9 +414,14 @@ mod runtime {
     use super::*;
     use std::sync::Mutex;
 
+    use trolly_strategy::SignedTargetDeadband;
+
     use crate::{
         action::Action,
-        policy::{decode_gaussian_mean_output, GaussianMeanDecodeError, PolicyProvider},
+        policy::{
+            decode_gaussian_mean_output, GaussianMeanDecodeError, PolicyProvider,
+            DEFAULT_TURNOVER_MIN_DELTA,
+        },
     };
 
     /// Errors returned by [`OnnxPolicy`] loading or fallible inference.
@@ -543,6 +548,7 @@ mod runtime {
         session: Mutex<ort::session::Session>,
         obs_dim: usize,
         hold_deadzone: f32,
+        deadband: Mutex<SignedTargetDeadband>,
     }
 
     impl OnnxGaussianMeanPolicy {
@@ -557,7 +563,17 @@ mod runtime {
                 session: Mutex::new(session),
                 obs_dim,
                 hold_deadzone,
+                deadband: Mutex::new(SignedTargetDeadband::new(DEFAULT_TURNOVER_MIN_DELTA)),
             })
+        }
+
+        pub fn with_turnover_min_delta(self, min_delta: f32) -> Self {
+            Self {
+                session: self.session,
+                obs_dim: self.obs_dim,
+                hold_deadzone: self.hold_deadzone,
+                deadband: Mutex::new(SignedTargetDeadband::new(min_delta)),
+            }
         }
 
         pub fn hold_deadzone(&self) -> f32 {
@@ -593,13 +609,23 @@ mod runtime {
                 .map_err(|err| OnnxPolicyError::Inference(err.to_string()))?;
 
             let target = decode_mean_output(mean)?;
-            Ok(Action::quantize_inventory(target, self.hold_deadzone))
+            let filtered = match self.deadband.lock() {
+                Ok(mut guard) => guard.filter(target),
+                Err(_) => target,
+            };
+            Ok(Action::quantize_inventory(filtered, self.hold_deadzone))
         }
     }
 
     impl PolicyProvider for OnnxGaussianMeanPolicy {
         fn act(&self, obs: &[f32]) -> Action {
             self.try_act(obs).unwrap_or(Action::Hold)
+        }
+
+        fn reset_state(&self) {
+            if let Ok(mut guard) = self.deadband.lock() {
+                guard.reset();
+            }
         }
     }
 

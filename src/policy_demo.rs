@@ -32,7 +32,7 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::time::{timeout, Instant};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-use trolly_gym::policy::DEFAULT_INVENTORY_DEADZONE;
+use trolly_gym::policy::{DEFAULT_INVENTORY_DEADZONE, DEFAULT_TURNOVER_MIN_DELTA};
 use trolly_gym::{
     run_offline_policy_harness, Action, CheckpointOrHoldPolicy, DispatchSymbolPolicy, Env,
     EnvConfig, PolicyProvider,
@@ -95,6 +95,10 @@ pub struct PolicyDemoConfig {
     pub onnx_gaussian_model_path: Option<String>,
     /// Deadzone for [`trolly_gym::Action::quantize_inventory`].
     pub inventory_hold_deadzone: f32,
+    /// Sticky `|Δa|` floor on Gaussian mean-action paths so calm jitter cannot
+    /// spam demo orders. Override with `GAUSSIAN_TURNOVER_MIN_DELTA` or
+    /// `TROLLY_TURNOVER_MIN_DELTA` (non-numbered env; not a hop flag).
+    pub turnover_min_delta: f32,
     /// Captured depth JSON/NDJSON (normalized `StreamEvent` or Binance book).
     /// When unset, the runner feeds the synthetic fixture tape.
     pub captured_depth_json: Option<String>,
@@ -539,6 +543,7 @@ impl PolicyDemoConfig {
             gaussian_checkpoint_dir: None,
             onnx_gaussian_model_path: None,
             inventory_hold_deadzone: DEFAULT_INVENTORY_DEADZONE,
+            turnover_min_delta: DEFAULT_TURNOVER_MIN_DELTA,
             captured_depth_json: None,
             public_depth_messages: None,
             subscribe_public_depth: false,
@@ -966,6 +971,8 @@ pub async fn run_policy_demo(
     config: PolicyDemoConfig,
 ) -> Result<PolicyDemoReport, PolicyDemoError> {
     let (policy, policy_source) = load_policy(&config);
+    // Session start: CfC hidden state, wall-clock Instant, turnover deadband.
+    policy.reset_state();
     if should_subscribe_public_depth(&config) {
         ensure_public_depth_subscribe_config(&config)?;
         let venue = config.venue;
@@ -1006,6 +1013,8 @@ where
         ));
     }
     config.public_depth_messages = Some(messages);
+    // Public-depth websocket (re)connect is a session boundary for CfC Δt.
+    policy.reset_state();
     run_policy_demo_with_policy(config, policy, policy_source).await
 }
 
@@ -1017,6 +1026,8 @@ pub async fn run_policy_demo_with_policy<P>(
 where
     P: PolicyProvider + ?Sized,
 {
+    // Session start (not between TapeHop iterations — recurrent state carries).
+    policy.reset_state();
     ensure_live_reconciliation_config(&config)?;
     ensure_public_depth_subscribe_config(&config)?;
 
@@ -2582,6 +2593,7 @@ where
         return Ok((0, Vec::new()));
     }
     env.allow_more_steps(messages.len() as u64);
+    // Do not reset_state between TapeHop iterations; CfC state carries.
     let steps = if let Some(symbol) = &config.dispatch_symbol {
         let pinned = DispatchSymbolPolicy::new(policy, symbol.clone());
         run_offline_policy_harness(env, &pinned, messages)
@@ -3926,6 +3938,11 @@ async fn place_usdm_demo_orders(
     Ok(receipts)
 }
 
+/// Connect the demo user-data websocket.
+///
+/// Callers that (re)connect a *dropped* socket should `policy.reset_state()`.
+/// The initial wait-for-user-data connect sits after the first tape and must
+/// not reset — TapeHop iterations carry CfC state across hops.
 async fn prepare_spot_live_user_data(
     credentials: &DemoCredentials,
     timeout_duration: Duration,
@@ -3983,6 +4000,8 @@ struct UsdmLiveUserData {
     listen_client: ListenKeyClient,
 }
 
+/// See [`prepare_spot_live_user_data`]: reconnect of a dropped socket should
+/// reset CfC state; the initial between-hop connect must not.
 async fn prepare_usdm_live_user_data(
     credentials: &DemoCredentials,
 ) -> Result<UsdmLiveUserData, PolicyDemoError> {
@@ -4286,6 +4305,7 @@ fn load_policy(config: &PolicyDemoConfig) -> (CheckpointOrHoldPolicy, String) {
     let _ = window_frames;
 
     let hold_deadzone = inventory_hold_deadzone(config);
+    let min_delta = turnover_min_delta(config);
 
     #[cfg(feature = "gym-ort")]
     if let Some(path) = env::var_os("ONNX_MODEL_PATH") {
@@ -4307,12 +4327,15 @@ fn load_policy(config: &PolicyDemoConfig) -> (CheckpointOrHoldPolicy, String) {
     }
 
     if let Some(path) = onnx_gaussian_model_path(config) {
-        return load_onnx_gaussian_policy(&path, hold_deadzone);
+        return load_onnx_gaussian_policy(&path, hold_deadzone, min_delta);
     }
 
     if let Some(spec) = gaussian_mean_actions_spec(config) {
         return match CheckpointOrHoldPolicy::from_mean_actions_csv(&spec, hold_deadzone) {
-            Ok(policy) => (policy, format!("gaussian-mean-actions:{spec}")),
+            Ok(policy) => (
+                policy.with_turnover_min_delta(min_delta),
+                format!("gaussian-mean-actions:{spec}"),
+            ),
             Err(err) => (
                 CheckpointOrHoldPolicy::hold(),
                 format!("hold (gaussian mean-actions parse failed: {err})"),
@@ -4331,13 +4354,13 @@ fn load_policy(config: &PolicyDemoConfig) -> (CheckpointOrHoldPolicy, String) {
             );
         }
         if let Some(mu) = exported_mu_onnx_path(&dir) {
-            return load_onnx_gaussian_policy(&mu, hold_deadzone);
+            return load_onnx_gaussian_policy(&mu, hold_deadzone, min_delta);
         }
-        return load_gaussian_checkpoint_policy(&dir, hold_deadzone);
+        return load_gaussian_checkpoint_policy(&dir, hold_deadzone, min_delta);
     }
 
     if let Some(mu) = weekday_exported_mu_onnx() {
-        return load_onnx_gaussian_policy(&mu, hold_deadzone);
+        return load_onnx_gaussian_policy(&mu, hold_deadzone, min_delta);
     }
 
     #[cfg(feature = "gym-torch")]
@@ -4354,9 +4377,9 @@ fn load_policy(config: &PolicyDemoConfig) -> (CheckpointOrHoldPolicy, String) {
             }
             if checkpoint_dir_looks_gaussian(&dir) {
                 if let Some(mu) = exported_mu_onnx_path(&dir) {
-                    return load_onnx_gaussian_policy(&mu, hold_deadzone);
+                    return load_onnx_gaussian_policy(&mu, hold_deadzone, min_delta);
                 }
-                return load_gaussian_checkpoint_policy(&dir, hold_deadzone);
+                return load_gaussian_checkpoint_policy(&dir, hold_deadzone, min_delta);
             }
             return match CheckpointOrHoldPolicy::from_latest_checkpoint_dir(
                 &dir,
@@ -4376,7 +4399,7 @@ fn load_policy(config: &PolicyDemoConfig) -> (CheckpointOrHoldPolicy, String) {
     if let Some(dir) = env::var_os("CHECKPOINT_DIR") {
         if checkpoint_dir_looks_gaussian(&dir) {
             if let Some(mu) = exported_mu_onnx_path(&dir) {
-                return load_onnx_gaussian_policy(&mu, hold_deadzone);
+                return load_onnx_gaussian_policy(&mu, hold_deadzone, min_delta);
             }
             return (
                 CheckpointOrHoldPolicy::hold(),
@@ -4400,6 +4423,16 @@ fn inventory_hold_deadzone(config: &PolicyDemoConfig) -> f32 {
         .ok()
         .and_then(|raw| raw.parse().ok())
         .unwrap_or(config.inventory_hold_deadzone)
+}
+
+/// Sticky `|Δa|` floor. `GAUSSIAN_TURNOVER_MIN_DELTA` wins over
+/// `TROLLY_TURNOVER_MIN_DELTA`; both override `PolicyDemoConfig::turnover_min_delta`.
+fn turnover_min_delta(config: &PolicyDemoConfig) -> f32 {
+    env::var("GAUSSIAN_TURNOVER_MIN_DELTA")
+        .ok()
+        .or_else(|| env::var("TROLLY_TURNOVER_MIN_DELTA").ok())
+        .and_then(|raw| raw.parse().ok())
+        .unwrap_or(config.turnover_min_delta)
 }
 
 fn uses_gaussian_source(config: &PolicyDemoConfig) -> bool {
@@ -4435,13 +4468,17 @@ fn onnx_gaussian_model_path(config: &PolicyDemoConfig) -> Option<std::ffi::OsStr
 fn load_onnx_gaussian_policy(
     path: &std::ffi::OsStr,
     hold_deadzone: f32,
+    min_delta: f32,
 ) -> (CheckpointOrHoldPolicy, String) {
     #[cfg(feature = "gym-ort")]
     {
         let obs_dim = trolly_gym::sim::ladder_obs_dim(8);
         return match CheckpointOrHoldPolicy::from_onnx_gaussian_model(path, obs_dim, hold_deadzone)
         {
-            Ok(policy) => (policy, format!("onnx-gaussian:{}", path.to_string_lossy())),
+            Ok(policy) => (
+                policy.with_turnover_min_delta(min_delta),
+                format!("onnx-gaussian:{}", path.to_string_lossy()),
+            ),
             Err(err) => (
                 CheckpointOrHoldPolicy::hold(),
                 format!("hold (ONNX Gaussian load failed: {err})"),
@@ -4451,7 +4488,7 @@ fn load_onnx_gaussian_policy(
 
     #[cfg(not(feature = "gym-ort"))]
     {
-        let _ = hold_deadzone;
+        let _ = (hold_deadzone, min_delta);
         (
             CheckpointOrHoldPolicy::hold(),
             format!(
@@ -4492,6 +4529,7 @@ fn checkpoint_dir_is_retired(dir: &std::ffi::OsStr) -> bool {
 fn load_gaussian_checkpoint_policy(
     dir: &std::ffi::OsStr,
     hold_deadzone: f32,
+    min_delta: f32,
 ) -> (CheckpointOrHoldPolicy, String) {
     if checkpoint_dir_is_retired(dir) {
         return (
@@ -4507,7 +4545,10 @@ fn load_gaussian_checkpoint_policy(
     {
         return match CheckpointOrHoldPolicy::from_latest_gaussian_checkpoint_dir(dir, hold_deadzone)
         {
-            Ok(policy) => (policy, format!("gaussian-torch:{}", dir.to_string_lossy())),
+            Ok(policy) => (
+                policy.with_turnover_min_delta(min_delta),
+                format!("gaussian-torch:{}", dir.to_string_lossy()),
+            ),
             Err(err) => (
                 CheckpointOrHoldPolicy::hold(),
                 format!("hold (gaussian checkpoint load failed: {err})"),
@@ -4517,7 +4558,7 @@ fn load_gaussian_checkpoint_policy(
 
     #[cfg(not(feature = "gym-torch"))]
     {
-        let _ = hold_deadzone;
+        let _ = (hold_deadzone, min_delta);
         (
             CheckpointOrHoldPolicy::hold(),
             format!(

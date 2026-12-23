@@ -1,6 +1,11 @@
 //! Policy providers for stream-backed environment stepping.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Mutex,
+};
+
+use trolly_strategy::SignedTargetDeadband;
 
 use crate::action::Action;
 
@@ -9,6 +14,13 @@ use std::path::{Path, PathBuf};
 
 /// Deadzone used by [`Action::quantize_inventory`] when none is supplied.
 pub const DEFAULT_INVENTORY_DEADZONE: f32 = 0.25;
+
+/// Sticky `|Δa|` floor applied after `tanh(μ)` / decoded mean and before
+/// [`Action::quantize_inventory`].
+///
+/// Suppresses calm `|Δa| = 0.05` jitter so demo orders do not churn, but still
+/// lets a `0 → ±0.8` shock through (`0.8 > 0.15`).
+pub const DEFAULT_TURNOVER_MIN_DELTA: f32 = 0.15;
 
 /// Errors from [`decode_gaussian_mean_output`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +79,13 @@ pub trait PolicyProvider {
             symbol: None,
         }
     }
+
+    /// Clear recurrent hidden state, wall-clock `Δt`, and the turnover deadband.
+    ///
+    /// Call on session start and live websocket (re)connect. Default is a no-op
+    /// so Hold / 3-logit / closure providers stay unchanged. Do not call between
+    /// `TapeHop` iterations in one demo session.
+    fn reset_state(&self) {}
 }
 
 /// Pin every decision from `inner` onto one tracked observation symbol.
@@ -107,6 +126,10 @@ impl<P: PolicyProvider + ?Sized> PolicyProvider for DispatchSymbolPolicy<'_, P> 
             symbol: Some(self.symbol.clone()),
         }
     }
+
+    fn reset_state(&self) {
+        self.inner.reset_state();
+    }
 }
 
 /// Wrap a target-inventory source and quantize onto `{Hold,Buy,Sell}`.
@@ -137,6 +160,66 @@ where
 {
     fn act(&self, obs: &[f32]) -> Action {
         Action::quantize_inventory((self.choose_target)(obs), self.hold_deadzone)
+    }
+}
+
+/// Mean-action source with a sticky signed-target turnover guard.
+///
+/// Applies [`SignedTargetDeadband`] after the mean is clamped to `(-1, 1)` and
+/// before [`Action::quantize_inventory`]. Unit tests cover this wrapper without
+/// libtorch; recorded-mean / live Gaussian paths use the same filter.
+pub struct DeadbandedMeanPolicy<F> {
+    mean: F,
+    hold_deadzone: f32,
+    deadband: Mutex<SignedTargetDeadband>,
+}
+
+impl<F> DeadbandedMeanPolicy<F>
+where
+    F: Fn(&[f32]) -> f32,
+{
+    pub fn new(mean: F, hold_deadzone: f32, turnover_min_delta: f32) -> Self {
+        Self {
+            mean,
+            hold_deadzone,
+            deadband: Mutex::new(SignedTargetDeadband::new(turnover_min_delta)),
+        }
+    }
+
+    pub fn with_turnover_min_delta(self, min_delta: f32) -> Self {
+        Self {
+            mean: self.mean,
+            hold_deadzone: self.hold_deadzone,
+            deadband: Mutex::new(SignedTargetDeadband::new(min_delta)),
+        }
+    }
+}
+
+impl<F> PolicyProvider for DeadbandedMeanPolicy<F>
+where
+    F: Fn(&[f32]) -> f32,
+{
+    fn act(&self, obs: &[f32]) -> Action {
+        let raw = crate::sim::clamp_inventory_target((self.mean)(obs));
+        let filtered = filter_signed_target(&self.deadband, raw);
+        Action::quantize_inventory(filtered, self.hold_deadzone)
+    }
+
+    fn reset_state(&self) {
+        reset_signed_target(&self.deadband);
+    }
+}
+
+fn filter_signed_target(deadband: &Mutex<SignedTargetDeadband>, target: f32) -> f32 {
+    match deadband.lock() {
+        Ok(mut guard) => guard.filter(target),
+        Err(_) => target,
+    }
+}
+
+fn reset_signed_target(deadband: &Mutex<SignedTargetDeadband>) {
+    if let Ok(mut guard) = deadband.lock() {
+        guard.reset();
     }
 }
 
@@ -180,6 +263,7 @@ pub struct RecordedMeanActionPolicy {
     targets: Vec<f32>,
     next: AtomicUsize,
     hold_deadzone: f32,
+    deadband: Mutex<SignedTargetDeadband>,
 }
 
 impl RecordedMeanActionPolicy {
@@ -188,11 +272,21 @@ impl RecordedMeanActionPolicy {
             targets: targets.into(),
             next: AtomicUsize::new(0),
             hold_deadzone,
+            deadband: Mutex::new(SignedTargetDeadband::new(DEFAULT_TURNOVER_MIN_DELTA)),
         }
     }
 
     pub fn parse(spec: &str, hold_deadzone: f32) -> Result<Self, String> {
         Ok(Self::new(parse_mean_action_targets(spec)?, hold_deadzone))
+    }
+
+    pub fn with_turnover_min_delta(self, min_delta: f32) -> Self {
+        Self {
+            targets: self.targets,
+            next: self.next,
+            hold_deadzone: self.hold_deadzone,
+            deadband: Mutex::new(SignedTargetDeadband::new(min_delta)),
+        }
     }
 
     pub fn hold_deadzone(&self) -> f32 {
@@ -207,7 +301,14 @@ impl RecordedMeanActionPolicy {
 
 impl PolicyProvider for RecordedMeanActionPolicy {
     fn act(&self, _obs: &[f32]) -> Action {
-        Action::quantize_inventory(self.next_target(), self.hold_deadzone)
+        let raw = crate::sim::clamp_inventory_target(self.next_target());
+        let filtered = filter_signed_target(&self.deadband, raw);
+        Action::quantize_inventory(filtered, self.hold_deadzone)
+    }
+
+    fn reset_state(&self) {
+        self.next.store(0, Ordering::Relaxed);
+        reset_signed_target(&self.deadband);
     }
 }
 
@@ -311,6 +412,24 @@ impl CheckpointOrHoldPolicy {
         crate::onnx::OnnxGaussianMeanPolicy::from_model(path, obs_dim, hold_deadzone)
             .map(Self::OnnxGaussian)
     }
+
+    /// Override the sticky `|Δa|` turnover floor on Gaussian mean-action paths.
+    pub fn with_turnover_min_delta(self, min_delta: f32) -> Self {
+        match self {
+            Self::QuantizedMean(policy) => {
+                Self::QuantizedMean(policy.with_turnover_min_delta(min_delta))
+            }
+            #[cfg(feature = "torch")]
+            Self::GaussianCheckpoint(policy) => {
+                Self::GaussianCheckpoint(policy.with_turnover_min_delta(min_delta))
+            }
+            #[cfg(feature = "ort")]
+            Self::OnnxGaussian(policy) => {
+                Self::OnnxGaussian(policy.with_turnover_min_delta(min_delta))
+            }
+            other => other,
+        }
+    }
 }
 
 impl Default for CheckpointOrHoldPolicy {
@@ -332,6 +451,21 @@ impl PolicyProvider for CheckpointOrHoldPolicy {
             Self::Onnx(policy) => policy.act(obs),
             #[cfg(feature = "ort")]
             Self::OnnxGaussian(policy) => policy.act(obs),
+        }
+    }
+
+    fn reset_state(&self) {
+        match self {
+            Self::Hold(policy) => policy.reset_state(),
+            Self::QuantizedMean(policy) => policy.reset_state(),
+            #[cfg(feature = "torch")]
+            Self::Checkpoint(policy) => policy.reset_state(),
+            #[cfg(feature = "torch")]
+            Self::GaussianCheckpoint(policy) => policy.reset_state(),
+            #[cfg(feature = "ort")]
+            Self::Onnx(policy) => policy.reset_state(),
+            #[cfg(feature = "ort")]
+            Self::OnnxGaussian(policy) => policy.reset_state(),
         }
     }
 }
@@ -395,10 +529,11 @@ impl PolicyProvider for CheckpointPolicy {
 pub struct GaussianCheckpointPolicy {
     _vs: tch::nn::VarStore,
     model: crate::train::GaussianPolicy,
-    state: std::sync::Mutex<(
+    state: Mutex<(
         Option<crate::ppo::TemporalLiquidState>,
         Option<std::time::Instant>,
     )>,
+    deadband: Mutex<SignedTargetDeadband>,
     obs_dim: i64,
     hold_deadzone: f32,
 }
@@ -459,17 +594,31 @@ impl GaussianCheckpointPolicy {
         Ok(Self {
             _vs: vs,
             model,
-            state: std::sync::Mutex::new((initial_state, None)),
+            state: Mutex::new((initial_state, None)),
+            deadband: Mutex::new(SignedTargetDeadband::new(DEFAULT_TURNOVER_MIN_DELTA)),
             obs_dim,
             hold_deadzone,
         })
     }
 
-    /// Reset any recurrent temporal-liquid hidden state (e.g. on session restart).
+    pub fn with_turnover_min_delta(self, min_delta: f32) -> Self {
+        Self {
+            _vs: self._vs,
+            model: self.model,
+            state: self.state,
+            deadband: Mutex::new(SignedTargetDeadband::new(min_delta)),
+            obs_dim: self.obs_dim,
+            hold_deadzone: self.hold_deadzone,
+        }
+    }
+
+    /// Reset recurrent temporal-liquid hidden state, wall-clock Instant, and
+    /// the turnover deadband (session start / websocket reconnect).
     pub fn reset_state(&self) {
         if let Ok(mut guard) = self.state.lock() {
             *guard = (self.model.init_state(1), None);
         }
+        reset_signed_target(&self.deadband);
     }
 }
 
@@ -511,7 +660,12 @@ impl PolicyProvider for GaussianCheckpointPolicy {
             self.model.mean_action(&input).double_value(&[]) as f32
         };
         let target = crate::sim::clamp_inventory_target(target);
+        let target = filter_signed_target(&self.deadband, target);
         Action::quantize_inventory(target, self.hold_deadzone)
+    }
+
+    fn reset_state(&self) {
+        GaussianCheckpointPolicy::reset_state(self);
     }
 }
 
@@ -695,6 +849,141 @@ mod tests {
             DEFAULT_INVENTORY_DEADZONE
         )
         .is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deadbanded_mean_policy_suppresses_small_delta_and_passes_sign_flip() {
+        let policy = DeadbandedMeanPolicy::new(|obs: &[f32]| obs[0], 0.25, 0.10);
+        assert_eq!(policy.act(&[0.80]), Action::Buy);
+        assert_eq!(policy.act(&[0.82]), Action::Buy);
+        assert_eq!(policy.act(&[-0.80]), Action::Sell);
+    }
+
+    #[test]
+    fn deadbanded_mean_policy_small_delta_keeps_last_quantized_side() {
+        let policy = DeadbandedMeanPolicy::new(|obs: &[f32]| obs[0], 0.25, 0.15);
+        assert_eq!(policy.act(&[0.30]), Action::Buy);
+        // 0.20 would quantize to Hold without the guard (|Δa|=0.10 < 0.15).
+        assert_eq!(policy.act(&[0.20]), Action::Buy);
+    }
+
+    #[test]
+    fn deadbanded_mean_policy_reset_state_accepts_small_post_reset_move() {
+        let policy = DeadbandedMeanPolicy::new(|obs: &[f32]| obs[0], 0.25, 0.15);
+        assert_eq!(policy.act(&[0.30]), Action::Buy);
+        assert_eq!(policy.act(&[0.20]), Action::Buy);
+        policy.reset_state();
+        assert_eq!(policy.act(&[0.20]), Action::Hold);
+    }
+
+    #[test]
+    fn recorded_mean_turnover_guard_suppresses_small_delta() {
+        let policy = RecordedMeanActionPolicy::parse("0.80,0.82,-0.80", DEFAULT_INVENTORY_DEADZONE)
+            .unwrap()
+            .with_turnover_min_delta(0.10);
+        assert_eq!(policy.act(&[]), Action::Buy);
+        assert_eq!(policy.act(&[]), Action::Buy);
+        assert_eq!(policy.act(&[]), Action::Sell);
+    }
+
+    #[test]
+    fn recorded_mean_reset_state_clears_index_and_deadband() {
+        let policy = RecordedMeanActionPolicy::parse("0.30,0.20", DEFAULT_INVENTORY_DEADZONE)
+            .unwrap()
+            .with_turnover_min_delta(0.15);
+        assert_eq!(policy.act(&[]), Action::Buy);
+        assert_eq!(policy.act(&[]), Action::Buy);
+        policy.reset_state();
+        assert_eq!(policy.act(&[]), Action::Buy);
+        let replay = RecordedMeanActionPolicy::parse("0.20", DEFAULT_INVENTORY_DEADZONE)
+            .unwrap()
+            .with_turnover_min_delta(0.15);
+        replay.reset_state();
+        assert_eq!(replay.act(&[]), Action::Hold);
+    }
+
+    #[test]
+    fn checkpoint_or_hold_forwards_reset_state_to_recorded_mean() {
+        let policy =
+            CheckpointOrHoldPolicy::from_mean_actions_csv("0.30,0.20", DEFAULT_INVENTORY_DEADZONE)
+                .unwrap()
+                .with_turnover_min_delta(0.15);
+        assert_eq!(policy.act(&[]), Action::Buy);
+        assert_eq!(policy.act(&[]), Action::Buy);
+        policy.reset_state();
+        assert_eq!(policy.act(&[]), Action::Buy);
+    }
+
+    #[test]
+    fn default_turnover_min_delta_blocks_005_and_passes_shock() {
+        let mut guard = SignedTargetDeadband::new(DEFAULT_TURNOVER_MIN_DELTA);
+        assert_eq!(guard.filter(0.0), 0.0);
+        assert_eq!(guard.filter(0.05), 0.0);
+        guard.reset();
+        assert_eq!(guard.filter(0.0), 0.0);
+        assert_eq!(guard.filter(0.80), 0.80);
+        assert_eq!(guard.filter(-0.80), -0.80);
+    }
+
+    #[cfg(feature = "torch")]
+    #[test]
+    fn gaussian_liquid_checkpoint_carries_state_and_reset_clears_instant() {
+        use crate::ppo::RungLiquidGaussian;
+        use crate::train::{save_checkpoint, GaussianArchitecture, LATEST_CHECKPOINT};
+        use tch::{nn, Device};
+
+        let sim = crate::sim::MicrostructureConfig::default();
+        let obs_dim = sim.ladder_obs_dim();
+        let vs = nn::VarStore::new(Device::Cpu);
+        let _model = RungLiquidGaussian::new(
+            &vs,
+            obs_dim,
+            sim.rung_count as i64,
+            &crate::train::gaussian_wolf_config_for(GaussianArchitecture::LiquidRungs).ppo,
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "trolly_gym_gaussian_liquid_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        save_checkpoint(&vs, dir.join(LATEST_CHECKPOINT)).unwrap();
+
+        let policy =
+            GaussianCheckpointPolicy::from_latest_checkpoint_dir(&dir, DEFAULT_INVENTORY_DEADZONE)
+                .unwrap();
+        {
+            let guard = policy.state.lock().unwrap();
+            assert!(guard.0.is_some(), "liquid init_state should occupy hidden");
+            assert!(guard.1.is_none(), "wall-clock Instant starts empty");
+        }
+        let obs = vec![0.0; obs_dim as usize];
+        let _ = policy.act(&obs);
+        {
+            let guard = policy.state.lock().unwrap();
+            assert!(guard.0.is_some(), "hidden state carries after first act");
+            assert!(guard.1.is_some(), "Instant set after first act");
+        }
+        let _ = policy.act(&obs);
+        {
+            let guard = policy.state.lock().unwrap();
+            assert!(guard.0.is_some());
+            assert!(guard.1.is_some());
+        }
+        policy.reset_state();
+        {
+            let guard = policy.state.lock().unwrap();
+            assert!(
+                guard.0.is_some(),
+                "reset_state restores liquid init_state (Some)"
+            );
+            assert!(guard.1.is_none(), "reset_state clears wall-clock Instant");
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
