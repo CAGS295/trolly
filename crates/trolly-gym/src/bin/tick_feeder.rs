@@ -16,8 +16,10 @@
 use std::collections::BTreeMap;
 
 use trolly_gym::feeder::{
-    run_feed_once, seed_default_black_swan_slices, tag_slice, FeedConfig, FeedSource,
+    run_feed_once, seed_default_black_swan_slices, tag_live_held_out_benchmarks, tag_slice,
+    FeedConfig, FeedSource,
 };
+use trolly_gym::replay::{DEFAULT_LIVE_BENCH_CALM, DEFAULT_LIVE_BENCH_VOLATILE};
 use trolly_gym::ticks::{
     ensure_local_clickhouse, parse_tag_list, require_clickhouse_reachable, ReplaySlice,
 };
@@ -38,6 +40,7 @@ fn main() {
         "feed" => cmd_feed(&args[1..]),
         "seed-black-swan" | "seed" => cmd_seed(&args[1..]),
         "tag" => cmd_tag(&args[1..]),
+        "tag-live-benchmarks" | "tag-live-benches" => cmd_tag_live_benchmarks(&args[1..]),
         "slices" | "list-slices" => cmd_slices(&args[1..]),
         other => {
             eprintln!("unknown subcommand: {other}");
@@ -64,7 +67,8 @@ fn print_help() {
          feed [--source binance-spot-ws|binance-spot|binance-usdm|sim|black-swan]\n\
               [--symbols BTCUSDT,ETHUSDT,...] [--duration-secs 60] [--interval-ms 1000]\n\
               [--steps 128] [--tags t1,t2] [--weight 1.0] [--benchmark]\n\
-              [--notes text] [--no-auto-black-swan] [--binance-base-url url]\n\
+              [--notes text] [--no-auto-black-swan] [--auto-live-benchmarks]\n\
+              [--binance-base-url url]\n\
            Ingest ticks into trolly.ticks and register tagged/anomaly slices.\n\
          \n\
          seed-black-swan [--symbol SYNTHUSDT]\n\
@@ -75,6 +79,10 @@ fn print_help() {
              [--weight 3.0] [--benchmark] [--notes text] [--allow-empty]\n\
            Tag an existing ClickHouse tick window or session in trolly.replay_slices.\n\
          \n\
+         tag-live-benchmarks [--max-calm 1] [--max-volatile 1]\n\
+           Promote representative live Binance windows to held-out\n\
+           benchmark,live,calm / benchmark,live,volatile slices (idempotent).\n\
+         \n\
          slices [--symbol <SYM>] [--tags t1,t2] [--benchmark-only]\n\
            List tagged slices currently registered in trolly.replay_slices.\n\
          \n\
@@ -82,7 +90,8 @@ fn print_help() {
               TROLLY_FEED_DURATION_SECS TROLLY_FEED_INTERVAL_MS TROLLY_FEED_SIM_STEPS\n\
               TROLLY_FEED_TAGS TROLLY_FEED_AUTO_TAG_BLACK_SWAN\n\
               TROLLY_BLACK_SWAN_RETURN_BPS TROLLY_BLACK_SWAN_SPREAD_BPS\n\
-              TROLLY_BINANCE_REST_URL TROLLY_BINANCE_WS_URL"
+              TROLLY_BINANCE_REST_URL TROLLY_BINANCE_WS_URL\n\
+              TROLLY_AUTO_LIVE_BENCHMARKS TROLLY_LIVE_BENCH_CALM TROLLY_LIVE_BENCH_VOLATILE"
     );
 }
 
@@ -160,6 +169,7 @@ fn cmd_feed(args: &[String]) -> Result<(), String> {
             }
             "--benchmark" => cfg.is_benchmark = true,
             "--no-auto-black-swan" => cfg.auto_tag_black_swan = false,
+            "--auto-live-benchmarks" => cfg.auto_live_benchmarks = true,
             "--binance-base-url" => {
                 cfg.binance_base_url = Some(next_arg(args, &mut i, "--binance-base-url")?);
             }
@@ -178,13 +188,14 @@ fn cmd_feed(args: &[String]) -> Result<(), String> {
     let ch = ensure_local_clickhouse()?;
     let report = run_feed_once(&ch, &cfg)?;
     println!(
-        "feed: source={} ticks_inserted={} symbols={} per_symbol={:?} slices_registered={:?} auto_black_swan={:?} poll_errors={}",
+        "feed: source={} ticks_inserted={} symbols={} per_symbol={:?} slices_registered={:?} auto_black_swan={:?} live_benches={:?} poll_errors={}",
         report.source,
         report.ticks_inserted,
         report.per_symbol_counts.len(),
         report.per_symbol_counts,
         report.slices_registered,
         report.auto_tagged_black_swan,
+        report.live_benchmarks_promoted,
         report.poll_errors
     );
     Ok(())
@@ -286,6 +297,44 @@ fn cmd_tag(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_tag_live_benchmarks(args: &[String]) -> Result<(), String> {
+    let mut max_calm = DEFAULT_LIVE_BENCH_CALM;
+    let mut max_volatile = DEFAULT_LIVE_BENCH_VOLATILE;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--max-calm" => {
+                max_calm = next_arg(args, &mut i, "--max-calm")?
+                    .parse()
+                    .map_err(|e| format!("invalid --max-calm: {e}"))?;
+            }
+            "--max-volatile" => {
+                max_volatile = next_arg(args, &mut i, "--max-volatile")?
+                    .parse()
+                    .map_err(|e| format!("invalid --max-volatile: {e}"))?;
+            }
+            "-h" | "--help" => {
+                print_help();
+                return Ok(());
+            }
+            other => return Err(format!("unknown tag-live-benchmarks option: {other}")),
+        }
+        i += 1;
+    }
+    let ch = ensure_local_clickhouse()?;
+    let promoted = tag_live_held_out_benchmarks(&ch, max_calm, max_volatile)?;
+    if promoted.is_empty() {
+        println!("tag-live-benchmarks: no new live held-out benches (max_calm={max_calm} max_volatile={max_volatile})");
+    } else {
+        println!(
+            "tag-live-benchmarks: promoted {} slice(s) max_calm={max_calm} max_volatile={max_volatile}: {:?}",
+            promoted.len(),
+            promoted
+        );
+    }
+    Ok(())
+}
+
 fn cmd_slices(args: &[String]) -> Result<(), String> {
     let mut symbol: Option<String> = None;
     let mut tags: Vec<String> = Vec::new();
@@ -313,7 +362,9 @@ fn cmd_slices(args: &[String]) -> Result<(), String> {
         println!("no tagged slices matched");
         return Ok(());
     }
-    println!("slice_id\tsymbol\tbenchmark\tweight\ttags\tsession_id\tstart_ts_ms\tend_ts_ms\tnotes");
+    println!(
+        "slice_id\tsymbol\tbenchmark\tweight\ttags\tsession_id\tstart_ts_ms\tend_ts_ms\tnotes"
+    );
     for s in slices {
         println!(
             "{}\t{}\t{}\t{:.2}\t{}\t{}\t{}\t{}\t{}",

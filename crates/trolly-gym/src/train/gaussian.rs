@@ -12,7 +12,7 @@ use crate::ppo::{
     GaussianActorCritic, PpoConfig, RolloutBatch, RungLiquidGaussian, TemporalLiquidState,
     WolfPpoConfig,
 };
-use crate::replay::{SliceBenchmarkResult, TickSliceReplayBuffer};
+use crate::replay::{slice_bench_score, SliceBenchmarkResult, TickSliceReplayBuffer};
 use crate::sim::{
     clamp_inventory_target, run_episode_with_targets, run_tape_episode_with_targets,
     run_tape_episode_with_targets_and_dt, MicrostructureConfig, MicrostructureSim,
@@ -135,7 +135,11 @@ pub fn inventory_risk_penalty_bps(
     if risk_aversion <= 0.0 || !risk_aversion.is_finite() {
         return 0.0;
     }
-    let q = if inventory.is_finite() { inventory } else { 0.0 };
+    let q = if inventory.is_finite() {
+        inventory
+    } else {
+        0.0
+    };
     let risk_bps = vol_ema_bps.max(0.0).max(half_spread_bps.max(0.0) * 0.25);
     let quadratic = if risk_bps.is_finite() && risk_bps > 0.0 {
         risk_aversion * q * q * risk_bps
@@ -558,7 +562,10 @@ impl GaussianRolloutCollector {
         device: Device,
     ) -> GaussianSequenceBatch {
         let total = self.transitions.len();
-        assert!(total > 0, "GaussianRolloutCollector: no transitions collected");
+        assert!(
+            total > 0,
+            "GaussianRolloutCollector: no transitions collected"
+        );
 
         let obs_dim = self.transitions[0].observation.len();
         let mut episodes: Vec<&[ContinuousOnPolicyTransition]> = Vec::new();
@@ -663,7 +670,8 @@ impl GaussianRolloutCollector {
                 done: tr.done,
             })
             .collect();
-        let (returns, advantages) = compute_gae(&shims, bootstrap_value, self.gamma, self.gae_lambda);
+        let (returns, advantages) =
+            compute_gae(&shims, bootstrap_value, self.gamma, self.gae_lambda);
 
         let obs_dim = self.transitions[0].observation.len() as i64;
         let obs_flat: Vec<f32> = self
@@ -809,13 +817,11 @@ impl GaussianPpoTrainer {
         let t_len = batch.observations.size()[1];
         let mut total_loss = 0.0_f64;
         for _ in 0..self.config.ppo_epochs {
-            let (log_probs, entropy, mu, values) = self
-                .actor_critic
-                .evaluate_sequence_with_dt(
-                    &batch.observations,
-                    &batch.actions,
-                    Some(&batch.dts),
-                );
+            let (log_probs, entropy, mu, values) = self.actor_critic.evaluate_sequence_with_dt(
+                &batch.observations,
+                &batch.actions,
+                Some(&batch.dts),
+            );
 
             let ratio = ((&log_probs - &batch.old_log_probs) * &batch.mask).exp();
             let surr1 = &ratio * &adv;
@@ -1017,8 +1023,8 @@ impl GaussianWolfPpoTrainDriver {
         let (value_loss, entropy) =
             gaussian_sequence_diagnostics(&self.trainer.inner.actor_critic, &batch);
         let mask_sum = batch.mask.sum(Kind::Float).clamp_min(1.0);
-        let episode_return = ((&batch.returns * &batch.mask).sum(Kind::Float) / &mask_sum)
-            .double_value(&[]);
+        let episode_return =
+            ((&batch.returns * &batch.mask).sum(Kind::Float) / &mask_sum).double_value(&[]);
         let active_lr = self.trainer.active_lr();
         let policy_loss = self.trainer.policy_update_sequence(&batch, episode_return);
         TrainMetrics {
@@ -1050,8 +1056,8 @@ impl GaussianWolfPpoTrainDriver {
         let (value_loss, entropy) =
             gaussian_sequence_diagnostics(&self.trainer.inner.actor_critic, &batch);
         let mask_sum = batch.mask.sum(Kind::Float).clamp_min(1.0);
-        let episode_return = ((&batch.returns * &batch.mask).sum(Kind::Float) / &mask_sum)
-            .double_value(&[]);
+        let episode_return =
+            ((&batch.returns * &batch.mask).sum(Kind::Float) / &mask_sum).double_value(&[]);
         let active_lr = self.trainer.active_lr();
         let policy_loss = self.trainer.policy_update_sequence(&batch, episode_return);
         TrainMetrics {
@@ -1065,10 +1071,7 @@ impl GaussianWolfPpoTrainDriver {
     }
 }
 
-fn gaussian_sequence_diagnostics(
-    ac: &GaussianPolicy,
-    batch: &GaussianSequenceBatch,
-) -> (f64, f64) {
+fn gaussian_sequence_diagnostics(ac: &GaussianPolicy, batch: &GaussianSequenceBatch) -> (f64, f64) {
     let _g = tch::no_grad_guard();
     let (_, entropy, _, values) =
         ac.evaluate_sequence_with_dt(&batch.observations, &batch.actions, Some(&batch.dts));
@@ -1278,9 +1281,7 @@ impl GaussianMicrostructureTrainSession {
             } else {
                 let mut ep_cfg = sim_config.clone();
                 if ep_cfg.resample_episode_seeds {
-                    *rng_state = rng_state
-                        .wrapping_mul(6364136223846793005)
-                        .wrapping_add(1);
+                    *rng_state = rng_state.wrapping_mul(6364136223846793005).wrapping_add(1);
                     ep_cfg.seed = *rng_state;
                 }
                 MicrostructureSim::new(ep_cfg)
@@ -1386,7 +1387,8 @@ impl GaussianMicrostructureTrainSession {
         if !latest.exists() {
             return;
         }
-        std::fs::copy(&latest, checkpoint_dir.join(FINAL_CHECKPOINT)).expect("copy final checkpoint");
+        std::fs::copy(&latest, checkpoint_dir.join(FINAL_CHECKPOINT))
+            .expect("copy final checkpoint");
     }
 }
 
@@ -1456,6 +1458,7 @@ pub fn evaluate_gaussian_benchmarks(
         let mut hold_tape = slice.tape.clone();
         hold_tape.reset();
         let hold_stats = run_tape_episode_with_targets(config, hold_tape, |_, _| 0.0);
+        let excess = policy_stats.total_reward - hold_stats.total_reward;
         results.push(SliceBenchmarkResult {
             slice_id: slice.slice_id.clone(),
             symbol: slice.symbol.clone(),
@@ -1463,11 +1466,13 @@ pub fn evaluate_gaussian_benchmarks(
             ticks: slice.tape.len(),
             mean_action_reward: policy_stats.total_reward,
             hold_reward: hold_stats.total_reward,
-            excess_reward: policy_stats.total_reward - hold_stats.total_reward,
+            excess_reward: excess,
             mean_abs_inventory: policy_stats.mean_abs_inventory,
             mean_inventory: policy_stats.mean_inventory,
+            turnover: policy_stats.turnover,
             trades: policy_stats.trades,
             max_drawdown: policy_stats.max_drawdown,
+            bench_score: slice_bench_score(excess),
         });
     }
     results
@@ -1541,10 +1546,8 @@ mod tests {
             mid_noise: 0.1,
             ..Default::default()
         };
-        let dir = std::env::temp_dir().join(format!(
-            "trolly_gym_gaussian_smoke_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("trolly_gym_gaussian_smoke_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let config = GaussianMicrostructureTrainConfig {
             driver: GaussianTrainDriverConfig {
@@ -1612,10 +1615,8 @@ mod tests {
             mid_noise: 0.05,
             ..Default::default()
         };
-        let dir = std::env::temp_dir().join(format!(
-            "trolly_gym_gaussian_liquid_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("trolly_gym_gaussian_liquid_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let config = GaussianMicrostructureTrainConfig {
             driver: GaussianTrainDriverConfig {
@@ -1669,12 +1670,8 @@ mod tests {
                 100 + idx as u64,
             );
             buf.push(
-                TaggedTickSlice::new(
-                    format!("train-bs-{idx}"),
-                    "SYNTHUSDT",
-                    TickTape::new(rows),
-                )
-                .with_tags(["black-swan"]),
+                TaggedTickSlice::new(format!("train-bs-{idx}"), "SYNTHUSDT", TickTape::new(rows))
+                    .with_tags(["black-swan"]),
             );
         }
 
@@ -1708,7 +1705,10 @@ mod tests {
                 let (m, _) = session.train_step();
                 assert!(m.policy_loss.is_finite(), "{arch:?} non-finite loss");
                 assert!(m.value_loss.is_finite(), "{arch:?} non-finite value_loss");
-                assert_eq!(m.steps_collected, sim.episode_steps * cfg.episodes_per_update);
+                assert_eq!(
+                    m.steps_collected,
+                    sim.episode_steps * cfg.episodes_per_update
+                );
                 max_loss = max_loss.max(m.policy_loss.abs());
             }
             // Previously exploded to 50,000–178,000 with raw MSE + unnormalized advantages.
@@ -1793,10 +1793,8 @@ mod tests {
             rung_count: 4,
             ..Default::default()
         };
-        let dir = std::env::temp_dir().join(format!(
-            "trolly_gym_gaussian_best_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("trolly_gym_gaussian_best_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let cfg = GaussianMicrostructureTrainConfig {
             sim: sim.clone(),
@@ -1814,7 +1812,10 @@ mod tests {
         let probe_obs = Tensor::zeros(&[1, sim.ladder_obs_dim()], (Kind::Float, Device::Cpu));
         let action_before = {
             let _g = tch::no_grad_guard();
-            session.actor_critic().mean_action(&probe_obs).double_value(&[])
+            session
+                .actor_critic()
+                .mean_action(&probe_obs)
+                .double_value(&[])
         };
         session.save_best_checkpoint(&dir);
         assert!(dir.join(BEST_CHECKPOINT).exists());
@@ -1826,7 +1827,10 @@ mod tests {
         assert!(session.load_best_checkpoint(&dir).unwrap());
         let action_restored = {
             let _g = tch::no_grad_guard();
-            session.actor_critic().mean_action(&probe_obs).double_value(&[])
+            session
+                .actor_critic()
+                .mean_action(&probe_obs)
+                .double_value(&[])
         };
         assert!(
             (action_before - action_restored).abs() < 1e-6,
@@ -1876,9 +1880,7 @@ mod tests {
         let _g = tch::no_grad_guard();
         let (eval_lp, _, _, _) = ac.evaluate_sequence(&batch.observations, &batch.actions);
         let ratio = ((&eval_lp - &batch.old_log_probs) * &batch.mask).exp();
-        let max_err = ((&ratio - 1.0).abs() * &batch.mask)
-            .max()
-            .double_value(&[]);
+        let max_err = ((&ratio - 1.0).abs() * &batch.mask).max().double_value(&[]);
         assert!(
             max_err < 1e-4,
             "epoch-0 recurrent PPO ratio must be 1.0 across variable-length episodes, max_err={max_err}"
@@ -1900,7 +1902,9 @@ mod tests {
             42,
         );
         // Assign irregular real-world inter-tick intervals (100ms bursts .. 4s lulls).
-        let offsets_ms: [i64; 12] = [0, 150, 250, 1250, 1300, 5300, 5600, 6600, 6650, 9650, 10150, 11150];
+        let offsets_ms: [i64; 12] = [
+            0, 150, 250, 1250, 1300, 5300, 5600, 6600, 6650, 9650, 10150, 11150,
+        ];
         let base_ts = rows[0].ts_ms;
         for (row, off) in rows.iter_mut().zip(offsets_ms.iter()) {
             row.ts_ms = base_ts + *off;
@@ -1939,15 +1943,16 @@ mod tests {
         let batch = collector.into_sequence_batch_on(0.0, Device::Cpu);
         let dt_min = batch.dts.min().double_value(&[]);
         let dt_max = batch.dts.max().double_value(&[]);
-        assert!(dt_min < 0.2 && dt_max > 2.0, "expected irregular tape dts, got [{dt_min}, {dt_max}]");
+        assert!(
+            dt_min < 0.2 && dt_max > 2.0,
+            "expected irregular tape dts, got [{dt_min}, {dt_max}]"
+        );
 
         let _g = tch::no_grad_guard();
         let (eval_lp, _, _, _) =
             ac.evaluate_sequence_with_dt(&batch.observations, &batch.actions, Some(&batch.dts));
         let ratio = ((&eval_lp - &batch.old_log_probs) * &batch.mask).exp();
-        let max_err = ((&ratio - 1.0).abs() * &batch.mask)
-            .max()
-            .double_value(&[]);
+        let max_err = ((&ratio - 1.0).abs() * &batch.mask).max().double_value(&[]);
         assert!(
             max_err < 1e-4,
             "variable-dt rollout vs sequence PPO ratio must be 1.0, max_err={max_err}"
@@ -1966,7 +1971,9 @@ mod tests {
         assert!((delayed_cosine_lr_scale(0, 1000, 0.4, MIN_LR_SCALE) - 1.0).abs() < 1e-9);
         assert!((delayed_cosine_lr_scale(400, 1000, 0.4, MIN_LR_SCALE) - 1.0).abs() < 1e-9);
         assert!((delayed_cosine_lr_scale(700, 1000, 0.4, MIN_LR_SCALE) - 0.575).abs() < 1e-6);
-        assert!((delayed_cosine_lr_scale(1000, 1000, 0.4, MIN_LR_SCALE) - MIN_LR_SCALE).abs() < 1e-9);
+        assert!(
+            (delayed_cosine_lr_scale(1000, 1000, 0.4, MIN_LR_SCALE) - MIN_LR_SCALE).abs() < 1e-9
+        );
 
         let mlp = gaussian_wolf_config_for(GaussianArchitecture::Mlp);
         let liq = gaussian_wolf_config_for(GaussianArchitecture::LiquidRungs);
@@ -2003,9 +2010,7 @@ mod tests {
 
     #[test]
     fn reset_gaussian_checkpoint_env_accepts_truthy_values() {
-        let _lock = RESET_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _lock = RESET_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         {
             let _g = ResetEnvGuard::set("1");
             assert!(reset_gaussian_checkpoint_requested());
@@ -2030,9 +2035,7 @@ mod tests {
 
     #[test]
     fn resume_from_skips_latest_when_reset_env_set() {
-        let _lock = RESET_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _lock = RESET_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let sim = MicrostructureConfig {
             episode_steps: 8,
             rung_count: 4,
@@ -2075,7 +2078,10 @@ mod tests {
         {
             let _g = ResetEnvGuard::set("0");
             let resumed = GaussianMicrostructureTrainSession::resume_from(&dir, &cfg);
-            assert!(!resumed.started_fresh, "unset reset must load latest.safetensors");
+            assert!(
+                !resumed.started_fresh,
+                "unset reset must load latest.safetensors"
+            );
             assert!(
                 (mu_of(&resumed) - trained_mu).abs() < 1e-5,
                 "resume without reset must restore trained mu"
@@ -2084,7 +2090,10 @@ mod tests {
         {
             let _g = ResetEnvGuard::set("1");
             let fresh = GaussianMicrostructureTrainSession::resume_from(&dir, &cfg);
-            assert!(fresh.started_fresh, "reset env must skip latest.safetensors");
+            assert!(
+                fresh.started_fresh,
+                "reset env must skip latest.safetensors"
+            );
             assert!(
                 (mu_of(&fresh) - trained_mu).abs() > 1e-6,
                 "fresh session must not reuse the locked checkpoint mu ({trained_mu})"

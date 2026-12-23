@@ -27,6 +27,8 @@ pub const TAG_BENCHMARK: &str = "benchmark";
 pub const TAG_LIVE: &str = "live";
 pub const TAG_SIM: &str = "sim";
 pub const TAG_RECENT: &str = "recent";
+pub const TAG_CALM: &str = "calm";
+pub const TAG_VOLATILE: &str = "volatile";
 
 /// Normalize slice tags: trim, lowercase, drop empties, sort, deduplicate.
 pub fn normalize_tags<I, S>(tags: I) -> Vec<String>
@@ -178,7 +180,10 @@ impl ReplaySlice {
             ));
         }
         if !self.weight.is_finite() || self.weight <= 0.0 {
-            return Err(format!("weight must be positive and finite, got {}", self.weight));
+            return Err(format!(
+                "weight must be positive and finite, got {}",
+                self.weight
+            ));
         }
         Ok(())
     }
@@ -294,12 +299,22 @@ impl TickRow {
         let (bid, bid_qty) = depth
             .bids
             .first()
-            .map(|l| (l.price.parse::<f64>().unwrap_or(0.0), l.qty.parse::<f64>().unwrap_or(0.0)))
+            .map(|l| {
+                (
+                    l.price.parse::<f64>().unwrap_or(0.0),
+                    l.qty.parse::<f64>().unwrap_or(0.0),
+                )
+            })
             .unwrap_or((0.0, 0.0));
         let (ask, ask_qty) = depth
             .asks
             .first()
-            .map(|l| (l.price.parse::<f64>().unwrap_or(0.0), l.qty.parse::<f64>().unwrap_or(0.0)))
+            .map(|l| {
+                (
+                    l.price.parse::<f64>().unwrap_or(0.0),
+                    l.qty.parse::<f64>().unwrap_or(0.0),
+                )
+            })
             .unwrap_or((0.0, 0.0));
         let spread = if bid > 0.0 && ask > 0.0 {
             ask - bid
@@ -755,7 +770,9 @@ impl ClickHouseTicks {
             DEFAULT_SLICES_TABLE,
             sql_escape(slice_id)
         );
-        Ok(parse_slice_json_each_row(&self.query(&q)?)?.into_iter().next())
+        Ok(parse_slice_json_each_row(&self.query(&q)?)?
+            .into_iter()
+            .next())
     }
 
     pub fn query(&self, sql: &str) -> Result<String, String> {
@@ -904,13 +921,7 @@ pub fn ensure_local_clickhouse() -> Result<ClickHouseTicks, String> {
             .to_string()
     })?;
     let status = Command::new("docker")
-        .args([
-            "compose",
-            "-f",
-            &compose.display().to_string(),
-            "up",
-            "-d",
-        ])
+        .args(["compose", "-f", &compose.display().to_string(), "up", "-d"])
         .status()
         .map_err(|e| format!("docker compose: {e}"))?;
     if !status.success() {
@@ -983,7 +994,9 @@ mod tests {
         let low_row = TickRow::from_depth_event(&low_ev, "binance-spot", "live", "s", 1).unwrap();
         assert!((low_row.bid - 0.00001234).abs() < 1e-12);
         assert!((low_row.spread - 0.00000002).abs() < 1e-12);
-        let low_rt = TickRow::from_depth_event(&low_row.to_stream_event(), "binance-spot", "live", "s", 1).unwrap();
+        let low_rt =
+            TickRow::from_depth_event(&low_row.to_stream_event(), "binance-spot", "live", "s", 1)
+                .unwrap();
         assert!((low_rt.bid - 0.00001234).abs() < 1e-12);
 
         let hi_ev = StreamEvent::Depth(DepthUpdate {

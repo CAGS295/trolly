@@ -16,12 +16,16 @@ use serde::Deserialize;
 use trolly_strategy::{DepthUpdate, PriceLevel, StreamEvent};
 use trolly_stream::{EventHandler, Message, MonitorMultiplexor, VenueEndpoints};
 
+use crate::replay::{
+    promote_live_held_out_benchmarks, replay_slice_from_tagged, SliceSamplingPolicy,
+    TaggedTickSlice, TickSliceReplayBuffer, DEFAULT_LIVE_BENCH_CALM, DEFAULT_LIVE_BENCH_VOLATILE,
+};
 use crate::sim::{
     detect_black_swan_anomaly, generate_black_swan_ticks, ingest_sim_ticks, BlackSwanScenario,
     MicrostructureConfig,
 };
 use crate::ticks::{
-    normalize_tags, now_ts_ms, parse_tag_list, ClickHouseTicks, ReplaySlice, TickRow,
+    normalize_tags, now_ts_ms, parse_tag_list, ClickHouseTicks, ReplaySlice, TickRow, TickTape,
     TAG_BENCHMARK, TAG_BLACK_SWAN, TAG_LIVE, TAG_SIM,
 };
 
@@ -123,6 +127,10 @@ pub struct FeedConfig {
     pub black_swan_spread_bps: f64,
     pub binance_base_url: Option<String>,
     pub notes: String,
+    /// After a live feed, register windows and promote calm/volatile held-out benches.
+    pub auto_live_benchmarks: bool,
+    pub live_bench_max_calm: usize,
+    pub live_bench_max_volatile: usize,
 }
 
 impl Default for FeedConfig {
@@ -141,6 +149,9 @@ impl Default for FeedConfig {
             black_swan_spread_bps: 50.0,
             binance_base_url: None,
             notes: String::new(),
+            auto_live_benchmarks: false,
+            live_bench_max_calm: DEFAULT_LIVE_BENCH_CALM,
+            live_bench_max_volatile: DEFAULT_LIVE_BENCH_VOLATILE,
         }
     }
 }
@@ -208,6 +219,19 @@ impl FeedConfig {
                 }
             }
         }
+        if let Ok(raw) = std::env::var("TROLLY_AUTO_LIVE_BENCHMARKS") {
+            cfg.auto_live_benchmarks = raw.trim() == "1" || raw.eq_ignore_ascii_case("true");
+        }
+        if let Ok(raw) = std::env::var("TROLLY_LIVE_BENCH_CALM") {
+            if let Ok(v) = raw.trim().parse::<usize>() {
+                cfg.live_bench_max_calm = v;
+            }
+        }
+        if let Ok(raw) = std::env::var("TROLLY_LIVE_BENCH_VOLATILE") {
+            if let Ok(v) = raw.trim().parse::<usize>() {
+                cfg.live_bench_max_volatile = v;
+            }
+        }
         cfg
     }
 }
@@ -220,6 +244,7 @@ pub struct FeedReport {
     pub per_symbol_counts: BTreeMap<String, usize>,
     pub slices_registered: Vec<String>,
     pub auto_tagged_black_swan: Vec<String>,
+    pub live_benchmarks_promoted: Vec<String>,
     pub poll_errors: usize,
 }
 
@@ -735,10 +760,7 @@ pub fn run_feed_once(client: &ClickHouseTicks, config: &FeedConfig) -> Result<Fe
             let stamp = now_ts_ms();
             for sym in &symbols {
                 for (idx, scenario) in BlackSwanScenario::all().into_iter().enumerate() {
-                    let session_id = format!(
-                        "feed-black-swan-{}-{sym}-{stamp}",
-                        scenario.as_tag()
-                    );
+                    let session_id = format!("feed-black-swan-{}-{sym}-{stamp}", scenario.as_tag());
                     let rows = generate_black_swan_ticks(
                         scenario,
                         sym,
@@ -774,6 +796,14 @@ pub fn run_feed_once(client: &ClickHouseTicks, config: &FeedConfig) -> Result<Fe
         }
     }
 
+    if config.auto_live_benchmarks {
+        report.live_benchmarks_promoted = tag_live_held_out_benchmarks(
+            client,
+            config.live_bench_max_calm,
+            config.live_bench_max_volatile,
+        )?;
+    }
+
     Ok(report)
 }
 
@@ -802,7 +832,10 @@ fn register_post_feed_slices(
         None
     };
 
-    let should_register = !config.tags.is_empty() || config.is_benchmark || anomaly.is_some();
+    let should_register = !config.tags.is_empty()
+        || config.is_benchmark
+        || anomaly.is_some()
+        || config.auto_live_benchmarks;
     if !should_register {
         return Ok(());
     }
@@ -968,9 +1001,15 @@ pub fn seed_default_black_swan_slices(
         }
         let session_id = format!("seed-{}", spec.slice_id);
         let rows = match spec.scenario {
-            Some(scenario) => {
-                generate_black_swan_ticks(scenario, &sym, &session_id, spec.steps, 100.0, 0.5, spec.seed)
-            }
+            Some(scenario) => generate_black_swan_ticks(
+                scenario,
+                &sym,
+                &session_id,
+                spec.steps,
+                100.0,
+                0.5,
+                spec.seed,
+            ),
             None => {
                 let mut cfg = MicrostructureConfig::default();
                 cfg.symbol = sym.clone();
@@ -994,6 +1033,62 @@ pub fn seed_default_black_swan_slices(
     }
 
     Ok(report)
+}
+
+/// Load live ClickHouse slices into an in-memory buffer, promote representative
+/// calm/volatile held-out benches, and upsert matching [`ReplaySlice`] rows.
+///
+/// Unit tests should call [`promote_live_held_out_benchmarks`] on an in-memory
+/// buffer instead of this helper (no live ClickHouse required).
+pub fn tag_live_held_out_benchmarks(
+    client: &ClickHouseTicks,
+    max_calm: usize,
+    max_volatile: usize,
+) -> Result<Vec<String>, String> {
+    tag_live_held_out_benchmarks_with_extra(client, Vec::new(), max_calm, max_volatile)
+}
+
+/// Same as [`tag_live_held_out_benchmarks`], merging additional in-memory tapes
+/// (e.g. a just-fed live window) into the candidate pool before promoting.
+pub fn tag_live_held_out_benchmarks_with_extra(
+    client: &ClickHouseTicks,
+    extra: Vec<TaggedTickSlice>,
+    max_calm: usize,
+    max_volatile: usize,
+) -> Result<Vec<String>, String> {
+    client.ensure_schema()?;
+    let mut buf = TickSliceReplayBuffer::new(SliceSamplingPolicy::default());
+    for def in client.list_slices(None, &[], false)? {
+        let rows = match client.query_slice_ticks(&def, 8192) {
+            Ok(rows) => rows,
+            Err(_) => continue,
+        };
+        if rows.len() < 2 {
+            continue;
+        }
+        buf.push(
+            TaggedTickSlice::new(
+                def.slice_id.clone(),
+                def.symbol.clone(),
+                TickTape::new(rows),
+            )
+            .with_tags(def.tags.clone())
+            .with_weight(def.weight)
+            .with_benchmark(def.is_benchmark_slice())
+            .with_notes(def.notes.clone()),
+        );
+    }
+    for slice in extra {
+        buf.push(slice);
+    }
+    let promoted = promote_live_held_out_benchmarks(&mut buf, max_calm, max_volatile);
+    for id in &promoted {
+        let Some(slice) = buf.slices().iter().find(|s| s.slice_id == *id) else {
+            continue;
+        };
+        client.insert_slice(&replay_slice_from_tagged(slice))?;
+    }
+    Ok(promoted)
 }
 
 /// Tag a slice in ClickHouse, verifying that matching ticks exist unless `allow_empty`.
@@ -1048,7 +1143,10 @@ mod tests {
 
     #[test]
     fn feed_source_parses_aliases() {
-        assert_eq!(FeedSource::parse("binance-spot"), Some(FeedSource::BinanceSpot));
+        assert_eq!(
+            FeedSource::parse("binance-spot"),
+            Some(FeedSource::BinanceSpot)
+        );
         assert_eq!(
             FeedSource::parse("binance-spot-ws"),
             Some(FeedSource::BinanceSpotWs)
@@ -1062,13 +1160,15 @@ mod tests {
 
     #[test]
     fn parse_binance_book_ticker_and_multiplexor_route_multiple_pairs() {
-        let btc_msg = r#"{"u":101,"s":"BTCUSDT","b":"47850.10","B":"1.2","a":"47850.20","A":"0.8"}"#;
+        let btc_msg =
+            r#"{"u":101,"s":"BTCUSDT","b":"47850.10","B":"1.2","a":"47850.20","A":"0.8"}"#;
         let pepe_msg = r#"{"stream":"pepeusdt@bookTicker","data":{"u":202,"s":"PEPEUSDT","b":"0.00000354","B":"5000000","a":"0.00000355","A":"4000000"}}"#;
         let ack_msg = r#"{"result":null,"id":1}"#;
 
-        let btc = parse_binance_book_ticker_json(btc_msg, "binance-spot", "binance-spot-ws", "s1", 1)
-            .unwrap()
-            .expect("btc row");
+        let btc =
+            parse_binance_book_ticker_json(btc_msg, "binance-spot", "binance-spot-ws", "s1", 1)
+                .unwrap()
+                .expect("btc row");
         assert_eq!(btc.symbol, "BTCUSDT");
         assert!((btc.bid - 47850.10).abs() < 1e-9);
         assert!((btc.spread - 0.10).abs() < 1e-9);
@@ -1081,11 +1181,15 @@ mod tests {
         assert!((pepe.bid - 0.00000354).abs() < 1e-12);
         assert!((pepe.spread - 0.00000001).abs() < 1e-12);
 
-        assert!(
-            parse_binance_book_ticker_json(ack_msg, "binance-spot", "binance-spot-ws", "s3", 3)
-                .unwrap()
-                .is_none()
-        );
+        assert!(parse_binance_book_ticker_json(
+            ack_msg,
+            "binance-spot",
+            "binance-spot-ws",
+            "s3",
+            3
+        )
+        .unwrap()
+        .is_none());
 
         // Verify MonitorMultiplexor fans bookTicker frames to per-symbol handlers.
         let sink = Arc::new(Mutex::new(WsFeederSink {

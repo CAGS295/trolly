@@ -46,7 +46,9 @@ use trolly_gym::orchestrator::{
     BROAD_GOAL, CONTINUE_TRAINING_LOCALLY,
 };
 use trolly_gym::ppo::{ActorCriticArchitecture, PpoConfig, WolfPpoConfig};
-use trolly_gym::replay::{SliceBenchmarkResult, SliceSamplingPolicy, TaggedTickSlice, TickSliceReplayBuffer};
+use trolly_gym::replay::{
+    SliceBenchmarkResult, SliceSamplingPolicy, TaggedTickSlice, TickSliceReplayBuffer,
+};
 use trolly_gym::sim::MicrostructureConfig;
 use trolly_gym::ticks::{
     clickhouse_unreachable_error, ensure_local_clickhouse, require_clickhouse_reachable,
@@ -251,11 +253,18 @@ fn run_continue(spec: DeviceSpec, data_mode: TrainDataMode) -> Result<(), String
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(120);
-    println!("continue training locally ({budget}s data_mode={})", data_mode.as_str());
+    println!(
+        "continue training locally ({budget}s data_mode={})",
+        data_mode.as_str()
+    );
     train_window(spec, budget, data_mode)
 }
 
-fn run_once(hours: &WorkingHours, spec: DeviceSpec, data_mode: TrainDataMode) -> Result<(), String> {
+fn run_once(
+    hours: &WorkingHours,
+    spec: DeviceSpec,
+    data_mode: TrainDataMode,
+) -> Result<(), String> {
     let (weekday, minutes) = local_weekday_and_minutes().map_err(|e| e.to_string())?;
     let Some(remaining) = hours.remaining_secs(weekday, minutes) else {
         println!(
@@ -268,7 +277,11 @@ fn run_once(hours: &WorkingHours, spec: DeviceSpec, data_mode: TrainDataMode) ->
     train_window(spec, remaining, data_mode)
 }
 
-fn run_daemon(hours: &WorkingHours, spec: DeviceSpec, data_mode: TrainDataMode) -> Result<(), String> {
+fn run_daemon(
+    hours: &WorkingHours,
+    spec: DeviceSpec,
+    data_mode: TrainDataMode,
+) -> Result<(), String> {
     loop {
         let (weekday, minutes) = local_weekday_and_minutes().map_err(|e| e.to_string())?;
         if let Some(remaining) = hours.remaining_secs(weekday, minutes) {
@@ -299,10 +312,10 @@ fn prepare_data(data_mode: TrainDataMode) -> Result<PreparedTrainData, String> {
         TrainDataMode::Replay => {
             let cfg = ReplayLoadConfig::from_env();
             let prep = prepare_replay_training(&cfg)?;
-            let tags_json = serde_json::to_string(&prep.summary.tag_counts)
-                .unwrap_or_else(|_| "{}".into());
-            let symbols_json = serde_json::to_string(&prep.summary.symbol_counts)
-                .unwrap_or_else(|_| "{}".into());
+            let tags_json =
+                serde_json::to_string(&prep.summary.tag_counts).unwrap_or_else(|_| "{}".into());
+            let symbols_json =
+                serde_json::to_string(&prep.summary.symbol_counts).unwrap_or_else(|_| "{}".into());
             Ok(PreparedTrainData {
                 ticks_loaded: prep.summary.total_ticks,
                 slices_count: prep.summary.total_slices,
@@ -389,7 +402,11 @@ fn train_window(
     );
     println!(
         "replay: slices={} benchmarks={} total_ticks={} symbols={} tags={}",
-        prep.slices_count, prep.benchmarks_count, prep.ticks_loaded, prep.symbols_json, prep.tags_json
+        prep.slices_count,
+        prep.benchmarks_count,
+        prep.ticks_loaded,
+        prep.symbols_json,
+        prep.tags_json
     );
 
     let mut extras = vec![
@@ -858,10 +875,7 @@ fn train_microstructure(
         session.save_checkpoint(&out_dir, false);
         session.finalize_checkpoints(&out_dir);
         let eval = session.evaluate_mean_action(&[1000, 1001, 1002]);
-        last_eval = format!(
-            "{:.3}/{:.3}",
-            eval.mean_action_reward, eval.hold_reward
-        );
+        last_eval = format!("{:.3}/{:.3}", eval.mean_action_reward, eval.hold_reward);
         let best_bench_note = if best_bench_score.is_finite() {
             format!(" best_bench={best_bench_score:.1}")
         } else {
@@ -887,7 +901,7 @@ fn train_microstructure(
         let benchmarks = session.evaluate_benchmarks();
         for b in &benchmarks {
             println!(
-                "  benchmark arch={arch_name} slice={} tags=[{}] ticks={} mean_action={:.3} hold={:.3} excess={:.3} mean_|q|={:.3} mean_q={:.3} trades={} max_dd={:.3}",
+                "  benchmark arch={arch_name} slice={} tags=[{}] ticks={} mean_action={:.3} hold={:.3} excess={:.3} mean_|q|={:.3} mean_q={:.3} turnover={:.3} trades={} max_dd={:.3} bench_score={:.3}",
                 b.slice_id,
                 b.tags.join(","),
                 b.ticks,
@@ -896,8 +910,10 @@ fn train_microstructure(
                 b.excess_reward,
                 b.mean_abs_inventory,
                 b.mean_inventory,
+                b.turnover,
                 b.trades,
-                b.max_drawdown
+                b.max_drawdown,
+                b.bench_score
             );
         }
         if !benchmarks.is_empty() {
@@ -934,19 +950,48 @@ mod tests {
             excess_reward: excess,
             mean_abs_inventory: 0.5,
             mean_inventory: 0.0,
+            turnover: 0.0,
             trades: 10,
             max_drawdown: 10.0,
+            bench_score: trolly_gym::replay::slice_bench_score(excess),
         }
     }
 
     #[test]
     fn benchmark_validation_score_prefers_all_weather_over_one_sided_bang_bang() {
         assert!(benchmark_validation_score(&[]).is_none());
-        let hold = benchmark_validation_score(&[mk_bench(0.0), mk_bench(0.0), mk_bench(0.0), mk_bench(0.0)]).unwrap().0;
-        let one_sided_long = benchmark_validation_score(&[mk_bench(6.0), mk_bench(195.0), mk_bench(958.0), mk_bench(-675.0)]).unwrap().0;
-        let all_weather = benchmark_validation_score(&[mk_bench(5.0), mk_bench(0.0), mk_bench(400.0), mk_bench(350.0)]).unwrap().0;
+        let hold = benchmark_validation_score(&[
+            mk_bench(0.0),
+            mk_bench(0.0),
+            mk_bench(0.0),
+            mk_bench(0.0),
+        ])
+        .unwrap()
+        .0;
+        let one_sided_long = benchmark_validation_score(&[
+            mk_bench(6.0),
+            mk_bench(195.0),
+            mk_bench(958.0),
+            mk_bench(-675.0),
+        ])
+        .unwrap()
+        .0;
+        let all_weather = benchmark_validation_score(&[
+            mk_bench(5.0),
+            mk_bench(0.0),
+            mk_bench(400.0),
+            mk_bench(350.0),
+        ])
+        .unwrap()
+        .0;
         assert!((hold - 0.0).abs() < 1e-6);
-        assert!(one_sided_long < hold, "one-sided tail blowup must score below hold: {one_sided_long}");
-        assert!(all_weather > hold, "all-weather policy must beat hold: {all_weather}");
+        assert!(
+            one_sided_long < hold,
+            "one-sided tail blowup must score below hold: {one_sided_long}"
+        );
+        assert!(
+            all_weather > hold,
+            "all-weather policy must beat hold: {all_weather}"
+        );
     }
 }

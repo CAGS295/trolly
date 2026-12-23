@@ -13,7 +13,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::action::Action;
-use crate::ticks::{normalize_tags, TickTape, TAG_BENCHMARK};
+use crate::ticks::{
+    normalize_tags, ReplaySlice, TickTape, TAG_BENCHMARK, TAG_CALM, TAG_LIVE, TAG_SIM, TAG_VOLATILE,
+};
 
 /// One environment transition recorded for offline training.
 #[derive(Debug, Clone, PartialEq)]
@@ -276,13 +278,7 @@ impl ReplayBuffer {
     }
 
     /// Store a full transition from an observation window and action.
-    pub fn push_step(
-        &mut self,
-        observation: Vec<f32>,
-        action: Action,
-        reward: f32,
-        done: bool,
-    ) {
+    pub fn push_step(&mut self, observation: Vec<f32>, action: Action, reward: f32, done: bool) {
         self.push(Transition {
             observation,
             action,
@@ -374,17 +370,13 @@ pub fn sample_fresh(
 }
 
 fn next_unit(state: &mut u64) -> f32 {
-    *state = state
-        .wrapping_mul(6364136223846793005)
-        .wrapping_add(1);
+    *state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
     (*state >> 32) as f32 / u32::MAX as f32
 }
 
 /// Uniform `[0.0, 1.0)` draw from an LCG state (full 32-bit upper half).
 fn next_unit_f64(state: &mut u64) -> f64 {
-    *state = state
-        .wrapping_mul(6364136223846793005)
-        .wrapping_add(1);
+    *state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
     ((*state >> 32) as f64) / ((u32::MAX as f64) + 1.0)
 }
 
@@ -451,11 +443,7 @@ pub struct TaggedTickSlice {
 }
 
 impl TaggedTickSlice {
-    pub fn new(
-        slice_id: impl Into<String>,
-        symbol: impl Into<String>,
-        tape: TickTape,
-    ) -> Self {
+    pub fn new(slice_id: impl Into<String>, symbol: impl Into<String>, tape: TickTape) -> Self {
         Self {
             slice_id: slice_id.into(),
             symbol: symbol.into().trim().to_ascii_uppercase(),
@@ -588,12 +576,38 @@ pub struct SliceBenchmarkResult {
     pub hold_reward: f32,
     pub excess_reward: f32,
     pub mean_abs_inventory: f32,
-    /// Signed mean inventory (eval-only; omitted from serde so WP-235 schema stays stable).
-    #[serde(default, skip_serializing)]
+    /// Signed mean inventory (`mean_q`) persisted in `progress.json`.
+    #[serde(default)]
     pub mean_inventory: f32,
+    /// Inventory path length `sum(|Δq|)` over the eval episode.
+    #[serde(default)]
+    pub turnover: f32,
     pub trades: usize,
     pub max_drawdown: f32,
+    /// Per-slice composite: `excess + 0.5 * min(0, excess)`.
+    #[serde(default)]
+    pub bench_score: f32,
 }
+
+/// Per-slice composite used for held-out selection diagnostics.
+///
+/// Same shape as the run-level score, applied to one slice's excess reward:
+/// `excess_reward + 0.5 * min(0, excess_reward)`.
+pub fn slice_bench_score(excess_reward: f32) -> f32 {
+    if !excess_reward.is_finite() {
+        return 0.0;
+    }
+    excess_reward + 0.5 * excess_reward.min(0.0)
+}
+
+/// Preferred blue-chip symbols for calm live held-out benches.
+pub const LIVE_BENCH_CALM_SYMBOLS: &[&str] =
+    &["BTCUSDT", "ETHUSDT", "BTCUSDC", "BTCFDUSD", "ETHBTC"];
+
+/// Default number of calm live Binance slices to hold out.
+pub const DEFAULT_LIVE_BENCH_CALM: usize = 1;
+/// Default number of volatile / high-spread live Binance slices to hold out.
+pub const DEFAULT_LIVE_BENCH_VOLATILE: usize = 1;
 
 /// ClickHouse-fed, tag-aware replay buffer of tick slices.
 ///
@@ -640,7 +654,11 @@ impl TickSliceReplayBuffer {
             slice.tags.push(TAG_BENCHMARK.into());
             slice.tags = normalize_tags(&slice.tags);
         }
-        if let Some(existing) = self.slices.iter_mut().find(|s| s.slice_id == slice.slice_id) {
+        if let Some(existing) = self
+            .slices
+            .iter_mut()
+            .find(|s| s.slice_id == slice.slice_id)
+        {
             *existing = slice;
         } else {
             self.slices.push(slice);
@@ -815,6 +833,226 @@ impl TickSliceReplayBuffer {
     }
 }
 
+/// Build a ClickHouse [`ReplaySlice`] from an in-memory tagged tape (for upserts).
+pub fn replay_slice_from_tagged(slice: &TaggedTickSlice) -> ReplaySlice {
+    let start = slice.tape.rows.first().map(|r| r.ts_ms).unwrap_or(0);
+    let end = slice.tape.rows.last().map(|r| r.ts_ms).unwrap_or(0);
+    let session = slice
+        .tape
+        .rows
+        .first()
+        .map(|r| r.session_id.clone())
+        .unwrap_or_default();
+    ReplaySlice::new(slice.slice_id.clone(), slice.symbol.clone())
+        .with_session(session)
+        .with_window(start, end)
+        .with_tags(slice.tags.clone())
+        .with_weight(slice.weight)
+        .with_benchmark(slice.is_benchmark)
+        .with_notes(slice.notes.clone())
+}
+
+#[derive(Clone, Copy)]
+struct TapeRegimeScore {
+    mean_spread_bps: f64,
+    median_spread_bps: f64,
+    realized_move_bps: f64,
+}
+
+fn is_synth_usdt(symbol: &str) -> bool {
+    symbol.eq_ignore_ascii_case("SYNTHUSDT")
+}
+
+fn is_preferred_calm_symbol(symbol: &str) -> bool {
+    LIVE_BENCH_CALM_SYMBOLS
+        .iter()
+        .any(|s| symbol.eq_ignore_ascii_case(s))
+}
+
+fn is_stablecoin_pair(symbol: &str) -> bool {
+    const STABLES: [&str; 5] = ["USDT", "USDC", "FDUSD", "BUSD", "TUSD"];
+    let s = symbol.trim().to_ascii_uppercase();
+    for quote in STABLES {
+        if let Some(base) = s.strip_suffix(quote) {
+            if base.is_empty() {
+                return false;
+            }
+            return STABLES.iter().any(|b| *b == base);
+        }
+    }
+    false
+}
+
+fn score_live_tape(tape: &TickTape) -> TapeRegimeScore {
+    let mut spreads = Vec::new();
+    let mut energy = 0.0_f64;
+    let mut prev_mid: Option<f64> = None;
+    for row in &tape.rows {
+        if row.mid > 0.0 && row.mid.is_finite() {
+            let spr = if row.spread.is_finite() && row.spread >= 0.0 {
+                (row.spread / row.mid) * 10_000.0
+            } else {
+                0.0
+            };
+            spreads.push(spr);
+            if let Some(prev) = prev_mid {
+                if prev > 0.0 && prev.is_finite() {
+                    energy += ((row.mid - prev) / prev).abs() * 10_000.0;
+                }
+            }
+            prev_mid = Some(row.mid);
+        }
+    }
+    let mean_spread = if spreads.is_empty() {
+        f64::INFINITY
+    } else {
+        spreads.iter().sum::<f64>() / spreads.len() as f64
+    };
+    let median_spread = if spreads.is_empty() {
+        f64::INFINITY
+    } else {
+        let mut sorted = spreads;
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let mid = sorted.len() / 2;
+        if sorted.len() % 2 == 0 && mid > 0 {
+            (sorted[mid - 1] + sorted[mid]) / 2.0
+        } else {
+            sorted[mid]
+        }
+    };
+    TapeRegimeScore {
+        mean_spread_bps: mean_spread,
+        median_spread_bps: median_spread,
+        realized_move_bps: energy,
+    }
+}
+
+fn is_live_held_out_candidate(slice: &TaggedTickSlice) -> bool {
+    slice.has_tag(TAG_LIVE)
+        && !slice.has_tag(TAG_SIM)
+        && !is_synth_usdt(&slice.symbol)
+        && slice.tape.len() >= 2
+}
+
+fn promote_slice_as_live_bench(slice: &mut TaggedTickSlice, regime: &str) {
+    slice.is_benchmark = true;
+    slice.tags.push(TAG_BENCHMARK.into());
+    slice.tags.push(TAG_LIVE.into());
+    slice.tags.push(regime.into());
+    slice.tags = normalize_tags(&slice.tags);
+    if slice.notes.is_empty() {
+        slice.notes = format!("auto-promoted live {regime} held-out benchmark");
+    }
+}
+
+/// Promote representative live Binance tapes to held-out `benchmark,live,{calm|volatile}` slices.
+///
+/// Candidates must carry tag `live`, must not carry `sim`, and must not be synthetic
+/// `SYNTHUSDT` seed benches. Already-promoted live benches count toward `max_calm` /
+/// `max_volatile` so the call is idempotent. Returns newly promoted `slice_id`s.
+///
+/// Slices stay in the buffer: with `train_on_benchmarks=false` they drop out of
+/// [`TickSliceReplayBuffer::train_slices`].
+pub fn promote_live_held_out_benchmarks(
+    buf: &mut TickSliceReplayBuffer,
+    max_calm: usize,
+    max_volatile: usize,
+) -> Vec<String> {
+    let mut candidate_idx: Vec<usize> = (0..buf.slices.len())
+        .filter(|&i| is_live_held_out_candidate(&buf.slices[i]))
+        .collect();
+    candidate_idx.sort_by(|&a, &b| buf.slices[a].slice_id.cmp(&buf.slices[b].slice_id));
+
+    let mut used_calm = 0usize;
+    let mut used_vol = 0usize;
+    let mut reserved = std::collections::BTreeSet::new();
+    for &i in &candidate_idx {
+        let slice = &buf.slices[i];
+        let already_bench = slice.is_benchmark || slice.has_tag(TAG_BENCHMARK);
+        if !already_bench {
+            continue;
+        }
+        reserved.insert(i);
+        if slice.has_tag(TAG_CALM) {
+            used_calm = used_calm.saturating_add(1);
+        } else if slice.has_tag(TAG_VOLATILE) {
+            used_vol = used_vol.saturating_add(1);
+        }
+    }
+
+    let need_calm = max_calm.saturating_sub(used_calm);
+    let need_vol = max_volatile.saturating_sub(used_vol);
+    if need_calm == 0 && need_vol == 0 {
+        return Vec::new();
+    }
+
+    struct Cand {
+        idx: usize,
+        slice_id: String,
+        symbol: String,
+        score: TapeRegimeScore,
+    }
+    let available: Vec<Cand> = candidate_idx
+        .iter()
+        .copied()
+        .filter(|i| !reserved.contains(i))
+        .map(|idx| Cand {
+            idx,
+            slice_id: buf.slices[idx].slice_id.clone(),
+            symbol: buf.slices[idx].symbol.clone(),
+            score: score_live_tape(&buf.slices[idx].tape),
+        })
+        .collect();
+
+    let mut preferred: Vec<&Cand> = available
+        .iter()
+        .filter(|c| is_preferred_calm_symbol(&c.symbol))
+        .collect();
+    if preferred.is_empty() {
+        preferred = available
+            .iter()
+            .filter(|c| !is_stablecoin_pair(&c.symbol))
+            .collect();
+    }
+    preferred.sort_by(|a, b| {
+        a.score
+            .realized_move_bps
+            .total_cmp(&b.score.realized_move_bps)
+            .then(
+                a.score
+                    .median_spread_bps
+                    .total_cmp(&b.score.median_spread_bps),
+            )
+            .then(a.score.mean_spread_bps.total_cmp(&b.score.mean_spread_bps))
+            .then(a.slice_id.cmp(&b.slice_id))
+    });
+    let calm_picks: Vec<usize> = preferred.iter().take(need_calm).map(|c| c.idx).collect();
+    let calm_set: std::collections::BTreeSet<usize> = calm_picks.iter().copied().collect();
+
+    let mut vol_pool: Vec<&Cand> = available
+        .iter()
+        .filter(|c| !calm_set.contains(&c.idx) && !is_stablecoin_pair(&c.symbol))
+        .collect();
+    vol_pool.sort_by(|a, b| {
+        let va = a.score.realized_move_bps.max(a.score.mean_spread_bps);
+        let vb = b.score.realized_move_bps.max(b.score.mean_spread_bps);
+        vb.total_cmp(&va).then(a.slice_id.cmp(&b.slice_id))
+    });
+    let vol_picks: Vec<usize> = vol_pool.iter().take(need_vol).map(|c| c.idx).collect();
+
+    let mut promoted = Vec::new();
+    for idx in calm_picks {
+        promote_slice_as_live_bench(&mut buf.slices[idx], TAG_CALM);
+        promoted.push(buf.slices[idx].slice_id.clone());
+    }
+    for idx in vol_picks {
+        promote_slice_as_live_bench(&mut buf.slices[idx], TAG_VOLATILE);
+        promoted.push(buf.slices[idx].slice_id.clone());
+    }
+    promoted.sort();
+    promoted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -893,29 +1131,47 @@ mod tests {
             .iter()
             .filter(|t| t.observation == vec![1.0])
             .count();
-        assert!(newest > 32, "fresh samples should lean newest, got {newest}/64");
+        assert!(
+            newest > 32,
+            "fresh samples should lean newest, got {newest}/64"
+        );
     }
 
     fn make_dummy_tape(prefix: &str, count: usize, mid_base: f64) -> TickTape {
+        make_symbol_tape(prefix, "SYNTHUSDT", count, mid_base, 0.1, 1.0)
+    }
+
+    fn make_symbol_tape(
+        prefix: &str,
+        symbol: &str,
+        count: usize,
+        mid_base: f64,
+        mid_step: f64,
+        spread: f64,
+    ) -> TickTape {
         use crate::ticks::TickRow;
+        let half = spread / 2.0;
         let rows = (0..count)
-            .map(|i| TickRow {
-                ts_ms: 1_000 + (i as i64) * 1000,
-                venue: "sim".into(),
-                symbol: "SYNTHUSDT".into(),
-                event_kind: "depth".into(),
-                side: "book".into(),
-                price: mid_base + i as f64 * 0.1,
-                size: 2.0,
-                bid: mid_base + i as f64 * 0.1 - 0.5,
-                ask: mid_base + i as f64 * 0.1 + 0.5,
-                bid_qty: 1.0,
-                ask_qty: 1.0,
-                mid: mid_base + i as f64 * 0.1,
-                spread: 1.0,
-                update_id: i as u64,
-                source: "sim".into(),
-                session_id: prefix.into(),
+            .map(|i| {
+                let mid = mid_base + i as f64 * mid_step;
+                TickRow {
+                    ts_ms: 1_000 + (i as i64) * 1000,
+                    venue: "binance-spot".into(),
+                    symbol: symbol.into(),
+                    event_kind: "depth".into(),
+                    side: "book".into(),
+                    price: mid,
+                    size: 2.0,
+                    bid: mid - half,
+                    ask: mid + half,
+                    bid_qty: 1.0,
+                    ask_qty: 1.0,
+                    mid,
+                    spread,
+                    update_id: i as u64,
+                    source: "binance-spot".into(),
+                    session_id: prefix.into(),
+                }
             })
             .collect();
         TickTape::new(rows)
@@ -966,14 +1222,20 @@ mod tests {
         let mut bs_picks = 0usize;
         for _ in 0..200 {
             let (slice, window) = buf.sample_train_window(16, &mut rng).unwrap();
-            assert_ne!(slice.slice_id, "bench-bs", "held-out benchmark must not train");
+            assert_ne!(
+                slice.slice_id, "bench-bs",
+                "held-out benchmark must not train"
+            );
             assert_eq!(window.len(), 16);
             if slice.slice_id == "bs-1" {
                 bs_picks += 1;
             }
         }
         // Expected ~80% (4 / (4+1)) black-swan picks; assert clearly above 50%.
-        assert!(bs_picks > 130, "expected black-swan oversampling, got {bs_picks}/200");
+        assert!(
+            bs_picks > 130,
+            "expected black-swan oversampling, got {bs_picks}/200"
+        );
     }
 
     #[test]
@@ -1035,5 +1297,161 @@ mod tests {
             (70..=130).contains(&paxg_picks),
             "expected ~100/200 balanced PAXGUSDT picks, got {paxg_picks}/200"
         );
+    }
+
+    #[test]
+    fn promote_live_held_out_benchmarks_isolates_calm_and_volatile_from_train() {
+        let policy = SliceSamplingPolicy {
+            train_on_benchmarks: false,
+            ..Default::default()
+        };
+        let mut buf = TickSliceReplayBuffer::new(policy);
+        buf.push(
+            TaggedTickSlice::new(
+                "live-btc-calm",
+                "BTCUSDT",
+                make_symbol_tape("btc-calm", "BTCUSDT", 32, 50_000.0, 0.01, 0.5),
+            )
+            .with_tags([TAG_LIVE]),
+        );
+        buf.push(
+            TaggedTickSlice::new(
+                "live-pepe-jump",
+                "PEPEUSDT",
+                make_symbol_tape("pepe-jump", "PEPEUSDT", 32, 0.00001, 0.000005, 0.000004),
+            )
+            .with_tags([TAG_LIVE]),
+        );
+        buf.push(
+            TaggedTickSlice::new(
+                "bench-synth",
+                "SYNTHUSDT",
+                make_dummy_tape("bench", 32, 80.0),
+            )
+            .with_tags([TAG_BENCHMARK, TAG_SIM])
+            .with_benchmark(true),
+        );
+        buf.push(
+            TaggedTickSlice::new(
+                "live-sol-train",
+                "SOLUSDT",
+                make_symbol_tape("sol-train", "SOLUSDT", 32, 140.0, 0.05, 0.02),
+            )
+            .with_tags([TAG_LIVE]),
+        );
+
+        let promoted = promote_live_held_out_benchmarks(&mut buf, 1, 1);
+        assert_eq!(
+            promoted.len(),
+            2,
+            "expected one calm and one volatile promotion, got {promoted:?}"
+        );
+        assert!(promoted.contains(&"live-btc-calm".to_string()));
+        assert!(promoted.contains(&"live-pepe-jump".to_string()));
+
+        let again = promote_live_held_out_benchmarks(&mut buf, 1, 1);
+        assert!(
+            again.is_empty(),
+            "promotion must be idempotent, got {again:?}"
+        );
+
+        let bench_ids: Vec<&str> = buf
+            .benchmark_slices()
+            .iter()
+            .map(|s| s.slice_id.as_str())
+            .collect();
+        assert!(bench_ids.contains(&"bench-synth"));
+        assert!(bench_ids.contains(&"live-btc-calm"));
+        assert!(bench_ids.contains(&"live-pepe-jump"));
+        assert_eq!(buf.benchmark_slices().len(), 3);
+
+        let btc = buf
+            .slices()
+            .iter()
+            .find(|s| s.slice_id == "live-btc-calm")
+            .unwrap();
+        assert!(btc.is_benchmark);
+        assert!(btc.has_tag(TAG_BENCHMARK));
+        assert!(btc.has_tag(TAG_LIVE));
+        assert!(btc.has_tag(TAG_CALM));
+
+        let pepe = buf
+            .slices()
+            .iter()
+            .find(|s| s.slice_id == "live-pepe-jump")
+            .unwrap();
+        assert!(pepe.is_benchmark);
+        assert!(pepe.has_tag(TAG_VOLATILE));
+
+        let train_ids: Vec<&str> = buf
+            .train_slices()
+            .iter()
+            .map(|s| s.slice_id.as_str())
+            .collect();
+        assert!(train_ids.contains(&"live-sol-train"));
+        assert!(!train_ids.contains(&"live-btc-calm"));
+        assert!(!train_ids.contains(&"live-pepe-jump"));
+        assert!(!train_ids.contains(&"bench-synth"));
+
+        let mut rng = 99u64;
+        for _ in 0..80 {
+            let sampled = buf.sample_train(&mut rng).unwrap();
+            assert_ne!(sampled.slice_id, "live-btc-calm");
+            assert_ne!(sampled.slice_id, "live-pepe-jump");
+            assert_ne!(sampled.slice_id, "bench-synth");
+            assert_eq!(sampled.slice_id, "live-sol-train");
+        }
+    }
+
+    #[test]
+    fn promote_live_held_out_benchmarks_is_noop_without_live_slices() {
+        let mut buf = TickSliceReplayBuffer::new(SliceSamplingPolicy::default());
+        buf.push(
+            TaggedTickSlice::new(
+                "bench-synth",
+                "SYNTHUSDT",
+                make_dummy_tape("bench", 16, 80.0),
+            )
+            .with_tags([TAG_BENCHMARK, TAG_SIM])
+            .with_benchmark(true),
+        );
+        let promoted = promote_live_held_out_benchmarks(&mut buf, 1, 1);
+        assert!(promoted.is_empty());
+        assert_eq!(buf.benchmark_slices().len(), 1);
+        assert_eq!(buf.train_slices().len(), 0);
+    }
+
+    #[test]
+    fn slice_benchmark_result_serde_persists_mean_q_turnover_and_bench_score() {
+        let result = SliceBenchmarkResult {
+            slice_id: "live-btc-calm".into(),
+            symbol: "BTCUSDT".into(),
+            tags: vec!["benchmark".into(), "calm".into(), "live".into()],
+            ticks: 64,
+            mean_action_reward: 1.5,
+            hold_reward: 0.5,
+            excess_reward: 1.0,
+            mean_abs_inventory: 0.25,
+            mean_inventory: -0.42,
+            turnover: 2.5,
+            trades: 8,
+            max_drawdown: 3.0,
+            bench_score: slice_bench_score(1.0),
+        };
+        let json = serde_json::to_string(&result).expect("serialize");
+        assert!(
+            json.contains("mean_inventory"),
+            "signed mean_q must serialize: {json}"
+        );
+        assert!(json.contains("turnover"), "turnover must serialize: {json}");
+        assert!(
+            json.contains("bench_score"),
+            "bench_score must serialize: {json}"
+        );
+        let back: SliceBenchmarkResult = serde_json::from_str(&json).expect("deserialize");
+        assert!((back.mean_inventory + 0.42).abs() < 1e-6);
+        assert!((back.turnover - 2.5).abs() < 1e-6);
+        assert!((back.bench_score - 1.0).abs() < 1e-6);
+        assert!((slice_bench_score(-4.0) + 6.0).abs() < 1e-6);
     }
 }

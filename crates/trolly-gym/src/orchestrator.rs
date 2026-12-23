@@ -17,12 +17,10 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::replay::{
-    parse_tag_weights, ReplayBufferSummary, SliceSamplingPolicy, TaggedTickSlice,
-    TickSliceReplayBuffer,
+    parse_tag_weights, promote_live_held_out_benchmarks, ReplayBufferSummary, SliceSamplingPolicy,
+    TaggedTickSlice, TickSliceReplayBuffer, DEFAULT_LIVE_BENCH_CALM, DEFAULT_LIVE_BENCH_VOLATILE,
 };
-use crate::ticks::{
-    parse_tag_list, ClickHouseTicks, TickRow, TickTape, TAG_BENCHMARK, TAG_RECENT,
-};
+use crate::ticks::{parse_tag_list, ClickHouseTicks, TickRow, TickTape, TAG_BENCHMARK, TAG_RECENT};
 
 /// ISO weekday: Monday = 1 … Sunday = 7.
 pub type IsoWeekday = u8;
@@ -128,6 +126,12 @@ pub struct ReplayLoadConfig {
     pub policy: SliceSamplingPolicy,
     /// When `true`, seed baseline sim + black-swan slices if ClickHouse has no trainable ticks.
     pub allow_seed_if_empty: bool,
+    /// When `true` (default), auto-promote representative live Binance tapes to held-out benches.
+    pub auto_live_benchmarks: bool,
+    /// Max calm (tight-spread / low-move blue-chip) live benches to promote.
+    pub live_bench_max_calm: usize,
+    /// Max volatile (high-spread / high-move) live benches to promote.
+    pub live_bench_max_volatile: usize,
 }
 
 impl Default for ReplayLoadConfig {
@@ -144,6 +148,9 @@ impl Default for ReplayLoadConfig {
                 balance_by_symbol: true,
             },
             allow_seed_if_empty: false,
+            auto_live_benchmarks: true,
+            live_bench_max_calm: DEFAULT_LIVE_BENCH_CALM,
+            live_bench_max_volatile: DEFAULT_LIVE_BENCH_VOLATILE,
         }
     }
 }
@@ -180,16 +187,27 @@ impl ReplayLoadConfig {
             }
         }
         if let Ok(raw) = std::env::var("TROLLY_TRAIN_ON_BENCHMARKS") {
-            cfg.policy.train_on_benchmarks =
-                raw.trim() == "1" || raw.eq_ignore_ascii_case("true");
+            cfg.policy.train_on_benchmarks = raw.trim() == "1" || raw.eq_ignore_ascii_case("true");
         }
         if let Ok(raw) = std::env::var("TROLLY_REPLAY_BALANCE_BY_SYMBOL") {
             cfg.policy.balance_by_symbol =
                 !(raw.trim() == "0" || raw.eq_ignore_ascii_case("false"));
         }
         if let Ok(raw) = std::env::var("TROLLY_ALLOW_SEED_IF_EMPTY") {
-            cfg.allow_seed_if_empty =
-                raw.trim() == "1" || raw.eq_ignore_ascii_case("true");
+            cfg.allow_seed_if_empty = raw.trim() == "1" || raw.eq_ignore_ascii_case("true");
+        }
+        if let Ok(raw) = std::env::var("TROLLY_AUTO_LIVE_BENCHMARKS") {
+            cfg.auto_live_benchmarks = !(raw.trim() == "0" || raw.eq_ignore_ascii_case("false"));
+        }
+        if let Ok(raw) = std::env::var("TROLLY_LIVE_BENCH_CALM") {
+            if let Ok(v) = raw.trim().parse::<usize>() {
+                cfg.live_bench_max_calm = v;
+            }
+        }
+        if let Ok(raw) = std::env::var("TROLLY_LIVE_BENCH_VOLATILE") {
+            if let Ok(v) = raw.trim().parse::<usize>() {
+                cfg.live_bench_max_volatile = v;
+            }
         }
         cfg
     }
@@ -258,10 +276,7 @@ pub fn load_replay_buffer_from_clickhouse(
     let mut prep = load_replay_once(client, config)?;
     if prep.buffer.train_slices().is_empty() {
         if config.allow_seed_if_empty {
-            let sym = config
-                .symbol
-                .as_deref()
-                .unwrap_or("SYNTHUSDT");
+            let sym = config.symbol.as_deref().unwrap_or("SYNTHUSDT");
             let _ = crate::feeder::seed_default_black_swan_slices(client, sym)?;
             let mut sim_cfg = crate::sim::MicrostructureConfig::default();
             sim_cfg.symbol = sym.to_string();
@@ -298,11 +313,15 @@ fn load_replay_once(
         if rows.len() < 2 {
             continue;
         }
-        let slice = TaggedTickSlice::new(def.slice_id.clone(), def.symbol.clone(), TickTape::new(rows))
-            .with_tags(def.tags.clone())
-            .with_weight(def.weight)
-            .with_benchmark(def.is_benchmark_slice())
-            .with_notes(def.notes.clone());
+        let slice = TaggedTickSlice::new(
+            def.slice_id.clone(),
+            def.symbol.clone(),
+            TickTape::new(rows),
+        )
+        .with_tags(def.tags.clone())
+        .with_weight(def.weight)
+        .with_benchmark(def.is_benchmark_slice())
+        .with_notes(def.notes.clone());
         buffer.push(slice);
     }
 
@@ -330,10 +349,24 @@ fn load_replay_once(
         }
     }
 
+    let mut live_promoted = Vec::new();
+    if config.auto_live_benchmarks {
+        live_promoted = promote_live_held_out_benchmarks(
+            &mut buffer,
+            config.live_bench_max_calm,
+            config.live_bench_max_volatile,
+        );
+    }
+
     let summary = buffer.summary();
     let data_window = buffer.data_window_hash();
+    let live_note = if live_promoted.is_empty() {
+        String::new()
+    } else {
+        format!(" live_benches={live_promoted:?}")
+    };
     let note = format!(
-        "loaded {} slices (train={} benchmark={}) total_ticks={} symbols={} tags={:?}",
+        "loaded {} slices (train={} benchmark={}) total_ticks={} symbols={} tags={:?}{live_note}",
         summary.total_slices,
         summary.train_slices,
         summary.benchmark_slices,
@@ -1084,7 +1117,10 @@ mod tests {
     #[test]
     fn train_data_mode_parses_replay_and_legacy() {
         assert_eq!(TrainDataMode::parse("replay"), Some(TrainDataMode::Replay));
-        assert_eq!(TrainDataMode::parse("clickhouse"), Some(TrainDataMode::Replay));
+        assert_eq!(
+            TrainDataMode::parse("clickhouse"),
+            Some(TrainDataMode::Replay)
+        );
         assert_eq!(
             TrainDataMode::parse("legacy-sim"),
             Some(TrainDataMode::LegacySim)

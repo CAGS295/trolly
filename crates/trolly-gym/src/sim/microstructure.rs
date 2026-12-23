@@ -140,6 +140,8 @@ pub struct MicrostructureEvalStats {
     pub final_inventory: f32,
     /// Peak-to-trough drop in cumulative reward during the episode (`>= 0`).
     pub max_drawdown: f32,
+    /// Inventory path length `sum(|q_new - q_old|)` over steps (distinct from `trades`).
+    pub turnover: f32,
 }
 
 /// Fixed baseline policies for oracle / hold comparisons.
@@ -197,7 +199,9 @@ pub fn run_baseline_episode(
     seed: u64,
     policy: BaselinePolicy,
 ) -> MicrostructureEvalStats {
-    run_episode_with_actions(config, seed, |step, _obs| baseline_action(config, policy, step))
+    run_episode_with_actions(config, seed, |step, _obs| {
+        baseline_action(config, policy, step)
+    })
 }
 
 /// Run a full episode; `choose` receives `(step_index, stream observation)`.
@@ -220,14 +224,17 @@ where
     let mut cum_reward = 0.0_f32;
     let mut peak_reward = 0.0_f32;
     let mut max_drawdown = 0.0_f32;
+    let mut turnover = 0.0_f32;
 
     loop {
         let action = choose(step_idx, &obs);
         let old_q = sim.inventory();
         let result = sim.step(action);
-        if (sim.inventory() - old_q).abs() > 1e-6 {
+        let dq = (sim.inventory() - old_q).abs();
+        if dq > 1e-6 {
             trades += 1;
         }
+        turnover += dq;
         abs_q_sum += sim.inventory().abs();
         signed_q_sum += sim.inventory();
         cum_reward += result.reward;
@@ -238,7 +245,14 @@ where
         step_idx += 1;
         obs = result.observation.clone();
         if result.done {
-            return finish_eval_stats(&sim, trades, abs_q_sum, signed_q_sum, max_drawdown);
+            return finish_eval_stats(
+                &sim,
+                trades,
+                abs_q_sum,
+                signed_q_sum,
+                max_drawdown,
+                turnover,
+            );
         }
     }
 }
@@ -320,15 +334,18 @@ where
     let mut cum_reward = 0.0_f32;
     let mut peak_reward = 0.0_f32;
     let mut max_drawdown = 0.0_f32;
+    let mut turnover = 0.0_f32;
 
     loop {
         let ladder = sim.ladder_observation();
         let target = choose(step_idx, &ladder, sim.last_dt_secs());
         let old_q = sim.inventory();
         let result = sim.step_target(target);
-        if (sim.inventory() - old_q).abs() > 1e-6 {
+        let dq = (sim.inventory() - old_q).abs();
+        if dq > 1e-6 {
             trades += 1;
         }
+        turnover += dq;
         abs_q_sum += sim.inventory().abs();
         signed_q_sum += sim.inventory();
         cum_reward += result.reward;
@@ -339,7 +356,7 @@ where
         step_idx += 1;
         let _ = result.observation;
         if result.done {
-            return finish_eval_stats(sim, trades, abs_q_sum, signed_q_sum, max_drawdown);
+            return finish_eval_stats(sim, trades, abs_q_sum, signed_q_sum, max_drawdown, turnover);
         }
     }
 }
@@ -350,6 +367,7 @@ fn finish_eval_stats(
     abs_q_sum: f32,
     signed_q_sum: f32,
     max_drawdown: f32,
+    turnover: f32,
 ) -> MicrostructureEvalStats {
     let stats = sim.finish_episode();
     MicrostructureEvalStats {
@@ -369,6 +387,7 @@ fn finish_eval_stats(
         },
         final_inventory: sim.inventory(),
         max_drawdown,
+        turnover,
     }
 }
 
@@ -409,9 +428,7 @@ fn baseline_action(config: &MicrostructureConfig, policy: BaselinePolicy, step: 
         }
         BaselinePolicy::Random => {
             let mut state = config.seed.wrapping_add(step as u64 + 1);
-            state = state
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1);
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
             match state % 3 {
                 0 => Action::Hold,
                 1 => Action::Buy,
@@ -599,10 +616,7 @@ impl MicrostructureSim {
         let reward = self.inventory * return_bps - delta_cost;
         self.episode_reward += reward;
         self.step += 1;
-        let tape_done = self
-            .tape
-            .as_ref()
-            .is_some_and(|t| t.remaining() == 0);
+        let tape_done = self.tape.as_ref().is_some_and(|t| t.remaining() == 0);
         let done = self.step >= self.config.episode_steps || tape_done;
         StepResult {
             observation: self.observation(),
@@ -671,8 +685,7 @@ impl MicrostructureSim {
                 }
                 None => self.config.trade_cost,
             };
-            self.market_context
-                .update(mid, half_bps, bid_qty, ask_qty);
+            self.market_context.update(mid, half_bps, bid_qty, ask_qty);
             self.update_dt_from_ts(ts_ms);
             if let Some(frame) = frame {
                 self.window.push(frame);
@@ -713,8 +726,7 @@ impl MicrostructureSim {
                 }
                 None => self.config.trade_cost,
             };
-            self.market_context
-                .update(mid, half_bps, bid_qty, ask_qty);
+            self.market_context.update(mid, half_bps, bid_qty, ask_qty);
             self.update_dt_from_ts(ts_ms);
             if let Some(frame) = frame {
                 self.window.push(frame);
@@ -738,8 +750,8 @@ impl MicrostructureSim {
         let mut asks = Vec::with_capacity(spec.rung_count());
         let min_price = (self.mid.abs() * 1e-8).max(1e-12);
         for k in 0..spec.rung_count() {
-            let extra =
-                self.mid * (f64::from(spec.lambda) * f64::from(spec.rung_v(k)) / f64::from(BPS_SCALE));
+            let extra = self.mid
+                * (f64::from(spec.lambda) * f64::from(spec.rung_v(k)) / f64::from(BPS_SCALE));
             let bid = (self.mid - f64::from(self.config.half_spread) - extra).max(min_price);
             let ask = self.mid + f64::from(self.config.half_spread) + extra;
             bids.push(PriceLevel {
@@ -1078,7 +1090,11 @@ mod tests {
         };
         let stats = run_baseline_episode(&config, 2000, BaselinePolicy::Oracle);
         let expected = oracle_reward_estimate(&config);
-        assert!((stats.total_reward - expected).abs() < 0.05, "{} vs {expected}", stats.total_reward);
+        assert!(
+            (stats.total_reward - expected).abs() < 0.05,
+            "{} vs {expected}",
+            stats.total_reward
+        );
         assert_eq!(stats.trades, 1);
         let flat = config.trade_cost + 0.5 * config.lambda;
         assert!((expected - (12.8 - flat)).abs() < 1e-5);
@@ -1186,8 +1202,14 @@ mod tests {
             }
             0.0
         });
-        assert!(crash_fast < -0.3, "expected negative crash momentum, got {crash_fast}");
-        assert!(squeeze_fast > 0.3, "expected positive squeeze momentum, got {squeeze_fast}");
+        assert!(
+            crash_fast < -0.3,
+            "expected negative crash momentum, got {crash_fast}"
+        );
+        assert!(
+            squeeze_fast > 0.3,
+            "expected positive squeeze momentum, got {squeeze_fast}"
+        );
     }
 
     #[test]
@@ -1252,7 +1274,41 @@ mod tests {
         assert_eq!(stats.trades, 0);
         assert!(stats.mean_abs_inventory.abs() < 1e-6);
         assert!(stats.mean_inventory.abs() < 1e-6);
+        assert!(stats.turnover.abs() < 1e-6);
         assert!(stats.total_reward.abs() < 1e-6);
+    }
+
+    #[test]
+    fn tape_walk_zero_one_zero_records_turnover_and_signed_mean_inventory() {
+        let config = MicrostructureConfig {
+            episode_steps: 8,
+            mid_noise: 0.0,
+            mid_drift: 0.0,
+            lambda: 0.0,
+            trade_cost: 0.0,
+            resample_episode_seeds: false,
+            ..Default::default()
+        };
+        let rows = generate_resampled_tick_rows(&config, "turnover-walk", 1, 8);
+        assert!(rows.len() >= 2);
+        let stats =
+            run_tape_episode_with_targets(&config, TickTape::new(rows), |step, _| match step {
+                0 => 1.0,
+                1 => 0.0,
+                _ => 0.0,
+            });
+        assert!(
+            (stats.turnover - 2.0).abs() < 1e-4,
+            "0→1→0 walk must accumulate turnover ≈ 2, got {}",
+            stats.turnover
+        );
+        assert_eq!(stats.trades, 2);
+        assert!(
+            stats.mean_inventory.is_finite(),
+            "signed mean inventory must be finite, got {}",
+            stats.mean_inventory
+        );
+        assert!(stats.mean_inventory.abs() > 1e-6);
     }
 
     #[test]
@@ -1298,10 +1354,8 @@ mod tests {
         };
         let rows = generate_resampled_tick_rows(&config, "ladder-test", 3, 4);
         assert!(rows.len() >= 15);
-        let mids: std::collections::BTreeSet<i64> = rows
-            .iter()
-            .map(|r| (r.mid * 1e4).round() as i64)
-            .collect();
+        let mids: std::collections::BTreeSet<i64> =
+            rows.iter().map(|r| (r.mid * 1e4).round() as i64).collect();
         assert!(
             mids.len() > 2,
             "expected several mid values from resampled seeds, got {mids:?}"
@@ -1311,15 +1365,8 @@ mod tests {
     #[test]
     fn black_swan_generator_triggers_anomaly_detector() {
         for scenario in BlackSwanScenario::all() {
-            let rows = generate_black_swan_ticks(
-                scenario,
-                "SYNTHUSDT",
-                "bs-test",
-                64,
-                100.0,
-                0.5,
-                42,
-            );
+            let rows =
+                generate_black_swan_ticks(scenario, "SYNTHUSDT", "bs-test", 64, 100.0, 0.5, 42);
             assert_eq!(rows.len(), 65);
             let detected = detect_black_swan_anomaly(&rows, 300.0, 200.0)
                 .unwrap_or_else(|| panic!("scenario {:?} should trigger detector", scenario));
@@ -1346,7 +1393,10 @@ mod tests {
         }
         let mean = sum / 2000.0;
         assert!(mean.abs() < 0.08, "noise must be zero-mean, got {mean}");
-        assert!(min_v < -0.9 && max_v > 0.9, "noise must span [-1, 1], got [{min_v}, {max_v}]");
+        assert!(
+            min_v < -0.9 && max_v > 0.9,
+            "noise must span [-1, 1], got [{min_v}, {max_v}]"
+        );
 
         let crash = generate_black_swan_ticks(
             BlackSwanScenario::FlashCrash,
@@ -1391,9 +1441,14 @@ mod tests {
         );
         let config = MicrostructureConfig::default();
         // Holding long through a flash crash should incur positive max_drawdown.
-        let long_stats = run_tape_episode_with_targets(&config, TickTape::new(rows.clone()), |_, _| 1.0);
+        let long_stats =
+            run_tape_episode_with_targets(&config, TickTape::new(rows.clone()), |_, _| 1.0);
         let hold_stats = run_tape_episode_with_targets(&config, TickTape::new(rows), |_, _| 0.0);
-        assert!(long_stats.max_drawdown > 100.0, "expected bps drawdown on long in crash: {:?}", long_stats);
+        assert!(
+            long_stats.max_drawdown > 100.0,
+            "expected bps drawdown on long in crash: {:?}",
+            long_stats
+        );
         assert!(hold_stats.total_reward.abs() < 1e-5);
         assert!(hold_stats.max_drawdown.abs() < 1e-5);
     }
@@ -1437,7 +1492,11 @@ mod tests {
                 if step == 20 {
                     obs_low = ladder.to_vec();
                 }
-                if step < 15 { 0.6 } else { -0.4 }
+                if step < 15 {
+                    0.6
+                } else {
+                    -0.4
+                }
             },
         );
         let stats_mid = run_tape_episode_with_targets(
@@ -1447,7 +1506,11 @@ mod tests {
                 if step == 20 {
                     obs_mid = ladder.to_vec();
                 }
-                if step < 15 { 0.6 } else { -0.4 }
+                if step < 15 {
+                    0.6
+                } else {
+                    -0.4
+                }
             },
         );
         let stats_high = run_tape_episode_with_targets(
@@ -1457,14 +1520,24 @@ mod tests {
                 if step == 20 {
                     obs_high = ladder.to_vec();
                 }
-                if step < 15 { 0.6 } else { -0.4 }
+                if step < 15 {
+                    0.6
+                } else {
+                    -0.4
+                }
             },
         );
 
         assert!(!obs_mid.is_empty());
         for i in 0..obs_mid.len() {
-            assert!((obs_low[i] - obs_mid[i]).abs() < 1e-3, "low vs mid obs[{i}]");
-            assert!((obs_high[i] - obs_mid[i]).abs() < 1e-3, "high vs mid obs[{i}]");
+            assert!(
+                (obs_low[i] - obs_mid[i]).abs() < 1e-3,
+                "low vs mid obs[{i}]"
+            );
+            assert!(
+                (obs_high[i] - obs_mid[i]).abs() < 1e-3,
+                "high vs mid obs[{i}]"
+            );
         }
         assert!(
             (stats_low.total_reward - stats_mid.total_reward).abs() < 1e-2,
