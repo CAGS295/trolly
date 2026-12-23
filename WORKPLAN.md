@@ -3219,7 +3219,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 
 ### WP-235 — Live-Binance multi-regime held-out benchmarks & training diagnostics (`trolly-gym`)
 
-- status: in_progress
+- status: done
 - repos: trolly
 - depends_on: [WP-034]
 - scope: crates/trolly-gym/src/replay.rs, crates/trolly-gym/src/bin/gpu_train_orchestrator.rs, crates/trolly-gym/src/bin/tick_feeder.rs, crates/trolly-gym/src/train/gaussian.rs
@@ -3228,10 +3228,11 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - record per-slice `mean_q` (signed, to detect sign bias directly), `mean_abs_q`, turnover (`sum(|Δq|)`), and `bench_score` in `SliceBenchmarkResult` and `progress.json`
   - offline unit tests verify held-out live benchmark selection (`train_on_benchmarks=0` isolation), signed `mean_q` / turnover calculation, and `cargo test -p trolly-gym --features torch` passes
 - notes: Currently all 4 benchmarks are synthetic `SYNTHUSDT` tapes (`1.0s` fixed ticks). Adding held-out live Binance benchmarks tests real irregular `Δt`, live spread dynamics, and cross-symbol generalization directly.
+- worker/orchestrator (2026-12-23): `promote_live_held_out_benchmarks` auto-selects one calm blue-chip + one volatile live tape (`TROLLY_AUTO_LIVE_BENCHMARKS` default true). `SliceBenchmarkResult` now serializes `mean_inventory`, `turnover=sum(|Δq|)`, per-slice `bench_score`. Persistent CH tagging is opt-in (`tick_feeder tag-live-benchmarks` / `feed --auto-live-benchmarks`). Isolation tests: promoted live benches excluded from `train_slices` when `train_on_benchmarks=0`. Acceptance: `cargo +stable test -p trolly-gym --lib --locked` 120 pass (merged with WP-236).
 
 ### WP-236 — Temporal CfC `GaussianCheckpointPolicy` live/demo strategy loop & turnover guard
 
-- status: in_progress
+- status: done
 - repos: trolly
 - depends_on: [WP-036]
 - scope: crates/trolly-gym/src/policy.rs, crates/trolly-strategy/, src/policy_demo.rs, tests/
@@ -3240,6 +3241,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - add offline test covering recurrent state carry across ticks, `reset_state()` on reconnect/session boundary, and turnover guard suppression on small `|Δa|`
   - `cargo test --workspace` (and `cargo test -p trolly-gym --features torch` when libtorch present) passes
 - notes: Closes the final inference/execution seam between the improved temporal CfC checkpoint and guarded Binance demo execution. Shares `src/policy_demo.rs` with WP-234 — do not schedule in the same wave.
+- worker/orchestrator (2026-12-23): gym-free `SignedTargetDeadband` in `trolly-strategy` (DAG intact). `PolicyProvider::reset_state` forwarded by Gaussian/ONNX/recorded-mean; `DEFAULT_TURNOVER_MIN_DELTA=0.15` applied after `tanh(μ)` before quantize. Demo: `GAUSSIAN_TURNOVER_MIN_DELTA` / `TROLLY_TURNOVER_MIN_DELTA`; `reset_state` at session start and public-depth WS connect, not between TapeHop iterations. Acceptance: `cargo +stable test -p trolly-strategy --locked` 12 pass; `cargo +stable test --test policy_demo_runner --locked` 351 pass.
 
 ### WP-237 — Escape one-sided inventory basin (fresh start + calm flatten)
 
@@ -3383,9 +3385,8 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
 - vs_broad_goal: WP-237 (`dce9686`) broke the always-short lock and calmed `normal` (`-2.8 bps`, `mean_|q| = 0.036`), but quadrupling `risk_aversion` (`0.25 -> 1.0`) + adding `2.0 bps/tick` linear hold cost made `|q|=1` cost `~102 bps/tick` on shock vol (~5x shock drift), crushing shock `mean_|q|` to `0.035..0.047` (`bench_score = -260.9`). SIM Selector recovery (`P4-a2`) now landed: restored `risk_aversion = 0.25`, `black-swan:3.0`, `GAUSSIAN_MU_SMOOTH_COEF = 0.0`, dialed calm hold floor to `0.75 bps/tick` (still `1.0625 >= 1.0 bps/tick` at calm `|q|=1` while `< 4%` of shock drift), and switched to `delayed_cosine_lr_scale` (`alpha_lose = 2.5e-4` held flat for first `40% = 8,000` updates before cosine decay to `0.15x`).
 - stop_training_until: none — pop-os should sync `P4-a2`, rebuild release `gpu_train_orchestrator`, and run one fresh `gaussian_liquid` slice (`TROLLY_RESET_GAUSSIAN_CHECKPOINT=1`, then training-script-maintainer clears back to `0` and backfills `P4-a2` in `docs/training-sim.json`).
 - recommended_ready_work:
-  1. `WP-235` — Add held-out live Binance calm/volatile benchmarks + turnover diagnostics in `trolly-gym` (closes synthetic-only eval blind spot, SIM `P5`).
-  2. `WP-238` — Disjoint `benchmark-evolve` vs frozen `benchmark-holdout` evaluation split (depends on `WP-235`, SIM `P5`).
-  3. `WP-236` — Wire temporal CfC `GaussianCheckpointPolicy` (`reset_state` + wall-clock `Δt`) with calm turnover guard into `trolly-strategy` / demo runner.
+  1. `WP-238` — Disjoint `benchmark-evolve` vs frozen `benchmark-holdout` evaluation split (WP-235 landed; SIM `P5`).
+  2. Wait for pop-os `--once` to evaluate `P4-a2` (`b889f1f`); do not stack further reward/LR hacks until `docs/training-sim.json` backfills that attempt.
 - do_not_schedule: numbered `N`-th-continued-tape WPs on `src/policy_demo.rs`; cloud-hosted GPU training; matrix-only NES work ahead of microstructure policy quality; stacking compensating penalties on a regressed HEAD without checking `docs/training-sim.json`.
 - trainer_notes: `origin/trainer/metrics` (`scripts/read-train-metrics.sh`) + `docs/training-sim.json` are the primary live telemetry and memory sources; `training-script-maintainer` backfills `docs/training-sim.json` and updates this section after each run.
-- orchestrator_last_read: 2026-12-23 (`origin/trainer/metrics` still `20261222T172645Z` WP-237 / `P4-a1` `bench_score=-260.9` `SHOCK_PARALYSIS`; `P4-a2` pending next pop-os `--once`. Wave: WP-235 + WP-236; do not stack further reward hacks.)
+- orchestrator_last_read: 2026-12-23 (shipped WP-235 live held-out benches + WP-236 CfC turnover guard. `origin/trainer/metrics` still `20261222T172645Z` P4-a1 `bench_score=-260.9`; P4-a2 pending pop-os. Next ready: WP-238.)
