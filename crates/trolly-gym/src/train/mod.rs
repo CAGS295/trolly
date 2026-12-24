@@ -42,9 +42,9 @@ pub mod rollout;
 pub mod smoke;
 
 pub use checkpoint::{
-    load_checkpoint, load_checkpoint_if_exists, resolve_resume_checkpoint, save_checkpoint,
-    save_checkpoint_with_fingerprint, BEST_CHECKPOINT, FINAL_CHECKPOINT, FINAL_ROW_CHECKPOINT,
-    LATEST_CHECKPOINT, LATEST_OPPONENT_CHECKPOINT,
+    load_checkpoint, load_checkpoint_if_exists, resolve_inference_checkpoint,
+    resolve_resume_checkpoint, save_checkpoint, save_checkpoint_with_fingerprint, BEST_CHECKPOINT,
+    FINAL_CHECKPOINT, FINAL_ROW_CHECKPOINT, LATEST_CHECKPOINT, LATEST_OPPONENT_CHECKPOINT,
 };
 pub use driver::{TrainDriverConfig, TrainMetrics, WolfPpoTrainDriver};
 pub use rollout::{OnPolicyTransition, RolloutCollector, StepOutput, compute_gae};
