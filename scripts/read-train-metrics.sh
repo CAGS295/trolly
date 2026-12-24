@@ -88,8 +88,15 @@ if isinstance(bench, dict) and bench:
         min_ex = min(excess)
         max_ex = max(excess)
         score = mean_ex + 0.5 * min(0.0, min_ex)
+        ev_map = extra.get("evolve_bench_score") or {}
+        ho_map = extra.get("holdout_bench_score") or {}
+        split_note = ""
+        if arch in ev_map or arch in ho_map:
+            ev_s = f"{float(ev_map[arch]):.1f}" if arch in ev_map else "n/a"
+            ho_s = f"{float(ho_map[arch]):.1f}" if arch in ho_map else "n/a"
+            split_note = f" evolve_bench_score={ev_s} holdout_bench_score={ho_s}"
         lines.append(
-            f"bench_summary[{arch}]: score={score:.1f} mean_excess={mean_ex:.1f} "
+            f"bench_summary[{arch}]: score={score:.1f}{split_note} mean_excess={mean_ex:.1f} "
             f"min_excess={min_ex:.1f} (primary KPI; note hold=0.000 is q=0 Hold, not reward_stub)"
         )
         for row in valid:

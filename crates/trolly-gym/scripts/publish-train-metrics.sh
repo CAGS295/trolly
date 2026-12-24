@@ -104,6 +104,8 @@ try:
 except Exception:
     sys.exit(0)
 bench = p.get("benchmark_results") or {}
+ev_scores = p.get("evolve_bench_score") or {}
+ho_scores = p.get("holdout_bench_score") or {}
 parts = []
 for arch, rows in sorted(bench.items()):
     if not isinstance(rows, list) or not rows:
@@ -114,7 +116,12 @@ for arch, rows in sorted(bench.items()):
     mean_ex = sum(ex) / len(ex)
     min_ex = min(ex)
     score = mean_ex + 0.5 * min(0.0, min_ex)
-    parts.append(f"{arch}:{score:.1f}(min={min_ex:.1f})")
+    if arch in ev_scores or arch in ho_scores:
+        ev = f"{float(ev_scores[arch]):.1f}" if arch in ev_scores else "n/a"
+        ho = f"{float(ho_scores[arch]):.1f}" if arch in ho_scores else "n/a"
+        parts.append(f"{arch}:evolve={ev}/holdout={ho}(min={min_ex:.1f})")
+    else:
+        parts.append(f"{arch}:{score:.1f}(min={min_ex:.1f})")
 print(";".join(parts))
 PY
 )"

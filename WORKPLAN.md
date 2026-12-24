@@ -3261,7 +3261,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 
 ### WP-238 — Disjoint `benchmark-evolve` vs frozen `benchmark-holdout` evaluation split (SIM P5)
 
-- status: todo
+- status: done
 - repos: trolly
 - depends_on: [WP-235]
 - scope: crates/trolly-gym/src/replay.rs, crates/trolly-gym/src/bin/gpu_train_orchestrator.rs, crates/trolly-gym/scripts/publish-train-metrics.sh, scripts/read-train-metrics.sh
@@ -3271,10 +3271,11 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - offline unit tests prove zero slice-id overlap between train, `benchmark-evolve`, and `benchmark-holdout` partitions and deterministic split assignment
   - `cargo test -p trolly-gym` (and `--features torch` when libtorch present) passes
 - notes: Prevents `best.safetensors` checkpoint selection and outer-loop SIM edits from overfitting the 4 synthetic `SYNTHUSDT` tapes (`docs/training-sim.json` problem `P5`).
+- worker/orchestrator (2026-12-23): added `TAG_BENCHMARK_EVOLVE` / `TAG_BENCHMARK_HOLDOUT`, `partition_benchmarks_evolve_holdout` (with `DEFAULT_LIVE_BENCH_CALM/VOLATILE=2` so live calm+volatile split cleanly across evolve+holdout), `evolve_benchmark_slices` / `holdout_benchmark_slices`, checkpoint selection strictly on `evolve`, end-of-run frozen `holdout` eval, and `evolve_bench_score` / `holdout_bench_score` persistence in `progress.json`, `history.tsv`, and `scripts/read-train-metrics.sh`.
 
 ### WP-239 — SPO quadratic trust-region objective & KL early-stopping (`SIM P3`)
 
-- status: todo
+- status: done
 - repos: trolly
 - depends_on: [WP-238]
 - scope: crates/trolly-gym/src/train/gaussian.rs, crates/trolly-gym/src/ppo/config.rs, docs/training-sim.json
@@ -3284,6 +3285,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - offline unit tests prove: (1) SPO yields non-zero restoring gradient when `|r - 1| > eps` whereas PPO-Clip zeros it; (2) KL early-stop breaks out of the epoch loop when `approx_kl > target_kl`
   - pre-register a `verdict: "pending"` `P3` attempt in `docs/training-sim.json`; `cargo test -p trolly-gym` (and `--features torch` when libtorch present) passes
 - notes: First item in the SOTA RL research queue (`docs/rl-research-backlog.md`). Land ONLY when no prior ML attempt is still `verdict: "pending"` on `origin/trainer/metrics`.
+- worker/orchestrator (2026-12-23): added `PpoConfig::{use_spo, target_kl}`, `policy_surrogate_loss`, `approx_kl_from_log_ratio`, SPO + `target_kl=Some(0.015)` enabled on `gaussian_liquid_wolf_config`, `kl=` checkpoint logging, `TROLLY_RESET_GAUSSIAN_CHECKPOINT=0` in `train.env`, backfilled `P4-a2`, and pre-registered `P3-a2` in `docs/training-sim.json`.
 
 ### WP-240 — Symlog + Categorical `HL-Gauss` distributional critic (`SIM P2/P4`)
 

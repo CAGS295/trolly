@@ -24,6 +24,10 @@ pub const DEFAULT_SLICES_TABLE: &str = "replay_slices";
 /// Well-known slice tags for replay weighting and benchmark evaluation.
 pub const TAG_BLACK_SWAN: &str = "black-swan";
 pub const TAG_BENCHMARK: &str = "benchmark";
+/// Benchmark partition used for checkpoint selection (`best.safetensors`) and iterative SIM edits.
+pub const TAG_BENCHMARK_EVOLVE: &str = "benchmark-evolve";
+/// Frozen benchmark partition evaluated at run end ONLY (never used to select checkpoints).
+pub const TAG_BENCHMARK_HOLDOUT: &str = "benchmark-holdout";
 pub const TAG_LIVE: &str = "live";
 pub const TAG_SIM: &str = "sim";
 pub const TAG_RECENT: &str = "recent";

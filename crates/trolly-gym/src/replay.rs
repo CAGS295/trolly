@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::Action;
 use crate::ticks::{
-    normalize_tags, ReplaySlice, TickTape, TAG_BENCHMARK, TAG_CALM, TAG_LIVE, TAG_SIM, TAG_VOLATILE,
+    normalize_tags, ReplaySlice, TickTape, TAG_BENCHMARK, TAG_BENCHMARK_EVOLVE,
+    TAG_BENCHMARK_HOLDOUT, TAG_CALM, TAG_LIVE, TAG_SIM, TAG_VOLATILE,
 };
 
 /// One environment transition recorded for offline training.
@@ -604,10 +605,10 @@ pub fn slice_bench_score(excess_reward: f32) -> f32 {
 pub const LIVE_BENCH_CALM_SYMBOLS: &[&str] =
     &["BTCUSDT", "ETHUSDT", "BTCUSDC", "BTCFDUSD", "ETHBTC"];
 
-/// Default number of calm live Binance slices to hold out.
-pub const DEFAULT_LIVE_BENCH_CALM: usize = 1;
-/// Default number of volatile / high-spread live Binance slices to hold out.
-pub const DEFAULT_LIVE_BENCH_VOLATILE: usize = 1;
+/// Default number of calm live Binance slices to hold out (split across evolve + holdout).
+pub const DEFAULT_LIVE_BENCH_CALM: usize = 2;
+/// Default number of volatile / high-spread live Binance slices to hold out (split across evolve + holdout).
+pub const DEFAULT_LIVE_BENCH_VOLATILE: usize = 2;
 
 /// ClickHouse-fed, tag-aware replay buffer of tick slices.
 ///
@@ -667,6 +668,8 @@ impl TickSliceReplayBuffer {
 
     pub fn is_benchmark_slice(&self, slice: &TaggedTickSlice) -> bool {
         slice.is_benchmark
+            || slice.has_tag(TAG_BENCHMARK_EVOLVE)
+            || slice.has_tag(TAG_BENCHMARK_HOLDOUT)
             || (!self.policy.benchmark_tags.is_empty()
                 && slice.has_any_tag(&self.policy.benchmark_tags))
     }
@@ -694,6 +697,27 @@ impl TickSliceReplayBuffer {
         self.slices
             .iter()
             .filter(|s| self.is_benchmark_slice(s))
+            .collect()
+    }
+
+    /// Benchmark slices assigned to the `benchmark-evolve` partition (used for
+    /// checkpoint selection `best.safetensors` and iterative SIM edits).
+    ///
+    /// Strictly disjoint from [`Self::holdout_benchmark_slices`]. Any benchmark
+    /// slice not carrying `benchmark-holdout` belongs to `evolve`.
+    pub fn evolve_benchmark_slices(&self) -> Vec<&TaggedTickSlice> {
+        self.slices
+            .iter()
+            .filter(|s| self.is_benchmark_slice(s) && !s.has_tag(TAG_BENCHMARK_HOLDOUT))
+            .collect()
+    }
+
+    /// Frozen `benchmark-holdout` slices evaluated at run end ONLY (never used
+    /// to select `best.safetensors` or tune hyperparameters; arXiv:2611.18856 §3.1).
+    pub fn holdout_benchmark_slices(&self) -> Vec<&TaggedTickSlice> {
+        self.slices
+            .iter()
+            .filter(|s| self.is_benchmark_slice(s) && s.has_tag(TAG_BENCHMARK_HOLDOUT))
             .collect()
     }
 
@@ -1051,6 +1075,124 @@ pub fn promote_live_held_out_benchmarks(
     }
     promoted.sort();
     promoted
+}
+
+fn assign_benchmark_partition(slice: &mut TaggedTickSlice, holdout: bool) {
+    slice.is_benchmark = true;
+    slice
+        .tags
+        .retain(|t| !t.eq_ignore_ascii_case(TAG_BENCHMARK_EVOLVE) && !t.eq_ignore_ascii_case(TAG_BENCHMARK_HOLDOUT));
+    slice.tags.push(TAG_BENCHMARK.into());
+    slice.tags.push(if holdout {
+        TAG_BENCHMARK_HOLDOUT.into()
+    } else {
+        TAG_BENCHMARK_EVOLVE.into()
+    });
+    slice.tags = normalize_tags(&slice.tags);
+}
+
+fn synthetic_regime_key(slice: &TaggedTickSlice) -> &'static str {
+    if slice.has_tag("melt-up-squeeze") || slice.slice_id.contains("melt-up") {
+        "melt-up-squeeze"
+    } else if slice.has_tag("flash-crash") || slice.slice_id.contains("flash-crash") {
+        "flash-crash"
+    } else if slice.has_tag("liquidity-freeze") || slice.slice_id.contains("liquidity-freeze") {
+        "liquidity-freeze"
+    } else if slice.has_tag("normal") || slice.slice_id.contains("normal") {
+        "normal"
+    } else {
+        "sim-other"
+    }
+}
+
+/// Deterministically partition benchmark slices in `buf` into disjoint
+/// `benchmark-evolve` (used to select `best.safetensors`) and frozen
+/// `benchmark-holdout` (evaluated at run end ONLY, never for checkpoint
+/// selection; WP-238 / arXiv:2611.18856 §3.1).
+///
+/// Rules (idempotent & deterministic by `slice_id`):
+/// - Pre-tagged `benchmark-holdout` slices stay in holdout (takes precedence if
+///   both tags are present); pre-tagged `benchmark-evolve` slices stay in evolve.
+/// - Unassigned synthetic (`sim`) benchmarks keep one slice per canonical regime
+///   (`melt-up-squeeze`, `flash-crash`, `liquidity-freeze`, `normal`) in evolve;
+///   any extra synthetic benchmark slice goes to holdout.
+/// - Unassigned live (`live` & `!sim`) benchmarks are grouped by regime (`calm`,
+///   `volatile`, `other`): when a regime has `>= 2` slices, the first half goes
+///   to evolve and the remainder to holdout; when a regime has `1` slice, it goes
+///   to holdout so frozen live evaluation is always populated.
+///
+/// Returns `(evolve_slice_ids, holdout_slice_ids)` sorted lexicographically.
+pub fn partition_benchmarks_evolve_holdout(
+    buf: &mut TickSliceReplayBuffer,
+) -> (Vec<String>, Vec<String>) {
+    let mut bench_indices: Vec<usize> = (0..buf.slices.len())
+        .filter(|&i| buf.is_benchmark_slice(&buf.slices[i]))
+        .collect();
+    bench_indices.sort_by(|&a, &b| buf.slices[a].slice_id.cmp(&buf.slices[b].slice_id));
+
+    let mut seen_sim_evolve_regimes = std::collections::BTreeSet::new();
+    let mut unassigned_sim: Vec<usize> = Vec::new();
+    let mut unassigned_live: BTreeMap<&'static str, Vec<usize>> = BTreeMap::new();
+
+    for &idx in &bench_indices {
+        let s = &buf.slices[idx];
+        let has_holdout = s.has_tag(TAG_BENCHMARK_HOLDOUT);
+        let has_evolve = s.has_tag(TAG_BENCHMARK_EVOLVE);
+        if has_holdout {
+            assign_benchmark_partition(&mut buf.slices[idx], true);
+            continue;
+        }
+        if has_evolve {
+            if s.has_tag(TAG_SIM) || is_synth_usdt(&s.symbol) {
+                seen_sim_evolve_regimes.insert(synthetic_regime_key(s));
+            }
+            assign_benchmark_partition(&mut buf.slices[idx], false);
+            continue;
+        }
+        if s.has_tag(TAG_SIM) || is_synth_usdt(&s.symbol) {
+            unassigned_sim.push(idx);
+        } else {
+            let regime = if s.has_tag(TAG_CALM) {
+                "calm"
+            } else if s.has_tag(TAG_VOLATILE) {
+                "volatile"
+            } else {
+                "other"
+            };
+            unassigned_live.entry(regime).or_default().push(idx);
+        }
+    }
+
+    for idx in unassigned_sim {
+        let regime = synthetic_regime_key(&buf.slices[idx]);
+        let is_holdout = !seen_sim_evolve_regimes.insert(regime);
+        assign_benchmark_partition(&mut buf.slices[idx], is_holdout);
+    }
+
+    for (_regime, group) in unassigned_live {
+        if group.len() == 1 {
+            assign_benchmark_partition(&mut buf.slices[group[0]], true);
+        } else {
+            let evolve_count = group.len() / 2;
+            for (pos, idx) in group.into_iter().enumerate() {
+                assign_benchmark_partition(&mut buf.slices[idx], pos >= evolve_count);
+            }
+        }
+    }
+
+    let mut evolve_ids: Vec<String> = buf
+        .evolve_benchmark_slices()
+        .into_iter()
+        .map(|s| s.slice_id.clone())
+        .collect();
+    let mut holdout_ids: Vec<String> = buf
+        .holdout_benchmark_slices()
+        .into_iter()
+        .map(|s| s.slice_id.clone())
+        .collect();
+    evolve_ids.sort();
+    holdout_ids.sort();
+    (evolve_ids, holdout_ids)
 }
 
 #[cfg(test)]
@@ -1453,5 +1595,66 @@ mod tests {
         assert!((back.turnover - 2.5).abs() < 1e-6);
         assert!((back.bench_score - 1.0).abs() < 1e-6);
         assert!((slice_bench_score(-4.0) + 6.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn partition_benchmarks_evolve_holdout_is_disjoint_and_deterministic() {
+        let policy = SliceSamplingPolicy {
+            train_on_benchmarks: false,
+            ..Default::default()
+        };
+        let mut buf = TickSliceReplayBuffer::new(policy);
+
+        // Training live slice (must stay out of both evolve and holdout).
+        buf.push(
+            TaggedTickSlice::new("train-sol", "SOLUSDT", make_dummy_tape("train-sol", 16, 150.0))
+                .with_tags(["live"]),
+        );
+        // 4 canonical synthetic benchmarks + 1 extra synthetic shock benchmark.
+        for (id, tag) in [
+            ("bench-black-swan-melt-up-squeeze-SYNTHUSDT", "melt-up-squeeze"),
+            ("bench-black-swan-flash-crash-SYNTHUSDT", "flash-crash"),
+            ("bench-black-swan-liquidity-freeze-SYNTHUSDT", "liquidity-freeze"),
+            ("bench-normal-baseline-SYNTHUSDT", "normal"),
+            ("bench-black-swan-flash-crash-extra-SYNTHUSDT", "flash-crash"),
+        ] {
+            buf.push(
+                TaggedTickSlice::new(id, "SYNTHUSDT", make_dummy_tape(id, 16, 100.0))
+                    .with_tags(["benchmark", "sim", tag])
+                    .with_benchmark(true),
+            );
+        }
+        // 2 calm + 2 volatile live benchmarks.
+        for (id, sym, regime) in [
+            ("live-btc-calm-1", "BTCUSDT", "calm"),
+            ("live-eth-calm-2", "ETHUSDT", "calm"),
+            ("live-pepe-vol-1", "PEPEUSDT", "volatile"),
+            ("live-doge-vol-2", "DOGEUSDT", "volatile"),
+        ] {
+            buf.push(
+                TaggedTickSlice::new(id, sym, make_dummy_tape(id, 16, 100.0))
+                    .with_tags(["benchmark", "live", regime])
+                    .with_benchmark(true),
+            );
+        }
+
+        let (evolve1, holdout1) = partition_benchmarks_evolve_holdout(&mut buf);
+        let (evolve2, holdout2) = partition_benchmarks_evolve_holdout(&mut buf);
+        assert_eq!(evolve1, evolve2, "partitioning must be idempotent");
+        assert_eq!(holdout1, holdout2, "partitioning must be idempotent");
+
+        let train_set: std::collections::BTreeSet<_> =
+            buf.train_slices().iter().map(|s| s.slice_id.clone()).collect();
+        let evolve_set: std::collections::BTreeSet<_> = evolve1.iter().cloned().collect();
+        let holdout_set: std::collections::BTreeSet<_> = holdout1.iter().cloned().collect();
+
+        assert!(train_set.is_disjoint(&evolve_set), "train and evolve must not overlap");
+        assert!(train_set.is_disjoint(&holdout_set), "train and holdout must not overlap");
+        assert!(evolve_set.is_disjoint(&holdout_set), "evolve and holdout must not overlap");
+        assert_eq!(train_set.len(), 1);
+        assert_eq!(evolve_set.len(), 6, "4 canonical sim + 1 calm live + 1 volatile live");
+        assert_eq!(holdout_set.len(), 3, "1 extra sim + 1 calm live + 1 volatile live");
+        assert!(evolve_set.contains("bench-black-swan-melt-up-squeeze-SYNTHUSDT"));
+        assert!(holdout_set.contains("bench-black-swan-flash-crash-extra-SYNTHUSDT"));
     }
 }

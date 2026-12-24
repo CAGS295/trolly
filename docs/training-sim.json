@@ -250,6 +250,37 @@
             "Decaying LR from update 0 starved early saddle-escape momentum."
           ],
           "verdict": "revised_in_P4-a2"
+        },
+        {
+          "attempt_id": "P3-a2",
+          "date": "2026-12-23",
+          "git_head": "pending_commit",
+          "run_stamp": "pending_next_pop_os_run",
+          "what": "WP-239: Replace PPO-Clip with Simple Policy Optimization quadratic trust-region objective (L_SPO = -mean(r*A - (|A|/(2*eps))*(r-1)^2), arXiv:2401.16025v9) + per-epoch approx_kl early stopping (target_kl=0.015) for gaussian_liquid; resume from restored P4-a2 update-3,870 checkpoint (TROLLY_RESET_GAUSSIAN_CHECKPOINT=0). Evaluated under WP-238 disjoint benchmark-evolve vs frozen benchmark-holdout split.",
+          "rationale": "P4-a2 peaked at update 3,870 (-3.0 6-slice / +41.6 4-slice) then collapsed to -747.1 under lr=2.49e-4 because PPO-Clip zeros gradients past 1+-eps and runs all 4 epochs without a KL ceiling. SPO actively pulls out-of-band ratios back toward the trust region and KL early-stop aborts destructive BPTT epochs before basin collapse.",
+          "files": [
+            "crates/trolly-gym/src/ppo/config.rs",
+            "crates/trolly-gym/src/train/gaussian.rs",
+            "crates/trolly-gym/src/bin/gpu_train_orchestrator.rs",
+            "crates/trolly-gym/train.env"
+          ],
+          "provenance": {
+            "arch": "gaussian_liquid",
+            "data_mode": "replay",
+            "resumed_checkpoint": true,
+            "reset_checkpoint": false
+          },
+          "predicted": {
+            "post_peak_collapse": "absent (last checkpoint within 150 pts of peak bench_score; no POST_PEAK_COLLAPSE flag)",
+            "evolve_bench_score": "> 50 (target > +200 toward incumbent +342.7)",
+            "holdout_bench_score": ">= -10.0",
+            "approx_kl": "<= 0.020 on checkpoints",
+            "falsification_condition": "If POST_PEAK_COLLAPSE still triggers (>150 pt drop from peak), tighten target_kl to 0.008 or shorten TROLLY_LR_DECAY_UPDATES to 9000 before moving to WP-240."
+          },
+          "observed": null,
+          "fixed": [],
+          "missed": [],
+          "verdict": "pending"
         }
       ]
     },
@@ -309,8 +340,8 @@
         {
           "attempt_id": "P4-a2",
           "date": "2026-12-22",
-          "git_head": "b889f1f",
-          "run_stamp": "pending_next_pop_os_run",
+          "git_head": "75f27ca",
+          "run_stamp": "20261223T160043Z",
           "what": "Selector recovery toward incumbent db0f9a5 + minimal targeted fixes: restore DEFAULT_INVENTORY_RISK_AVERSION=0.25 and black-swan:3.0, dial linear calm floor to DEFAULT_INVENTORY_HOLD_COST_BPS=0.75 (calm |q|=1 still costs 1.0625 >= 1.0 bps/tick while taking <4% of shock drift), set GAUSSIAN_MU_SMOOTH_COEF=0.0, and use delayed_cosine_lr_scale (hold alpha_lose=2.5e-4 for first 40% = 8,000 updates, then cosine decay to 0.15x over 8,000..20,000). One-shot reset off the paralyzed 20261222T172645Z checkpoint.",
           "rationale": "Recover the proven db0f9a5 Merton shock-sizing regime (risk_aversion=0.25, black-swan:3.0, mu_smooth=0.0, high early LR) while retaining ONLY the two non-conflicting improvements validated by P1/P3/P4: (a) a gentle 0.75 bps/tick calm hold floor that breaks always-short without crushing shock q*, and (b) delayed cosine LR annealing after update 8,000 so saddle escape completes before settling.",
           "files": [
@@ -333,10 +364,30 @@
             "normal_mean_abs_q": "<= 0.25",
             "falsification_condition": "If shock mean_|q| remains < 0.15, lower DEFAULT_INVENTORY_HOLD_COST_BPS to 0.25; if ONE-SIDED_SIGN_LOCK recurs after 8,000 updates, inspect replay melt-up vs crash sampling balance instead of raising risk_aversion."
           },
-          "observed": null,
-          "fixed": [],
-          "missed": [],
-          "verdict": "pending"
+          "observed": {
+            "bench_score_6slice": -3.0,
+            "bench_score_4slice_synth": 41.6,
+            "mean_excess_6slice": 89.9,
+            "melt_up_excess": 797.4,
+            "flash_crash_excess": -67.5,
+            "freeze_excess": -185.9,
+            "normal_excess": -5.8,
+            "live_calm_ethbtc_excess": -2.5,
+            "live_volatile_nearusdt_excess": 3.7,
+            "shock_mean_abs_q": "0.756..0.876",
+            "normal_mean_abs_q": 0.287,
+            "peak_update": 3870,
+            "worst_post_peak": -747.1
+          },
+          "fixed": [
+            "Completely eliminated WP-237 shock paralysis (+257.9 pt recovery on 6-slice; +302.5 pt to +41.6 positive on 4-slice SYNTHUSDT; melt-up +797.4, live NEARUSDT +3.7).",
+            "Broke always-short sign lock (flash-crash mean_q=+0.288 with turnover=5.11)."
+          ],
+          "missed": [
+            "POST_PEAK_COLLAPSE after update 3,870 (-3.0 -> -747.1 @ upd=7,733) because 40% of 20k = 8,000 held lr=2.50e-4 past the peak under unguarded PPO-Clip (addressed in P3-a2 / WP-239).",
+            "Liquidity-freeze (-185.9) and flash-crash (-67.5) remained negative; normal baseline (-5.8, mean_|q|=0.287) slightly above -5.0 / 0.25 calm gate."
+          ],
+          "verdict": "improved"
         }
       ]
     },

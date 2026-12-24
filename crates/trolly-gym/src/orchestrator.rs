@@ -17,8 +17,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::replay::{
-    parse_tag_weights, promote_live_held_out_benchmarks, ReplayBufferSummary, SliceSamplingPolicy,
-    TaggedTickSlice, TickSliceReplayBuffer, DEFAULT_LIVE_BENCH_CALM, DEFAULT_LIVE_BENCH_VOLATILE,
+    parse_tag_weights, partition_benchmarks_evolve_holdout, promote_live_held_out_benchmarks,
+    ReplayBufferSummary, SliceSamplingPolicy, TaggedTickSlice, TickSliceReplayBuffer,
+    DEFAULT_LIVE_BENCH_CALM, DEFAULT_LIVE_BENCH_VOLATILE,
 };
 use crate::ticks::{parse_tag_list, ClickHouseTicks, TickRow, TickTape, TAG_BENCHMARK, TAG_RECENT};
 
@@ -357,6 +358,7 @@ fn load_replay_once(
             config.live_bench_max_volatile,
         );
     }
+    let (evolve_ids, holdout_ids) = partition_benchmarks_evolve_holdout(&mut buffer);
 
     let summary = buffer.summary();
     let data_window = buffer.data_window_hash();
@@ -365,8 +367,13 @@ fn load_replay_once(
     } else {
         format!(" live_benches={live_promoted:?}")
     };
+    let split_note = format!(
+        " evolve_benches={} holdout_benches={}",
+        evolve_ids.len(),
+        holdout_ids.len()
+    );
     let note = format!(
-        "loaded {} slices (train={} benchmark={}) total_ticks={} symbols={} tags={:?}{live_note}",
+        "loaded {} slices (train={} benchmark={}) total_ticks={} symbols={} tags={:?}{live_note}{split_note}",
         summary.total_slices,
         summary.train_slices,
         summary.benchmark_slices,

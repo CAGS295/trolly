@@ -60,17 +60,17 @@ pub use policy::{
     QuantizeInventoryPolicy, DEFAULT_INVENTORY_DEADZONE, DEFAULT_TURNOVER_MIN_DELTA,
 };
 pub use replay::{
-    parse_tag_weights, promote_live_held_out_benchmarks, replay_slice_from_tagged,
-    slice_bench_score, FeatureRingBuffer, OnPolicyRolloutBuffer, OnPolicyStep, ReplayBuffer,
-    ReplayBufferSummary, SliceBenchmarkResult, SliceSamplingPolicy, TaggedTickSlice,
-    TickSliceReplayBuffer, Trajectory, TrajectoryReplay, Transition, DEFAULT_LIVE_BENCH_CALM,
-    DEFAULT_LIVE_BENCH_VOLATILE, LIVE_BENCH_CALM_SYMBOLS,
+    parse_tag_weights, partition_benchmarks_evolve_holdout, promote_live_held_out_benchmarks,
+    replay_slice_from_tagged, slice_bench_score, FeatureRingBuffer, OnPolicyRolloutBuffer,
+    OnPolicyStep, ReplayBuffer, ReplayBufferSummary, SliceBenchmarkResult, SliceSamplingPolicy,
+    TaggedTickSlice, TickSliceReplayBuffer, Trajectory, TrajectoryReplay, Transition,
+    DEFAULT_LIVE_BENCH_CALM, DEFAULT_LIVE_BENCH_VOLATILE, LIVE_BENCH_CALM_SYMBOLS,
 };
 pub use ticks::{
     ensure_local_clickhouse, ingest_and_reload_sim, normalize_tags, parse_tag_list,
     require_clickhouse_reachable, ClickHouseTicks, ReplaySlice, TickRow, TickTape,
-    DEFAULT_CLICKHOUSE_URL, DEFAULT_SLICES_TABLE, TAG_BENCHMARK, TAG_BLACK_SWAN, TAG_CALM,
-    TAG_LIVE, TAG_RECENT, TAG_SIM, TAG_VOLATILE,
+    DEFAULT_CLICKHOUSE_URL, DEFAULT_SLICES_TABLE, TAG_BENCHMARK, TAG_BENCHMARK_EVOLVE,
+    TAG_BENCHMARK_HOLDOUT, TAG_BLACK_SWAN, TAG_CALM, TAG_LIVE, TAG_RECENT, TAG_SIM, TAG_VOLATILE,
 };
 
 /// Whether the crate was built with libtorch support.

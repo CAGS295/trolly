@@ -429,11 +429,22 @@ fn train_window(
                 extras.push(("matrix_last_nes_dist", last));
             }
             "microstructure" => {
-                let (last, bench_json) =
-                    train_microstructure(device, Duration::from_secs(slice), &prep)?;
-                extras.push(("microstructure_mean_action_vs_hold", last));
-                if !bench_json.is_empty() {
-                    extras.push(("benchmark_results", bench_json));
+                let out = train_microstructure(device, Duration::from_secs(slice), &prep)?;
+                extras.push(("microstructure_mean_action_vs_hold", out.last_eval));
+                if !out.bench_json.is_empty() {
+                    extras.push(("benchmark_results", out.bench_json));
+                }
+                if !out.evolve_bench_json.is_empty() {
+                    extras.push(("evolve_benchmark_results", out.evolve_bench_json));
+                }
+                if !out.holdout_bench_json.is_empty() {
+                    extras.push(("holdout_benchmark_results", out.holdout_bench_json));
+                }
+                if !out.evolve_scores_json.is_empty() {
+                    extras.push(("evolve_bench_score", out.evolve_scores_json));
+                }
+                if !out.holdout_scores_json.is_empty() {
+                    extras.push(("holdout_bench_score", out.holdout_scores_json));
                 }
             }
             other => return Err(format!("unknown TROLLY_TRAIN_JOBS entry: {other}")),
@@ -669,11 +680,20 @@ fn benchmark_validation_score(benchmarks: &[SliceBenchmarkResult]) -> Option<(f6
     Some((score, mean_excess, min_excess))
 }
 
+struct MicrostructureRunOutputs {
+    last_eval: String,
+    bench_json: String,
+    evolve_bench_json: String,
+    holdout_bench_json: String,
+    evolve_scores_json: String,
+    holdout_scores_json: String,
+}
+
 fn train_microstructure(
     device: tch::Device,
     duration: Duration,
     prep: &PreparedTrainData,
-) -> Result<(String, String), String> {
+) -> Result<MicrostructureRunOutputs, String> {
     let retired = checkpoint_root().join(RETIRED_UNIT_LOT_MICROSTRUCTURE);
     if retired.exists() {
         println!(
@@ -689,6 +709,10 @@ fn train_microstructure(
     let risk_aversion = inventory_risk_aversion_from_env();
     let mut last_eval = String::from("n/a");
     let mut all_benchmarks: BTreeMap<String, Vec<SliceBenchmarkResult>> = BTreeMap::new();
+    let mut all_evolve_benchmarks: BTreeMap<String, Vec<SliceBenchmarkResult>> = BTreeMap::new();
+    let mut all_holdout_benchmarks: BTreeMap<String, Vec<SliceBenchmarkResult>> = BTreeMap::new();
+    let mut evolve_scores: BTreeMap<String, f64> = BTreeMap::new();
+    let mut holdout_scores: BTreeMap<String, f64> = BTreeMap::new();
     for (architecture, arch_name) in archs {
         let out_dir = checkpoint_root().join("microstructure").join(arch_name);
         std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
@@ -760,7 +784,9 @@ fn train_microstructure(
                 win_updates = 0;
 
                 let eval = session.evaluate_mean_action(&[1000, 1001, 1002]);
-                let ckpt_benchmarks = session.evaluate_benchmarks();
+                // WP-238: select best.safetensors strictly on benchmark-evolve;
+                // never touch frozen benchmark-holdout during training.
+                let ckpt_benchmarks = session.evaluate_evolve_benchmarks();
                 let bench_summary = benchmark_validation_score(&ckpt_benchmarks);
 
                 let loss_improved = mean_loss + plateau.min_delta < best_loss;
@@ -800,9 +826,10 @@ fn train_microstructure(
                         stale_windows += 1;
                     }
                     println!(
-                        "  checkpoint updates={} lr={:.2e} loss={:.4} vloss={:.4} best_loss={:.4} stale={}/{} mean_action={:.3} hold={:.3} mean_|q|={:.3} mean_q={:.3}{} elapsed={:.1}s",
+                        "  checkpoint updates={} lr={:.2e} kl={:.4} loss={:.4} vloss={:.4} best_loss={:.4} stale={}/{} mean_action={:.3} hold={:.3} mean_|q|={:.3} mean_q={:.3}{} elapsed={:.1}s",
                         session.update_count,
                         last_lr,
+                        session.last_approx_kl(),
                         mean_loss,
                         mean_vloss,
                         best_loss,
@@ -831,9 +858,10 @@ fn train_microstructure(
                     }
                 } else {
                     println!(
-                        "  checkpoint updates={} lr={:.2e} loss={:.4} vloss={:.4} mean_action={:.3} hold={:.3} mean_|q|={:.3} mean_q={:.3}{} elapsed={:.1}s",
+                        "  checkpoint updates={} lr={:.2e} kl={:.4} loss={:.4} vloss={:.4} mean_action={:.3} hold={:.3} mean_|q|={:.3} mean_q={:.3}{} elapsed={:.1}s",
                         session.update_count,
                         last_lr,
+                        session.last_approx_kl(),
                         mean_loss,
                         mean_vloss,
                         eval.mean_action_reward,
@@ -846,8 +874,8 @@ fn train_microstructure(
                 }
             }
         }
-        // Check if the final weights beat our saved best checkpoint; otherwise restore best.safetensors.
-        let end_benchmarks = session.evaluate_benchmarks();
+        // Check if the final weights beat our saved best checkpoint on evolve; otherwise restore best.safetensors.
+        let end_benchmarks = session.evaluate_evolve_benchmarks();
         let end_score = benchmark_validation_score(&end_benchmarks);
         let final_is_new_best = match end_score {
             Some((score, _, _)) => !has_best_checkpoint || score >= best_bench_score,
@@ -898,26 +926,46 @@ fn train_microstructure(
             session.tag_sample_counts(),
             session.symbol_sample_counts()
         );
-        let benchmarks = session.evaluate_benchmarks();
-        for b in &benchmarks {
-            println!(
-                "  benchmark arch={arch_name} slice={} tags=[{}] ticks={} mean_action={:.3} hold={:.3} excess={:.3} mean_|q|={:.3} mean_q={:.3} turnover={:.3} trades={} max_dd={:.3} bench_score={:.3}",
-                b.slice_id,
-                b.tags.join(","),
-                b.ticks,
-                b.mean_action_reward,
-                b.hold_reward,
-                b.excess_reward,
-                b.mean_abs_inventory,
-                b.mean_inventory,
-                b.turnover,
-                b.trades,
-                b.max_drawdown,
-                b.bench_score
-            );
+        let evolve_benchmarks = session.evaluate_evolve_benchmarks();
+        let holdout_benchmarks = session.evaluate_holdout_benchmarks();
+        if let Some((sc, _, _)) = benchmark_validation_score(&evolve_benchmarks) {
+            evolve_scores.insert(arch_name.to_string(), sc);
         }
-        if !benchmarks.is_empty() {
-            all_benchmarks.insert(arch_name.to_string(), benchmarks);
+        if let Some((sc, _, _)) = benchmark_validation_score(&holdout_benchmarks) {
+            holdout_scores.insert(arch_name.to_string(), sc);
+        }
+        let mut combined = Vec::with_capacity(evolve_benchmarks.len() + holdout_benchmarks.len());
+        for (part, rows) in [
+            ("evolve", &evolve_benchmarks),
+            ("holdout", &holdout_benchmarks),
+        ] {
+            for b in rows {
+                println!(
+                    "  benchmark arch={arch_name} partition={part} slice={} tags=[{}] ticks={} mean_action={:.3} hold={:.3} excess={:.3} mean_|q|={:.3} mean_q={:.3} turnover={:.3} trades={} max_dd={:.3} bench_score={:.3}",
+                    b.slice_id,
+                    b.tags.join(","),
+                    b.ticks,
+                    b.mean_action_reward,
+                    b.hold_reward,
+                    b.excess_reward,
+                    b.mean_abs_inventory,
+                    b.mean_inventory,
+                    b.turnover,
+                    b.trades,
+                    b.max_drawdown,
+                    b.bench_score
+                );
+            }
+            combined.extend(rows.iter().cloned());
+        }
+        if !evolve_benchmarks.is_empty() {
+            all_evolve_benchmarks.insert(arch_name.to_string(), evolve_benchmarks);
+        }
+        if !holdout_benchmarks.is_empty() {
+            all_holdout_benchmarks.insert(arch_name.to_string(), holdout_benchmarks);
+        }
+        if !combined.is_empty() {
+            all_benchmarks.insert(arch_name.to_string(), combined);
         }
         if let Some(fp) = load_sidecar(&out_dir) {
             println!(
@@ -927,12 +975,28 @@ fn train_microstructure(
             );
         }
     }
-    let bench_json = if all_benchmarks.is_empty() {
-        String::new()
-    } else {
-        serde_json::to_string(&all_benchmarks).unwrap_or_default()
+    let to_json = |m: &BTreeMap<String, Vec<SliceBenchmarkResult>>| {
+        if m.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string(m).unwrap_or_default()
+        }
     };
-    Ok((last_eval, bench_json))
+    let scores_json = |m: &BTreeMap<String, f64>| {
+        if m.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string(m).unwrap_or_default()
+        }
+    };
+    Ok(MicrostructureRunOutputs {
+        last_eval,
+        bench_json: to_json(&all_benchmarks),
+        evolve_bench_json: to_json(&all_evolve_benchmarks),
+        holdout_bench_json: to_json(&all_holdout_benchmarks),
+        evolve_scores_json: scores_json(&evolve_scores),
+        holdout_scores_json: scores_json(&holdout_scores),
+    })
 }
 
 #[cfg(test)]

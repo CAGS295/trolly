@@ -174,13 +174,16 @@ pub fn gaussian_microstructure_wolf_config() -> WolfPpoConfig {
     }
 }
 
+/// Default per-epoch `approx_kl` early-stop threshold for temporal CfC SPO
+/// updates (`WP-239`, CleanRL / SpinningUp convention).
+pub const DEFAULT_GAUSSIAN_TARGET_KL: f64 = 0.015;
+
 /// Recurrent-tuned WoLF-PPO hyperparameters for the temporal CfC / LTC Gaussian
 /// policy (`gaussian_liquid`).
 ///
-/// Holds `alpha_lose = 2.5e-4`, `alpha_win = 6.25e-5` with `entropy_coef = 0.02`
-/// across the initial hold window (`LIQUID_LR_HOLD_FRACTION` of `lr_decay_updates`)
-/// for fast saddle escape, then cosine-decays to `0.15×` to prevent post-peak
-/// BPTT basin oscillation (SIM `P3`).
+/// Uses Simple Policy Optimization (`use_spo = true`, arXiv:2401.16025v9) plus
+/// per-epoch KL early-stopping (`target_kl = Some(0.015)`) to keep 128-step
+/// BPTT inside a smooth trust region and prevent `POST_PEAK_COLLAPSE` (SIM `P3`).
 pub fn gaussian_liquid_wolf_config() -> WolfPpoConfig {
     let alpha_lose = 2.5e-4;
     WolfPpoConfig {
@@ -192,6 +195,8 @@ pub fn gaussian_liquid_wolf_config() -> WolfPpoConfig {
             hidden_sizes: vec![64, 64],
             lr: alpha_lose,
             use_adam: true,
+            use_spo: true,
+            target_kl: Some(DEFAULT_GAUSSIAN_TARGET_KL),
             ..Default::default()
         },
         alpha_lose,
@@ -707,12 +712,54 @@ impl GaussianRolloutCollector {
     }
 }
 
-/// PPO trainer whose actor is a tanh-Gaussian MLP (same L^CLIP as discrete).
+/// Per-element policy surrogate **loss** (negated objective) for either:
+/// - **SPO** (`use_spo == true`, Xie et al. arXiv:2401.16025v9):
+///   `-(r * A - (|A| / (2 * eps)) * (r - 1)^2)` — smooth quadratic trust-region
+///   penalty whose gradient pulls ratios back toward `1 + sign(A) * eps` even
+///   when `|r - 1| > eps`.
+/// - **PPO-Clip** (`use_spo == false`): `-min(r * A, clip(r, 1-eps, 1+eps) * A)`.
+pub fn policy_surrogate_loss(
+    ratio: &Tensor,
+    adv: &Tensor,
+    clip_epsilon: f64,
+    use_spo: bool,
+) -> Tensor {
+    if use_spo {
+        let eps = clip_epsilon.max(1e-6);
+        let penalty = adv.abs() * (ratio - 1.0).square() / (2.0 * eps);
+        -(ratio * adv - penalty)
+    } else {
+        let surr1 = ratio * adv;
+        let surr2 = ratio.clamp(1.0 - clip_epsilon, 1.0 + clip_epsilon) * adv;
+        -surr1.min_other(&surr2)
+    }
+}
+
+/// Schulman unbiased KL estimator `E[(r - 1) - log(r)]` over valid entries.
+pub fn approx_kl_from_log_ratio(log_ratio: &Tensor, mask: Option<&Tensor>) -> f64 {
+    let _no_grad = tch::no_grad_guard();
+    let kl_elem = log_ratio.exp() - 1.0 - log_ratio;
+    let mean_kl = match mask {
+        Some(m) => {
+            let denom = m.sum(Kind::Float).clamp_min(1.0);
+            (&kl_elem * m).sum(Kind::Float) / denom
+        }
+        None => kl_elem.mean(Kind::Float),
+    };
+    f64::try_from(mean_kl).unwrap_or(0.0).max(0.0)
+}
+
+/// PPO/SPO trainer whose actor is a tanh-Gaussian MLP or Temporal CfC Liquid policy.
 pub struct GaussianPpoTrainer {
     pub vs: nn::VarStore,
     pub actor_critic: GaussianPolicy,
     pub config: PpoConfig,
     pub optimizer: nn::Optimizer,
+    /// Last epoch's `approx_kl` recorded during the most recent policy update.
+    pub last_approx_kl: f64,
+    /// Number of PPO/SPO epochs executed in the most recent policy update (may
+    /// be `< ppo_epochs` when KL early-stopping triggers).
+    pub last_epochs_run: usize,
 }
 
 impl GaussianPpoTrainer {
@@ -746,6 +793,8 @@ impl GaussianPpoTrainer {
             actor_critic,
             config,
             optimizer,
+            last_approx_kl: 0.0,
+            last_epochs_run: 0,
         }
     }
 
@@ -769,19 +818,28 @@ impl GaussianPpoTrainer {
         };
 
         let mut total_loss = 0.0_f64;
-        for _ in 0..self.config.ppo_epochs {
+        let mut epochs_run = 0usize;
+        let mut last_kl = 0.0_f64;
+        for epoch in 0..self.config.ppo_epochs {
             let (log_probs, entropy) = self
                 .actor_critic
                 .evaluate_actions(&batch.observations, &batch.actions);
+            let log_ratio = &log_probs - &batch.old_log_probs;
+            let kl = approx_kl_from_log_ratio(&log_ratio, None);
+            last_kl = kl;
+            if epoch > 0 {
+                if let Some(limit) = self.config.target_kl {
+                    if limit > 0.0 && kl > limit {
+                        break;
+                    }
+                }
+            }
             let (mu, _, values) = self.actor_critic.forward(&batch.observations);
 
-            let ratio = (&log_probs - &batch.old_log_probs).exp();
-            let surr1 = &ratio * &adv;
-            let surr2 = ratio.clamp(
-                1.0 - self.config.clip_epsilon,
-                1.0 + self.config.clip_epsilon,
-            ) * &adv;
-            let policy_loss = -surr1.min_other(&surr2).mean(Kind::Float);
+            let ratio = log_ratio.exp();
+            let policy_loss =
+                policy_surrogate_loss(&ratio, &adv, self.config.clip_epsilon, self.config.use_spo)
+                    .mean(Kind::Float);
             // Smooth L1 (Huber) critic loss keeps value gradients bounded during
             // extreme black-swan episodes instead of exploding like raw MSE.
             let value_loss = values.smooth_l1_loss(&batch.returns, tch::Reduction::Mean, 1.0);
@@ -794,11 +852,14 @@ impl GaussianPpoTrainer {
             self.optimizer
                 .backward_step_clip_norm(&loss, GAUSSIAN_MAX_GRAD_NORM);
             total_loss += f64::try_from(loss.detach()).unwrap_or(f64::NAN);
+            epochs_run += 1;
         }
-        total_loss / self.config.ppo_epochs as f64
+        self.last_approx_kl = last_kl;
+        self.last_epochs_run = epochs_run;
+        total_loss / epochs_run.max(1) as f64
     }
 
-    /// Single-pass masked episode-sequence PPO update (`[E, T_max]`), supporting
+    /// Single-pass masked episode-sequence PPO/SPO update (`[E, T_max]`), supporting
     /// exact full-episode BPTT for temporal CfC liquid policies and fast single-pass
     /// evaluation for MLP policies.
     pub fn policy_update_sequence(&mut self, batch: &GaussianSequenceBatch) -> f64 {
@@ -816,20 +877,30 @@ impl GaussianPpoTrainer {
 
         let t_len = batch.observations.size()[1];
         let mut total_loss = 0.0_f64;
-        for _ in 0..self.config.ppo_epochs {
+        let mut epochs_run = 0usize;
+        let mut last_kl = 0.0_f64;
+        for epoch in 0..self.config.ppo_epochs {
             let (log_probs, entropy, mu, values) = self.actor_critic.evaluate_sequence_with_dt(
                 &batch.observations,
                 &batch.actions,
                 Some(&batch.dts),
             );
 
-            let ratio = ((&log_probs - &batch.old_log_probs) * &batch.mask).exp();
-            let surr1 = &ratio * &adv;
-            let surr2 = ratio.clamp(
-                1.0 - self.config.clip_epsilon,
-                1.0 + self.config.clip_epsilon,
-            ) * &adv;
-            let policy_loss = -(surr1.min_other(&surr2) * &batch.mask).sum(Kind::Float) / &mask_sum;
+            let log_ratio = (&log_probs - &batch.old_log_probs) * &batch.mask;
+            let kl = approx_kl_from_log_ratio(&log_ratio, Some(&batch.mask));
+            last_kl = kl;
+            if epoch > 0 {
+                if let Some(limit) = self.config.target_kl {
+                    if limit > 0.0 && kl > limit {
+                        break;
+                    }
+                }
+            }
+
+            let ratio = log_ratio.exp();
+            let surr_loss =
+                policy_surrogate_loss(&ratio, &adv, self.config.clip_epsilon, self.config.use_spo);
+            let policy_loss = (surr_loss * &batch.mask).sum(Kind::Float) / &mask_sum;
 
             let v_err = values.smooth_l1_loss(&batch.returns, tch::Reduction::None, 1.0);
             let value_loss = (v_err * &batch.mask).sum(Kind::Float) / &mask_sum;
@@ -853,8 +924,11 @@ impl GaussianPpoTrainer {
             self.optimizer
                 .backward_step_clip_norm(&loss, GAUSSIAN_MAX_GRAD_NORM);
             total_loss += f64::try_from(loss.detach()).unwrap_or(f64::NAN);
+            epochs_run += 1;
         }
-        total_loss / self.config.ppo_epochs as f64
+        self.last_approx_kl = last_kl;
+        self.last_epochs_run = epochs_run;
+        total_loss / epochs_run.max(1) as f64
     }
 }
 
@@ -1321,6 +1395,11 @@ impl GaussianMicrostructureTrainSession {
         evaluate_gaussian_mean_action(self.actor_critic(), &self.sim_config, seeds)
     }
 
+    /// Last update's `approx_kl` from the underlying PPO/SPO trainer.
+    pub fn last_approx_kl(&self) -> f64 {
+        self.driver.trainer.inner.last_approx_kl
+    }
+
     /// Deterministic mean-action vs Hold eval across every tagged benchmark slice
     /// in the loaded ClickHouse replay buffer (including black-swan benchmarks).
     pub fn evaluate_benchmarks(&self) -> Vec<SliceBenchmarkResult> {
@@ -1328,6 +1407,32 @@ impl GaussianMicrostructureTrainSession {
             return Vec::new();
         };
         evaluate_gaussian_benchmarks(self.actor_critic(), &self.sim_config, buf)
+    }
+
+    /// Deterministic eval across ONLY the `benchmark-evolve` partition (used for
+    /// `best.safetensors` selection; never touches frozen `benchmark-holdout`).
+    pub fn evaluate_evolve_benchmarks(&self) -> Vec<SliceBenchmarkResult> {
+        let Some(buf) = &self.replay_buffer else {
+            return Vec::new();
+        };
+        evaluate_gaussian_benchmarks_for_slices(
+            self.actor_critic(),
+            &self.sim_config,
+            &buf.evolve_benchmark_slices(),
+        )
+    }
+
+    /// Deterministic eval across ONLY the frozen `benchmark-holdout` partition
+    /// (called at run end ONLY after `best.safetensors` is restored).
+    pub fn evaluate_holdout_benchmarks(&self) -> Vec<SliceBenchmarkResult> {
+        let Some(buf) = &self.replay_buffer else {
+            return Vec::new();
+        };
+        evaluate_gaussian_benchmarks_for_slices(
+            self.actor_critic(),
+            &self.sim_config,
+            &buf.holdout_benchmark_slices(),
+        )
     }
 
     pub fn save_checkpoint(&self, checkpoint_dir: &Path, save_numbered: bool) {
@@ -1437,9 +1542,19 @@ pub fn evaluate_gaussian_benchmarks(
     config: &MicrostructureConfig,
     buffer: &TickSliceReplayBuffer,
 ) -> Vec<SliceBenchmarkResult> {
+    evaluate_gaussian_benchmarks_for_slices(actor_critic, config, &buffer.benchmark_slices())
+}
+
+/// Deterministic mean-action (`tanh(μ)`) vs Hold (`a = 0`) across an explicit
+/// slice subset (e.g. `benchmark-evolve` vs frozen `benchmark-holdout`).
+pub fn evaluate_gaussian_benchmarks_for_slices(
+    actor_critic: &GaussianPolicy,
+    config: &MicrostructureConfig,
+    slices: &[&crate::replay::TaggedTickSlice],
+) -> Vec<SliceBenchmarkResult> {
     let obs_dim = config.ladder_obs_dim();
     let mut results = Vec::new();
-    for slice in buffer.benchmark_slices() {
+    for slice in slices {
         let mut policy_tape = slice.tape.clone();
         policy_tape.reset();
         let mut state = actor_critic.init_state(1);
@@ -2100,5 +2215,74 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spo_provides_restoring_gradient_outside_clip_band_where_ppo_zeros_it() {
+        let eps = 0.2;
+        let adv = Tensor::from_slice(&[1.0_f32]);
+
+        // Ratio r = 1.6 > 1 + eps = 1.2 with positive advantage A = +1.0.
+        let r_ppo = Tensor::from_slice(&[1.6_f32]).set_requires_grad(true);
+        let loss_ppo = policy_surrogate_loss(&r_ppo, &adv, eps, false).sum(Kind::Float);
+        loss_ppo.backward();
+        let g_ppo = f64::try_from(r_ppo.grad()).unwrap();
+        assert!(
+            g_ppo.abs() < 1e-6,
+            "PPO-Clip must zero gradient past 1+eps, got {g_ppo}"
+        );
+
+        let r_spo = Tensor::from_slice(&[1.6_f32]).set_requires_grad(true);
+        let loss_spo = policy_surrogate_loss(&r_spo, &adv, eps, true).sum(Kind::Float);
+        loss_spo.backward();
+        let g_spo = f64::try_from(r_spo.grad()).unwrap();
+        // d(-f_spo)/dr = -A + (|A|/eps)*(r - 1) = -1 + 5*0.6 = +2.0 > 0, so
+        // gradient descent decreases r back toward 1 + eps = 1.2.
+        assert!(
+            (g_spo - 2.0).abs() < 1e-4,
+            "SPO must push out-of-band ratio back toward 1+eps (expected +2.0, got {g_spo})"
+        );
+    }
+
+    #[test]
+    fn kl_early_stopping_aborts_remaining_epochs_when_target_kl_exceeded() {
+        let obs_dim = 6_i64;
+        let mut cfg = gaussian_liquid_wolf_config().ppo;
+        cfg.ppo_epochs = 4;
+        cfg.lr = 0.05; // Deliberately large step to jump KL on epoch 0
+        cfg.target_kl = Some(1e-6);
+        let mut trainer = GaussianPpoTrainer::new_on_device(
+            obs_dim,
+            cfg,
+            GaussianArchitecture::Mlp,
+            3,
+            Device::Cpu,
+        );
+
+        let n = 16_i64;
+        let obs = Tensor::randn(&[n, obs_dim], (Kind::Float, Device::Cpu));
+        let actions = Tensor::zeros(&[n], (Kind::Float, Device::Cpu));
+        let old_log_probs = {
+            let _g = tch::no_grad_guard();
+            trainer.actor_critic.evaluate_actions(&obs, &actions).0
+        };
+        let returns = Tensor::ones(&[n], (Kind::Float, Device::Cpu));
+        let advantages = Tensor::randn(&[n], (Kind::Float, Device::Cpu));
+        let batch = RolloutBatch {
+            observations: obs,
+            actions,
+            old_log_probs,
+            returns,
+            advantages,
+        };
+
+        let loss = trainer.policy_update(&batch);
+        assert!(loss.is_finite());
+        assert_eq!(
+            trainer.last_epochs_run, 1,
+            "KL early-stop must abort after epoch 0 once approx_kl ({}) > target_kl",
+            trainer.last_approx_kl
+        );
+        assert!(trainer.last_approx_kl > 1e-6);
     }
 }

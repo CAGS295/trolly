@@ -46,6 +46,12 @@ pub struct PpoConfig {
     pub lr: f64,
     /// Use Adam optimizer when true; SGD is the default.
     pub use_adam: bool,
+    /// Use Simple Policy Optimization (SPO, arXiv:2401.16025v9) quadratic
+    /// trust-region surrogate `r*A - (|A|/(2*eps))*(r-1)^2` instead of PPO-Clip.
+    pub use_spo: bool,
+    /// Optional per-epoch `approx_kl` early-stop ceiling (e.g. `Some(0.015)`).
+    /// When exceeded after epoch 0, remaining PPO epochs abort cleanly.
+    pub target_kl: Option<f64>,
 }
 
 impl Default for PpoConfig {
@@ -60,6 +66,8 @@ impl Default for PpoConfig {
             liquid_steps: 4,
             lr: 0.01,
             use_adam: false,
+            use_spo: false,
+            target_kl: None,
         }
     }
 }
