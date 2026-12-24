@@ -480,13 +480,16 @@ pub struct CheckpointPolicy {
 
 #[cfg(feature = "torch")]
 impl CheckpointPolicy {
-    /// Load `latest.safetensors` from a checkpoint directory.
+    /// Load the inference checkpoint from a directory, preferring
+    /// `best.safetensors` then `latest.safetensors`.
     pub fn from_latest_checkpoint_dir(
         dir: impl AsRef<Path>,
         obs_dim: i64,
         config: crate::ppo::PpoConfig,
     ) -> Result<Self, String> {
-        let path = dir.as_ref().join(crate::train::LATEST_CHECKPOINT);
+        let dir = dir.as_ref();
+        let path = crate::train::resolve_inference_checkpoint(dir)
+            .ok_or_else(|| format!("no inference checkpoint found in {}", dir.display()))?;
         Self::from_checkpoint(path, obs_dim, config)
     }
 
@@ -540,9 +543,10 @@ pub struct GaussianCheckpointPolicy {
 
 #[cfg(feature = "torch")]
 impl GaussianCheckpointPolicy {
-    /// Load `latest.safetensors` from a Gaussian ladder checkpoint directory.
+    /// Load the inference checkpoint from a Gaussian ladder directory.
     ///
-    /// Refuses `_retired_unit_lot_microstructure`. Architecture is inferred
+    /// Prefers `best.safetensors` then `latest.safetensors`. Refuses
+    /// `_retired_unit_lot_microstructure`. Architecture is inferred
     /// from the path (`gaussian_liquid` vs default `gaussian_mlp`).
     pub fn from_latest_checkpoint_dir(
         dir: impl AsRef<Path>,
@@ -555,7 +559,8 @@ impl GaussianCheckpointPolicy {
                 dir.display()
             ));
         }
-        let path = dir.join(crate::train::LATEST_CHECKPOINT);
+        let path = crate::train::resolve_inference_checkpoint(dir)
+            .ok_or_else(|| format!("no inference checkpoint found in {}", dir.display()))?;
         Self::from_checkpoint(path, gaussian_architecture_from_path(dir), hold_deadzone)
     }
 
@@ -803,6 +808,43 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         save_checkpoint(&vs, dir.join(LATEST_CHECKPOINT)).unwrap();
+
+        let policy = CheckpointPolicy::from_latest_checkpoint_dir(&dir, obs_dim, config).unwrap();
+        let action = policy.act(&vec![0.0; obs_dim as usize]);
+        assert!(matches!(action, Action::Hold | Action::Buy | Action::Sell));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "torch")]
+    #[test]
+    fn from_latest_checkpoint_dir_prefers_best_when_both_exist() {
+        use crate::ppo::{ActorCritic, PpoConfig};
+        use crate::train::{
+            resolve_inference_checkpoint, save_checkpoint, BEST_CHECKPOINT, LATEST_CHECKPOINT,
+        };
+        use tch::{nn, Device};
+
+        let obs_dim = 7_i64;
+        let config = PpoConfig::default();
+        let vs = nn::VarStore::new(Device::Cpu);
+        let _model = ActorCritic::new(&vs, obs_dim, Action::COUNT, &config);
+
+        let dir = std::env::temp_dir().join(format!(
+            "trolly_gym_checkpoint_prefers_best_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        save_checkpoint(&vs, dir.join(BEST_CHECKPOINT)).unwrap();
+        // Empty latest would fail to load; success means the resolver picked best.
+        std::fs::File::create(dir.join(LATEST_CHECKPOINT)).unwrap();
+        assert_eq!(
+            resolve_inference_checkpoint(&dir),
+            Some(dir.join(BEST_CHECKPOINT))
+        );
 
         let policy = CheckpointPolicy::from_latest_checkpoint_dir(&dir, obs_dim, config).unwrap();
         let action = policy.act(&vec![0.0; obs_dim as usize]);

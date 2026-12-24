@@ -107,6 +107,22 @@ pub fn resolve_resume_checkpoint(dir: impl AsRef<Path>) -> Option<PathBuf> {
     None
 }
 
+/// Prefer `best.safetensors`, then `latest.safetensors`, then `final.safetensors`.
+///
+/// Demo / inference loaders use this so a collapsed `latest` is not dispatched
+/// when an evolve-selected `best` exists. Training `--continue` still uses
+/// [`resolve_resume_checkpoint`].
+pub fn resolve_inference_checkpoint(dir: impl AsRef<Path>) -> Option<PathBuf> {
+    let dir = dir.as_ref();
+    for name in [BEST_CHECKPOINT, LATEST_CHECKPOINT, FINAL_CHECKPOINT] {
+        let path = dir.join(name);
+        if path.exists() {
+            return Some(path);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,5 +268,51 @@ mod tests {
         let (mut vs, _ac) = make_ac_with_config(4, 3, &PpoConfig::default());
         let result = load_checkpoint(&mut vs, "/tmp/__trolly_gym_nonexistent_12345.safetensors");
         assert!(result.is_err(), "expected error for missing file");
+    }
+
+    fn unique_checkpoint_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "trolly_gym_{label}_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn touch(path: &Path) {
+        std::fs::File::create(path).unwrap();
+    }
+
+    #[test]
+    fn resolve_inference_checkpoint_prefers_best_over_latest() {
+        let dir = unique_checkpoint_dir("infer_best_and_latest");
+        touch(&dir.join(BEST_CHECKPOINT));
+        touch(&dir.join(LATEST_CHECKPOINT));
+        assert_eq!(
+            resolve_inference_checkpoint(&dir),
+            Some(dir.join(BEST_CHECKPOINT))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_inference_checkpoint_falls_back_to_latest() {
+        let dir = unique_checkpoint_dir("infer_latest_only");
+        touch(&dir.join(LATEST_CHECKPOINT));
+        assert_eq!(
+            resolve_inference_checkpoint(&dir),
+            Some(dir.join(LATEST_CHECKPOINT))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_inference_checkpoint_empty_dir_is_none() {
+        let dir = unique_checkpoint_dir("infer_empty");
+        assert_eq!(resolve_inference_checkpoint(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
