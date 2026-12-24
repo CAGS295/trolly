@@ -45,12 +45,15 @@ pub const GAUSSIAN_MU_REG_COEF: f64 = 5e-3;
 pub const GAUSSIAN_MU_SMOOTH_COEF: f64 = 0.0;
 
 /// Default cosine LR decay horizon (in PPO updates) for recurrent temporal CfC
-/// liquid training so 128-step BPTT settles smoothly without basin oscillation.
-pub const DEFAULT_LIQUID_LR_DECAY_UPDATES: usize = 20_000;
+/// liquid training so a 3600s weekday slice (~9k updates) finishes cosine
+/// decay without basin oscillation. SIM `P3-a2` held full LR through the
+/// post-peak collapse because 40% of 20,000 = 8,000.
+pub const DEFAULT_LIQUID_LR_DECAY_UPDATES: usize = 9_000;
 
 /// Fraction of `lr_decay_updates` held at full `1.0` LR scale before cosine
 /// decay begins so early training retains full momentum to escape one-sided
-/// saddle basins (SIM `P3`: `db0f9a5` broke out around update 4,000–8,000).
+/// saddle basins (SIM `P3`: `db0f9a5` broke out around update 4,000; 40% of
+/// 9,000 = 3,600 still covers that window).
 pub const LIQUID_LR_HOLD_FRACTION: f64 = 0.40;
 
 /// Floor multiplier for cosine LR annealing (`lr_min = base_lr * MIN_LR_SCALE`).
@@ -2088,6 +2091,14 @@ mod tests {
         assert!((delayed_cosine_lr_scale(700, 1000, 0.4, MIN_LR_SCALE) - 0.575).abs() < 1e-6);
         assert!(
             (delayed_cosine_lr_scale(1000, 1000, 0.4, MIN_LR_SCALE) - MIN_LR_SCALE).abs() < 1e-9
+        );
+
+        // WP-246 / SIM P3-a3: 9k horizon still holds full LR through update 3600
+        // (40% of 9000) and is fully decayed at the weekday-slice end.
+        assert_eq!(DEFAULT_LIQUID_LR_DECAY_UPDATES, 9_000);
+        assert!((delayed_cosine_lr_scale(3600, 9_000, 0.40, MIN_LR_SCALE) - 1.0).abs() < 1e-9);
+        assert!(
+            (delayed_cosine_lr_scale(9000, 9_000, 0.40, MIN_LR_SCALE) - MIN_LR_SCALE).abs() < 1e-9
         );
 
         let mlp = gaussian_wolf_config_for(GaussianArchitecture::Mlp);

@@ -254,8 +254,8 @@
         {
           "attempt_id": "P3-a2",
           "date": "2026-12-23",
-          "git_head": "pending_commit",
-          "run_stamp": "pending_next_pop_os_run",
+          "git_head": "845dc2a",
+          "run_stamp": "20261224T053005Z",
           "what": "WP-239: Replace PPO-Clip with Simple Policy Optimization quadratic trust-region objective (L_SPO = -mean(r*A - (|A|/(2*eps))*(r-1)^2), arXiv:2401.16025v9) + per-epoch approx_kl early stopping (target_kl=0.015) for gaussian_liquid; resume from restored P4-a2 update-3,870 checkpoint (TROLLY_RESET_GAUSSIAN_CHECKPOINT=0). Evaluated under WP-238 disjoint benchmark-evolve vs frozen benchmark-holdout split.",
           "rationale": "P4-a2 peaked at update 3,870 (-3.0 6-slice / +41.6 4-slice) then collapsed to -747.1 under lr=2.49e-4 because PPO-Clip zeros gradients past 1+-eps and runs all 4 epochs without a KL ceiling. SPO actively pulls out-of-band ratios back toward the trust region and KL early-stop aborts destructive BPTT epochs before basin collapse.",
           "files": [
@@ -276,6 +276,53 @@
             "holdout_bench_score": ">= -10.0",
             "approx_kl": "<= 0.020 on checkpoints",
             "falsification_condition": "If POST_PEAK_COLLAPSE still triggers (>150 pt drop from peak), tighten target_kl to 0.008 or shorten TROLLY_LR_DECAY_UPDATES to 9000 before moving to WP-240."
+          },
+          "observed": {
+            "bench_score": -2.3,
+            "evolve_bench_score": 31.7,
+            "holdout_bench_score": -14.3,
+            "melt_up_excess": 1105.6,
+            "flash_crash_excess": -194.1,
+            "freeze_excess": -112.9,
+            "normal_excess": -3.2,
+            "normal_mean_abs_q": 0.084,
+            "peak_update": 7664,
+            "peak_bench_score": 15.0,
+            "worst_post_peak": -706.2,
+            "max_approx_kl": 0.0024,
+            "last_lr": 2.49e-4
+          },
+          "fixed": [
+            "SPO + KL plumbing compiled and ran (kl logged 0.0002..0.0024); evolve_bench_score 31.7 improved vs P4-a2 6-slice -3.0; calm normal -3.2 bps / mean_|q|=0.084 cleared CALM_MARKET_CHURN."
+          ],
+          "missed": [
+            "POST_PEAK_COLLAPSE still fired (15.0 @ 7664 -> -706.2 @ 8465). target_kl=0.015 never triggered because approx_kl stayed <=0.0024. delayed cosine 20k held full lr=2.50e-4 through the peak (hold until 8000). holdout_bench_score=-14.3 missed >= -10.0."
+          ],
+          "verdict": "improved"
+        },
+        {
+          "attempt_id": "P3-a3",
+          "date": "2026-12-24",
+          "git_head": "pending_commit",
+          "run_stamp": "pending_next_pop_os_run",
+          "what": "WP-246: shorten delayed cosine horizon DEFAULT_LIQUID_LR_DECAY_UPDATES / TROLLY_LR_DECAY_UPDATES from 20,000 to 9,000 (LIQUID_LR_HOLD_FRACTION stays 0.40 so full LR through update 3,600). Do not change SPO/target_kl/risk_aversion/hold_cost. Resume from existing best.safetensors (TROLLY_RESET_GAUSSIAN_CHECKPOINT=0).",
+          "rationale": "P3-a2 falsification: POST_PEAK_COLLAPSE with lr still 2.49e-4 because 40% of 20k = 8,000 hold overshoots the peak inside a 3600s slice. KL early-stop cannot fire (kl<=0.0024). A 9000-update horizon lets weekday --once finish cosine (lr_min = 0.15 * 2.5e-4 = 3.75e-5) while still holding full LR through the 0..3600 saddle-escape window.",
+          "files": [
+            "crates/trolly-gym/src/train/gaussian.rs",
+            "crates/trolly-gym/train.env"
+          ],
+          "provenance": {
+            "arch": "gaussian_liquid",
+            "data_mode": "replay",
+            "resumed_checkpoint": true,
+            "reset_checkpoint": false
+          },
+          "predicted": {
+            "post_peak_collapse": "absent (last checkpoint within 150 pts of peak bench_score; no POST_PEAK_COLLAPSE flag)",
+            "evolve_bench_score": "> 50",
+            "holdout_bench_score": ">= -10.0",
+            "end_of_slice_lr": "<= 5e-5",
+            "falsification_condition": "If POST_PEAK_COLLAPSE still triggers after cosine completes (end lr <= 5e-5), persist update_count across --continue rather than landing WP-240 HL-Gauss."
           },
           "observed": null,
           "fixed": [],
