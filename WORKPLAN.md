@@ -30,7 +30,7 @@ Shipped so far (not the destination): global book CLI; stream-native spot/USDM b
 ## Orchestrator notes
 
 - **GPU train ↔ orchestration feedback:** diagram and automation prompts in [`docs/gpu-train-orchestration-flow.md`](docs/gpu-train-orchestration-flow.md) and [`docs/automations/README.md`](docs/automations/README.md). **Always run `bash scripts/read-train-metrics.sh 10` AND read [`docs/training-sim.json`](docs/training-sim.json) IN FULL at Orient** (live telemetry from `origin/trainer/metrics` + persistent Self-Improvement Memory per arXiv:2611.18856) alongside **`## Trainer guidance`**. **This cloud orchestrator does not train** — WoLF-PPO slices run on **pop-os** (`trolly-gpu-train.timer`).
-- **ML performance & SIM Selector discipline first:** when `origin/trainer/metrics` flags a policy pathology (`ONE-SIDED_SIGN_LOCK`, `CALM_MARKET_CHURN`, `NEGATIVE_BENCH_SCORE`, shock paralysis, checkpoint collapse, or evaluation blind spots), consult `docs/training-sim.json` first, apply keep-or-revert selection against `incumbent_best` (never stack compensating hacks on a regressed HEAD), pre-register one falsifiable hypothesis per ML WP in `docs/training-sim.json`, and ship a targeted Rust fix in `crates/trolly-gym/` ahead of peripheral CLI chores.
+- **ML performance & SIM Selector discipline first:** when `origin/trainer/metrics` flags a policy pathology (`POST_PEAK_COLLAPSE`, `ONE-SIDED_SIGN_LOCK`, `SHOCK_PARALYSIS`, `CALM_MARKET_CHURN`, `NEGATIVE_BENCH_SCORE`, or evaluation blind spots), consult `docs/training-sim.json` and [`docs/rl-research-backlog.md`](docs/rl-research-backlog.md) first, apply keep-or-revert selection against `incumbent_best` (never stack compensating hacks on a regressed HEAD), pre-register one falsifiable hypothesis per ML WP in `docs/training-sim.json`, and enforce **at most ONE active ML/model/loss/curriculum WP (`WP-239`..`WP-245`) per `pop-os` evaluation cycle** (wait for any `verdict: "pending"` ML attempt to be evaluated and backfilled before landing the next queued ML WP; non-ML eval/execution WPs like `WP-238` may run while waiting).
 - **No numbered copy-paste hop treadmills:** **NEVER** author another hardcoded sequential `policy_demo.rs` hop WP (`--thirty-first-continued-*`, `extra31`, `WP-055..WP-233` style). Multi-hop demo execution belongs in one parameterized loop (`WP-234`), not per-hop CLI flags.
 - **Git ship workflow (no PRs):** checkout `ship_branch` from Meta (`integrate/orchestrator-branches`). At run start, `git fetch origin` then `git rebase @{u}` (or `git pull --rebase`) when the working tree is clean so this host matches what cloud agents already pushed. If rebase would destroy uncommitted work, fetch, warn, and continue — never `reset --hard`, never `git rebase -i`, never `--no-verify`, never force-push. All commits from this run land on the ship branch. Push `ship_branch` to origin at end of run. Do **not** open pull requests, run `gh pr create`, or create `cursor/workplan-orchestrator-process-*` branches.
 - **Daily progress (mandatory):** each run must leave a real increment toward the **Broad goal** (moved WPs, tests, policy-demo hops, wiring). A health check, empty ready-set log, or “WP-001–WP-022 all done” line is a **failed run**. Use **Trainer guidance** and repo state (`WORKPLAN.md` statuses, [`changelog.md`](changelog.md) WIP, failing tests) — not cloud GPU training — to pick work. Do not run `gpu_train_orchestrator` or ClickHouse from this automation; pop-os owns training and publishes guidance.
@@ -3271,6 +3271,96 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - offline unit tests prove zero slice-id overlap between train, `benchmark-evolve`, and `benchmark-holdout` partitions and deterministic split assignment
   - `cargo test -p trolly-gym` (and `--features torch` when libtorch present) passes
 - notes: Prevents `best.safetensors` checkpoint selection and outer-loop SIM edits from overfitting the 4 synthetic `SYNTHUSDT` tapes (`docs/training-sim.json` problem `P5`).
+
+### WP-239 — SPO quadratic trust-region objective & KL early-stopping (`SIM P3`)
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-238]
+- scope: crates/trolly-gym/src/train/gaussian.rs, crates/trolly-gym/src/ppo/config.rs, docs/training-sim.json
+- acceptance:
+  - replace PPO-Clip with Simple Policy Optimization (`L_SPO = -mean(r*A - (|A|/(2*eps))*(r-1)^2)`, arXiv:2401.16025v9) for `GaussianPpoTrainer` (configurable via `PpoConfig`, enabled by default for `gaussian_liquid`) so out-of-trust-region ratios receive restoring gradients instead of zero gradients
+  - add per-epoch `approx_kl` monitoring and early stop (`target_kl = 0.015`, configurable) across PPO epochs, logging `approx_kl` on checkpoint lines
+  - offline unit tests prove: (1) SPO yields non-zero restoring gradient when `|r - 1| > eps` whereas PPO-Clip zeros it; (2) KL early-stop breaks out of the epoch loop when `approx_kl > target_kl`
+  - pre-register a `verdict: "pending"` `P3` attempt in `docs/training-sim.json`; `cargo test -p trolly-gym` (and `--features torch` when libtorch present) passes
+- notes: First item in the SOTA RL research queue (`docs/rl-research-backlog.md`). Land ONLY when no prior ML attempt is still `verdict: "pending"` on `origin/trainer/metrics`.
+
+### WP-240 — Symlog + Categorical `HL-Gauss` distributional critic (`SIM P2/P4`)
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-239]
+- scope: crates/trolly-gym/src/ppo/rung_liquid.rs, crates/trolly-gym/src/train/gaussian.rs, crates/trolly-gym/train.env, docs/training-sim.json
+- acceptance:
+  - replace the scalar `smooth_l1` critic output head on `RungLiquidGaussian` with an `m`-bin (`51..65`) softmax categorical head over `symlog(y) = sign(y)*ln(|y|+1)` support `[-8, 8]`, trained via cross-entropy against Gaussian-smoothed HL-Gauss bin targets (`sigma = 0.75 * delta`, arXiv:2608.02181 / arXiv:2310.17805 / arXiv:2509.25174), decoded via `symexp(E[z])` for standard GAE (actor update unchanged)
+  - set one-shot `TROLLY_RESET_GAUSSIAN_CHECKPOINT=1` if critic tensor shapes change (document in `docs/training-sim.json` provenance)
+  - offline unit tests prove: (1) `symlog`/`symexp` invertibility across `±2 bps` and `±800 bps`; (2) HL-Gauss target probabilities sum to 1 and decode within tolerance of `symlog(y)`; (3) checkpoint save/load round-trips cleanly
+  - pre-register a `verdict: "pending"` `P4` attempt in `docs/training-sim.json`; `cargo test -p trolly-gym` (and `--features torch` when libtorch present) passes
+- notes: Closes the 400× calm-vs-shock critic regression scale mismatch (`docs/rl-research-backlog.md` #2). Wait for `WP-239` `pop-os` evaluation & SIM backfill before landing.
+
+### WP-241 — Rank-prioritized regret / learnability ClickHouse slice replay (`SIM P1/P5`)
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-240]
+- scope: crates/trolly-gym/src/replay.rs, crates/trolly-gym/src/bin/gpu_train_orchestrator.rs, docs/training-sim.json
+- acceptance:
+  - extend `TickSliceReplayBuffer` with per-slice EMA positive value-loss / TD-error priority updates and rank-transformed sampling (`p_i ∝ 1 / rank_i^alpha`, TRACED / PLR arXiv:2506.19997 / arXiv:2408.15099) mixed with a uniform/tag exploration floor (`d = 0.25`, arXiv:2611.08787) so compute shifts automatically onto lagging regimes (`liquidity-freeze`, `flash-crash`, hard live slices) without forgetting or outlier domination
+  - preserve symbol-balancing support and strict exclusion of `benchmark-evolve` / `benchmark-holdout` slices
+  - offline unit tests prove: (1) higher-error slices sample more frequently and rank transform resists a 1000× single-slice outlier; (2) uniform floor keeps every train slice's probability > 0; (3) benchmark slices never enter priority updates or training draws
+  - pre-register a `verdict: "pending"` attempt in `docs/training-sim.json`; `cargo test -p trolly-gym` passes
+- notes: `docs/rl-research-backlog.md` #3. Wait for `WP-240` `pop-os` evaluation & SIM backfill before landing.
+
+### WP-242 — Weight-space continual plasticity regularization: Parseval + L2-Init (`SIM P3`)
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-241]
+- scope: crates/trolly-gym/src/ppo/rung_liquid.rs, crates/trolly-gym/src/train/gaussian.rs, docs/training-sim.json
+- acceptance:
+  - add weight-space Parseval orthogonality penalty (`lambda_p * ||W W^T - s I||_F^2`, arXiv:2412.07224) on hidden dense/recurrent matrices and `L2-Init` (`lambda_0 * ||theta - theta_0||_2^2`, arXiv:2605.01131) — strictly WITHOUT reintroducing activation `LayerNorm`
+  - offline unit tests prove: (1) Parseval loss is ~0 for scaled orthogonal matrices and positive for rank-deficient matrices; (2) L2-Init loss is 0 at init and positive after parameter steps; (3) calm vs shock observation amplitude is preserved (no LayerNorm erasure)
+  - pre-register a `verdict: "pending"` `P3` attempt in `docs/training-sim.json`; `cargo test -p trolly-gym` (and `--features torch` when libtorch present) passes
+- notes: `docs/rl-research-backlog.md` #4. Protects multi-day `--continue` runs from plasticity loss and recurrent gradient explosion. Wait for `WP-241` evaluation before landing.
+
+### WP-243 — Pontryagin co-state auxiliary loss & fuel-optimal deadzone readout (`SIM P2/P3`)
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-242]
+- scope: crates/trolly-gym/src/ppo/rung_liquid.rs, crates/trolly-gym/src/train/gaussian.rs, docs/training-sim.json
+- acceptance:
+  - add auxiliary linear probe supervising actor hidden state `h_t` against detached critic observation gradients `grad_{x_t} V(x_t)` (`c_costate = 0.05`, arXiv:2605.05373) without leaking actor probe gradients into critic parameters
+  - add configurable differentiable soft-thresholding deadzone (`sign(mu) * relu(|mu| - delta)`) on the actor mean head matching the Pontryagin bang-off-bang control law under `L_1` holding cost
+  - offline unit tests prove: (1) co-state loss backpropagates into actor recurrent weights while leaving critic grads zero; (2) soft-threshold readout outputs exact `0.0` for `|mu| <= delta` and smooth non-zero targets for `|mu| > delta`
+  - pre-register a `verdict: "pending"` `P2`/`P3` attempt in `docs/training-sim.json`; `cargo test -p trolly-gym` (and `--features torch` when libtorch present) passes
+- notes: `docs/rl-research-backlog.md` #5. Wait for `WP-242` evaluation before landing.
+
+### WP-244 — Parallel-scan affine CfC / `minGRU` challenger & Critic Simplicial Embeddings (`SEM`)
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-243]
+- scope: crates/trolly-gym/src/ppo/rung_liquid.rs, crates/trolly-gym/src/ppo/mod.rs, crates/trolly-gym/src/train/gaussian.rs, docs/training-sim.json
+- acceptance:
+  - implement an opt-in `GaussianArchitecture` challenger (`gaussian_affine_cfc`) whose continuous-time decay `exp(-dt_t / tau(x_t))` and drive `c(x_t)` are affine in `h_{t-1}`, evaluated via a parallel scan over `T = 128` during BPTT (arXiv:2605.05373 / arXiv:2505.15040) while retaining exact `O(1)` step recurrence for live inference
+  - add grouped-softmax Simplicial Embeddings (`SEM`, arXiv:2510.13704v2) on the challenger critic penultimate representation
+  - offline unit tests prove: (1) step-by-step and parallel-scan outputs match within `< 1e-4` across irregular `dt_secs`; (2) each SEM group sums to `1.0` with non-negative entries; (3) checkpoint save/load and `GaussianCheckpointPolicy` inference work
+  - pre-register a `verdict: "pending"` attempt in `docs/training-sim.json`; `cargo test -p trolly-gym` (and `--features torch` when libtorch present) passes
+- notes: `docs/rl-research-backlog.md` #6. Benchmark head-to-head against `gaussian_liquid` via `TROLLY_MICROSTRUCTURE_ARCHS`. Wait for `WP-243` evaluation before landing.
+
+### WP-245 — LOB potential-based reward shaping & execution-latency augmentation (`SIM P2/P4`)
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-244]
+- scope: crates/trolly-gym/src/sim/microstructure.rs, crates/trolly-gym/src/train/gaussian.rs, docs/training-sim.json
+- acceptance:
+  - add optional potential-based reward shaping `gamma * Phi(s_{t+1}) - Phi(s_t)` (arXiv:2608.18195) preserving optimal unshaped PnL policy invariance
+  - add configurable action-to-fill execution latency queue (1 tick / 30–100 ms delay) and hold-time observation feature (`Relaver`, arXiv:2505.12465) during training replay (unshaped / zero-delay eval modes preserved for comparability)
+  - offline unit tests prove: (1) potential-based shaping telescopes to zero over flat-start/flat-end episodes when `gamma = 1.0`; (2) latency queue delays inventory fills by the configured ticks without lookahead leakage
+  - pre-register a `verdict: "pending"` attempt in `docs/training-sim.json`; `cargo test -p trolly-gym` passes
+- notes: `docs/rl-research-backlog.md` #7. Closes sim-to-live latency gap for `WP-236` Binance demo execution. Wait for `WP-244` evaluation before landing.
 
 ## Integration test reference
 

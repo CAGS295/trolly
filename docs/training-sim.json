@@ -10,7 +10,8 @@
       "After pop-os publishes to origin/trainer/metrics, the training-script-maintainer MUST backfill 'observed', 'fixed', 'missed', 'verdict', and 'provenance' for the evaluated attempt.",
       "Selector / Keep-or-Revert gate: if verdict is 'regressed' vs incumbent_best (or vs the prior kept baseline when debugging), revert or revise the regressed mechanism instead of stacking new compensating penalties on top of broken settings. Always keep the failed attempt record in this file.",
       "Never treat --continue runs that reload a locked checkpoint as a clean test of fresh-init code changes; always record provenance.resumed_checkpoint and provenance.reset_checkpoint.",
-      "Track disjoint evolve vs frozen holdout benchmark scores once WP-238 lands so best.safetensors and outer-loop edits cannot overfit the same 4 synthetic tapes."
+      "Track disjoint evolve vs frozen holdout benchmark scores once WP-238 lands so best.safetensors and outer-loop edits cannot overfit the same 4 synthetic tapes.",
+      "At most ONE active ML/model/loss/curriculum WP (WP-239..WP-245, see docs/rl-research-backlog.md) per pop-os evaluation cycle: wait for the current verdict='pending' attempt to be evaluated on origin/trainer/metrics and backfilled before landing the next queued ML hypothesis."
     ]
   },
   "incumbent_best": {
