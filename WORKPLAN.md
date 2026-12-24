@@ -23,7 +23,7 @@ Shipped so far (not the destination): global book CLI; stream-native spot/USDM b
 ## Meta
 
 - owner: Daily workplan orchestrator
-- last_run: 2026-12-23
+- last_run: 2026-12-24
 - max_parallel: 3
 - ship_branch: integrate/orchestrator-branches
 
@@ -3298,7 +3298,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - set one-shot `TROLLY_RESET_GAUSSIAN_CHECKPOINT=1` if critic tensor shapes change (document in `docs/training-sim.json` provenance)
   - offline unit tests prove: (1) `symlog`/`symexp` invertibility across `±2 bps` and `±800 bps`; (2) HL-Gauss target probabilities sum to 1 and decode within tolerance of `symlog(y)`; (3) checkpoint save/load round-trips cleanly
   - pre-register a `verdict: "pending"` `P4` attempt in `docs/training-sim.json`; `cargo test -p trolly-gym` (and `--features torch` when libtorch present) passes
-- notes: Closes the 400× calm-vs-shock critic regression scale mismatch (`docs/rl-research-backlog.md` #2). Wait for `WP-239` `pop-os` evaluation & SIM backfill before landing.
+- notes: Closes the 400× calm-vs-shock critic regression scale mismatch (`docs/rl-research-backlog.md` #2). Wait for `WP-246` (`P3-a3`) `pop-os` evaluation & SIM backfill before landing — `P3-a2` still showed `POST_PEAK_COLLAPSE`.
 
 ### WP-241 — Rank-prioritized regret / learnability ClickHouse slice replay (`SIM P1/P5`)
 
@@ -3363,6 +3363,50 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - offline unit tests prove: (1) potential-based shaping telescopes to zero over flat-start/flat-end episodes when `gamma = 1.0`; (2) latency queue delays inventory fills by the configured ticks without lookahead leakage
   - pre-register a `verdict: "pending"` attempt in `docs/training-sim.json`; `cargo test -p trolly-gym` passes
 - notes: `docs/rl-research-backlog.md` #7. Closes sim-to-live latency gap for `WP-236` Binance demo execution. Wait for `WP-244` evaluation before landing.
+
+### WP-246 — Shorten delayed-cosine LR horizon to 9,000 updates (`SIM P3-a3`)
+
+- status: done
+- repos: trolly
+- depends_on: [WP-239]
+- scope: crates/trolly-gym/src/train/gaussian.rs, crates/trolly-gym/train.env, docs/training-sim.json
+- acceptance:
+  - set `DEFAULT_LIQUID_LR_DECAY_UPDATES = 9_000` and commit `TROLLY_LR_DECAY_UPDATES=9000` in `train.env` (keep `LIQUID_LR_HOLD_FRACTION = 0.40` so full LR holds through update 3,600 — still covers the `db0f9a5` saddle-escape window). Do **not** change SPO, `target_kl`, risk_aversion, or hold_cost
+  - backfill `P3-a2` in `docs/training-sim.json` from `origin/trainer/metrics` `20261224T053005Z` (`--continue` @ `845dc2a`): `evolve_bench_score=31.7`, `holdout_bench_score=-14.3`, `POST_PEAK_COLLAPSE` peak=15.0 @ upd=7664 → worst=-706.2 @ upd=8465, `kl` never above 0.0024 so `target_kl=0.015` never fired; verdict `improved` vs `P4-a2` but primary collapse-absence prediction falsified
+  - pre-register `P3-a3` `verdict: "pending"` with predicted: no `POST_PEAK_COLLAPSE` (last ckpt within 150 of peak), `evolve_bench_score > 50`, end-of-slice `lr <= 5e-5`, falsification: if collapse still happens after cosine completes, persist `update_count` across `--continue` rather than landing `WP-240`
+  - offline unit tests prove: (1) `DEFAULT_LIQUID_LR_DECAY_UPDATES == 9000`; (2) `delayed_cosine_lr_scale(3600, 9000, 0.40, 0.15) == 1.0`; (3) `delayed_cosine_lr_scale(9000, 9000, 0.40, 0.15) == 0.15`
+  - `cargo +stable test -p trolly-gym --lib --locked` passes (and `--features torch` when libtorch present)
+- notes: `origin/trainer/metrics` `20261224T053005Z` evaluated `WP-239` / `P3-a2`. Do **not** land `WP-240` this cycle. Tightening `target_kl` to 0.008 cannot help (`kl<=0.0024`).
+- worker/orchestrator (2026-12-24): `DEFAULT_LIQUID_LR_DECAY_UPDATES = 9_000`; `TROLLY_LR_DECAY_UPDATES=9000` in `train.env`; hold fraction 0.40 unchanged. Backfilled `P3-a2` (`evolve=31.7`, collapse 15.0→-706.2) and pre-registered `P3-a3`. Acceptance: `cargo +stable test -p trolly-gym --lib --locked` 121 pass (torch-gated LR assertions verified standalone; no libtorch on this host).
+
+### WP-247 — Demo/inference load `best.safetensors` over collapsed `latest`
+
+- status: done
+- repos: trolly
+- depends_on: [WP-236]
+- scope: crates/trolly-gym/src/train/checkpoint.rs, crates/trolly-gym/src/policy.rs, crates/trolly-gym/src/train/mod.rs
+- acceptance:
+  - add `resolve_inference_checkpoint(dir)` that prefers `best.safetensors` then `latest.safetensors` then `final.safetensors` (never `_retired_unit_lot_microstructure`)
+  - `GaussianCheckpointPolicy::from_latest_checkpoint_dir` and `CheckpointPolicy::from_latest_checkpoint_dir` load through that helper so demo/strategy never dispatch a `POST_PEAK_COLLAPSE` `latest` when a better evolve checkpoint exists
+  - do **not** change `resolve_resume_checkpoint` (training `--continue` still follows latest→final; WP-246 owns the LR schedule)
+  - offline unit tests prove: (1) when both `best` and `latest` exist, inference resolves `best`; (2) when only `latest` exists, inference resolves `latest`; (3) retired unit-lot dirs still refuse to load
+  - `cargo +stable test -p trolly-gym --lib --locked` passes (and `--features torch` when libtorch present)
+- notes: Execution-loop gap. After `P3-a2`, `latest` at upd=8465 scored -706.2 while `best` was +15.0 / end evolve 31.7. Demo must load the peak, not the collapse.
+- worker/orchestrator (2026-12-24): `resolve_inference_checkpoint` prefers `best` → `latest` → `final`; `GaussianCheckpointPolicy` / `CheckpointPolicy::from_latest_checkpoint_dir` load through it. `resolve_resume_checkpoint` unchanged. Acceptance: `cargo +stable test -p trolly-gym --lib --locked` 121 pass (path tests torch-gated).
+
+### WP-248 — Seed disjoint synthetic shock holdout benches (`SIM P5`)
+
+- status: done
+- repos: trolly
+- depends_on: [WP-238]
+- scope: crates/trolly-gym/src/feeder.rs, crates/trolly-gym/tests/replay_slices.rs
+- acceptance:
+  - extend `seed_default_black_swan_slices` with four additional SYNTHUSDT benchmark slices (`bench-*-holdout-{sym}`) using **different seeds** (8001–8004) from the evolve benches (7001–7004), pre-tagged `benchmark` + `benchmark-holdout` + the matching regime tag (`normal` / `flash-crash` / `liquidity-freeze` / `melt-up-squeeze`) + `sim`, so `partition_benchmarks_evolve_holdout` keeps them frozen and never uses them for `best.safetensors` selection
+  - keep the existing four `bench-*-{sym}` slices as evolve (do not retag them `benchmark-evolve` in the seeder if that would fight live ClickHouse rows; the partitioner already parks the first of each synthetic regime in evolve)
+  - offline tests: seed creates 11 slices (7 existing + 4 holdout); second seed is idempotent (`slices_existing == 11`); holdout ids are disjoint from evolve ids; `tests/replay_slices.rs` count assertions updated
+  - `cargo +stable test -p trolly-gym --test replay_slices --locked` and `cargo +stable test -p trolly-gym --lib --locked` pass
+- notes: `20261224T053005Z` holdout was only live ETHBTC + PEPEUSDT — zero synthetic shock regimes, so `holdout_bench_score` cannot falsify overfitting the 4 evolve SYNTHUSDT tapes.
+- worker/orchestrator (2026-12-24): seeder adds `bench-*-holdout-{sym}` seeds 8001–8004 pre-tagged `benchmark-holdout`. Seed creates 11 slices; second seed idempotent. Acceptance: `cargo +stable test -p trolly-gym --test replay_slices --locked` 1 pass; `--lib --locked` 121 pass.
 
 ## Integration test reference
 
@@ -3466,19 +3510,19 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
 - device: `cuda:0` AMD Radeon Graphics `gfx1102` (ROCm/HIP)
 - duration_secs: 3600
 - checkpoint: `checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid/latest.safetensors` (reset fresh via `TROLLY_RESET_GAUSSIAN_CHECKPOINT=1`)
-- sim_memory: `docs/training-sim.json` (incumbent best: `db0f9a5` `20261219T021328Z` `bench_score = +342.7`; latest attempt `P4-a1` marked `regressed`; recovery attempt `P4-a2` pre-registered as `pending`)
-- metrics:
-  - `bench_summary[gaussian_liquid]`: `bench_score = -260.9` (`REVERT_RECOMMENDED` vs incumbent `+342.7`)
-  - `bench-black-swan-melt-up-squeeze-SYNTHUSDT`: `excess = -115.7`, `mean_|q| = 0.047`
-  - `bench-black-swan-liquidity-freeze-SYNTHUSDT`: `excess = -272.4`, `mean_|q| = 0.035`
-  - `bench-black-swan-flash-crash-SYNTHUSDT`: `excess = -108.0`, `mean_|q| = 0.047`
-  - `bench-normal-baseline-SYNTHUSDT`: `excess = -2.8`, `mean_|q| = 0.036`
-  - `diagnostics[gaussian_liquid]`: `NEGATIVE_BENCH_SCORE` (shock over-damping / paralysis; `ONE-SIDED_SIGN_LOCK` and `CALM_MARKET_CHURN` both cleared)
-- vs_broad_goal: WP-237 (`dce9686`) broke the always-short lock and calmed `normal` (`-2.8 bps`, `mean_|q| = 0.036`), but quadrupling `risk_aversion` (`0.25 -> 1.0`) + adding `2.0 bps/tick` linear hold cost made `|q|=1` cost `~102 bps/tick` on shock vol (~5x shock drift), crushing shock `mean_|q|` to `0.035..0.047` (`bench_score = -260.9`). SIM Selector recovery (`P4-a2`) now landed: restored `risk_aversion = 0.25`, `black-swan:3.0`, `GAUSSIAN_MU_SMOOTH_COEF = 0.0`, dialed calm hold floor to `0.75 bps/tick` (still `1.0625 >= 1.0 bps/tick` at calm `|q|=1` while `< 4%` of shock drift), and switched to `delayed_cosine_lr_scale` (`alpha_lose = 2.5e-4` held flat for first `40% = 8,000` updates before cosine decay to `0.15x`).
-- stop_training_until: none — pop-os should sync `P4-a2`, rebuild release `gpu_train_orchestrator`, and run one fresh `gaussian_liquid` slice (`TROLLY_RESET_GAUSSIAN_CHECKPOINT=1`, then training-script-maintainer clears back to `0` and backfills `P4-a2` in `docs/training-sim.json`).
+- sim_memory: `docs/training-sim.json` (incumbent best: `db0f9a5` `20261219T021328Z` `bench_score = +342.7`; `P4-a2` `improved`; `P3-a2` `improved` but collapse-absence falsified; `P3-a3` `pending`)
+- metrics: (live `origin/trainer/metrics` `20261224T053005Z` `--continue` @ `845dc2a`; trainer-maintainer should overwrite this block after the next slice)
+  - `bench_summary[gaussian_liquid]`: `evolve_bench_score = 31.7`, `holdout_bench_score = -14.3`, `bench_score = -2.3`
+  - `bench-black-swan-melt-up-squeeze-SYNTHUSDT`: `excess = +1105.6`, `mean_|q| = 0.960`
+  - `bench-black-swan-liquidity-freeze-SYNTHUSDT`: `excess = -112.9`, `mean_|q| = 0.982`
+  - `bench-black-swan-flash-crash-SYNTHUSDT`: `excess = -194.1`, `mean_|q| = 0.956`
+  - `bench-normal-baseline-SYNTHUSDT`: `excess = -3.2`, `mean_|q| = 0.084`
+  - `diagnostics[gaussian_liquid]`: `POST_PEAK_COLLAPSE` (peak=15.0 @ upd=7664 → worst=-706.2 @ upd=8465, last_lr=2.49e-4); `NEGATIVE_BENCH_SCORE`; `BELOW_SIM_INCUMBENT`
+- vs_broad_goal: `P3-a2` / WP-239 improved evolve to 31.7 and calmed `normal` (-3.2 bps, mean_|q|=0.084) but `POST_PEAK_COLLAPSE` persisted because delayed cosine 20k held full LR through the peak and `approx_kl<=0.0024` never tripped `target_kl=0.015`. Selector followed the pre-registered falsification: WP-246 shortens the horizon to 9,000 (40% hold = 3,600). Demo inference now prefers `best.safetensors` (WP-247). Frozen holdout now seeds disjoint synthetic shocks (WP-248). Do **not** land WP-240 until `P3-a3` is backfilled.
+- stop_training_until: none — pop-os should rebase ship, rebuild release `gpu_train_orchestrator`, honor `TROLLY_LR_DECAY_UPDATES=9000`, keep `TROLLY_RESET_GAUSSIAN_CHECKPOINT=0`, and run the next `gaussian_liquid` slice so `P3-a3` can be evaluated.
 - recommended_ready_work:
-  1. `WP-238` — Disjoint `benchmark-evolve` vs frozen `benchmark-holdout` evaluation split (WP-235 landed; SIM `P5`).
-  2. Wait for pop-os `--once` to evaluate `P4-a2` (`b889f1f`); do not stack further reward/LR hacks until `docs/training-sim.json` backfills that attempt.
-- do_not_schedule: numbered `N`-th-continued-tape WPs on `src/policy_demo.rs`; cloud-hosted GPU training; matrix-only NES work ahead of microstructure policy quality; stacking compensating penalties on a regressed HEAD without checking `docs/training-sim.json`.
+  1. Wait for pop-os `--once`/`--continue` to evaluate `P3-a3` (`TROLLY_LR_DECAY_UPDATES=9000`); do not land `WP-240` until `docs/training-sim.json` backfills that attempt.
+  2. If `POST_PEAK_COLLAPSE` still fires after cosine completes (end lr <= 5e-5), persist `update_count` across `--continue` rather than stacking HL-Gauss.
+- do_not_schedule: numbered `N`-th-continued-tape WPs on `src/policy_demo.rs`; cloud-hosted GPU training; matrix-only NES work ahead of microstructure policy quality; stacking compensating penalties on a regressed HEAD without checking `docs/training-sim.json`; `WP-240` while `P3-a3` is `pending`.
 - trainer_notes: `origin/trainer/metrics` (`scripts/read-train-metrics.sh`) + `docs/training-sim.json` are the primary live telemetry and memory sources; `training-script-maintainer` backfills `docs/training-sim.json` and updates this section after each run.
-- orchestrator_last_read: 2026-12-23 (shipped WP-235 live held-out benches + WP-236 CfC turnover guard. `origin/trainer/metrics` still `20261222T172645Z` P4-a1 `bench_score=-260.9`; P4-a2 pending pop-os. Next ready: WP-238.)
+- orchestrator_last_read: 2026-12-24 (shipped WP-246 P3-a3 LR horizon 9000 + WP-247 inference prefers best.safetensors + WP-248 synthetic holdout seeds. `origin/trainer/metrics` `20261224T053005Z` P3-a2 `evolve=31.7` `POST_PEAK_COLLAPSE`. Next: wait for P3-a3 eval; do not land WP-240.)
