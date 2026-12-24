@@ -26,7 +26,7 @@ use crate::sim::{
 };
 use crate::ticks::{
     normalize_tags, now_ts_ms, parse_tag_list, ClickHouseTicks, ReplaySlice, TickRow, TickTape,
-    TAG_BENCHMARK, TAG_BLACK_SWAN, TAG_LIVE, TAG_SIM,
+    TAG_BENCHMARK, TAG_BENCHMARK_HOLDOUT, TAG_BLACK_SWAN, TAG_LIVE, TAG_SIM,
 };
 
 /// Default Binance public spot market-data mirror (no auth, broad geo reach).
@@ -872,8 +872,11 @@ fn register_post_feed_slices(
     Ok(())
 }
 
-/// Idempotently seed baseline black-swan training slices and held-out benchmark
-/// slices in ClickHouse so the GPU replay buffer has stress coverage out of the box.
+/// Idempotently seed baseline black-swan training slices, evolve benchmarks, and
+/// a disjoint frozen holdout set (different RNG seeds, pre-tagged
+/// `benchmark-holdout`) in ClickHouse so the GPU replay buffer has stress
+/// coverage out of the box. Frozen holdout tapes are never used for
+/// `best.safetensors` selection or SIM edits.
 pub fn seed_default_black_swan_slices(
     client: &ClickHouseTicks,
     symbol: &str,
@@ -991,6 +994,69 @@ pub fn seed_default_black_swan_slices(
             weight: 1.0,
             is_benchmark: true,
             notes: "held-out melt-up short-squeeze black-swan benchmark slice".into(),
+        },
+        SeedSpec {
+            slice_id: format!("bench-normal-baseline-holdout-{sym}"),
+            scenario: None,
+            seed: 8001,
+            steps: 128,
+            tags: vec![
+                TAG_BENCHMARK.into(),
+                TAG_BENCHMARK_HOLDOUT.into(),
+                "normal".into(),
+                TAG_SIM.into(),
+            ],
+            weight: 1.0,
+            is_benchmark: true,
+            notes: "frozen holdout normal microstructure benchmark slice (never used for best.safetensors / SIM edits)".into(),
+        },
+        SeedSpec {
+            slice_id: format!("bench-black-swan-flash-crash-holdout-{sym}"),
+            scenario: Some(BlackSwanScenario::FlashCrash),
+            seed: 8002,
+            steps: 128,
+            tags: vec![
+                TAG_BENCHMARK.into(),
+                TAG_BENCHMARK_HOLDOUT.into(),
+                TAG_BLACK_SWAN.into(),
+                "flash-crash".into(),
+                TAG_SIM.into(),
+            ],
+            weight: 1.0,
+            is_benchmark: true,
+            notes: "frozen holdout flash-crash black-swan benchmark slice (never used for best.safetensors / SIM edits)".into(),
+        },
+        SeedSpec {
+            slice_id: format!("bench-black-swan-liquidity-freeze-holdout-{sym}"),
+            scenario: Some(BlackSwanScenario::LiquidityFreeze),
+            seed: 8003,
+            steps: 128,
+            tags: vec![
+                TAG_BENCHMARK.into(),
+                TAG_BENCHMARK_HOLDOUT.into(),
+                TAG_BLACK_SWAN.into(),
+                "liquidity-freeze".into(),
+                TAG_SIM.into(),
+            ],
+            weight: 1.0,
+            is_benchmark: true,
+            notes: "frozen holdout liquidity-freeze black-swan benchmark slice (never used for best.safetensors / SIM edits)".into(),
+        },
+        SeedSpec {
+            slice_id: format!("bench-black-swan-melt-up-squeeze-holdout-{sym}"),
+            scenario: Some(BlackSwanScenario::MeltUpSqueeze),
+            seed: 8004,
+            steps: 128,
+            tags: vec![
+                TAG_BENCHMARK.into(),
+                TAG_BENCHMARK_HOLDOUT.into(),
+                TAG_BLACK_SWAN.into(),
+                "melt-up-squeeze".into(),
+                TAG_SIM.into(),
+            ],
+            weight: 1.0,
+            is_benchmark: true,
+            notes: "frozen holdout melt-up short-squeeze black-swan benchmark slice (never used for best.safetensors / SIM edits)".into(),
         },
     ];
 

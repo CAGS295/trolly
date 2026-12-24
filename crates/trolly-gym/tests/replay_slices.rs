@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use trolly_gym::feeder::{run_feed_once, seed_default_black_swan_slices, tag_slice, FeedConfig, FeedSource};
+use trolly_gym::feeder::{
+    run_feed_once, seed_default_black_swan_slices, tag_slice, FeedConfig, FeedSource,
+};
 use trolly_gym::orchestrator::{load_replay_buffer_from_clickhouse, ReplayLoadConfig};
 use trolly_gym::replay::parse_tag_weights;
 use trolly_gym::sim::{run_tape_episode_with_targets, MicrostructureConfig};
@@ -206,13 +208,36 @@ fn split_feeder_and_tagged_replay_buffer_end_to_end() {
         table: DEFAULT_TABLE.into(),
     };
 
-    // Job 1a: seed baseline black-swan training + held-out benchmark slices (idempotent).
+    // Job 1a: seed baseline black-swan training + evolve + frozen holdout benches (idempotent).
     let seed1 = seed_default_black_swan_slices(&ch, "SYNTHUSDT").expect("seed 1");
-    assert_eq!(seed1.slices_created.len(), 7);
+    assert_eq!(seed1.slices_created.len(), 11);
     assert!(seed1.ticks_inserted > 800);
     let seed2 = seed_default_black_swan_slices(&ch, "SYNTHUSDT").expect("seed 2");
     assert!(seed2.slices_created.is_empty());
-    assert_eq!(seed2.slices_existing.len(), 7);
+    assert_eq!(seed2.slices_existing.len(), 11);
+
+    let holdout_ids = [
+        "bench-normal-baseline-holdout-SYNTHUSDT",
+        "bench-black-swan-flash-crash-holdout-SYNTHUSDT",
+        "bench-black-swan-liquidity-freeze-holdout-SYNTHUSDT",
+        "bench-black-swan-melt-up-squeeze-holdout-SYNTHUSDT",
+    ];
+    let evolve_ids = [
+        "bench-normal-baseline-SYNTHUSDT",
+        "bench-black-swan-flash-crash-SYNTHUSDT",
+        "bench-black-swan-liquidity-freeze-SYNTHUSDT",
+        "bench-black-swan-melt-up-squeeze-SYNTHUSDT",
+    ];
+    for id in holdout_ids {
+        assert!(
+            seed1.slices_created.iter().any(|s| s == id),
+            "missing frozen holdout slice {id}"
+        );
+        assert!(
+            !evolve_ids.contains(&id),
+            "holdout id {id} must be string-disjoint from evolve ids"
+        );
+    }
 
     // Job 1b: feed regular sim ticks (representing the recurring ticker feeder).
     let feed_cfg = FeedConfig {
@@ -243,19 +268,20 @@ fn split_feeder_and_tagged_replay_buffer_end_to_end() {
     let prep = load_replay_buffer_from_clickhouse(&ch, &load_cfg).expect("load replay buffer");
 
     assert!(prep.clickhouse_ok);
-    assert_eq!(prep.summary.benchmark_slices, 5); // 4 seeded + 1 custom operator benchmark
+    assert_eq!(prep.summary.benchmark_slices, 9); // 4 evolve + 4 holdout + 1 custom operator benchmark
     assert!(prep.summary.train_slices >= 3); // 3 black-swan train slices (+ any unclaimed recent)
     assert!(prep
         .summary
         .benchmark_ids
         .contains(&"custom-operator-bench".to_string()));
-    assert!(prep
-        .summary
-        .tag_counts
-        .get(TAG_BLACK_SWAN)
-        .copied()
-        .unwrap_or(0)
-        >= 6);
+    assert!(
+        prep.summary
+            .tag_counts
+            .get(TAG_BLACK_SWAN)
+            .copied()
+            .unwrap_or(0)
+            >= 6
+    );
 
     // Ensure held-out benchmarks are NEVER sampled during training rollouts.
     let mut rng = 12345u64;
@@ -272,7 +298,10 @@ fn split_feeder_and_tagged_replay_buffer_end_to_end() {
             sampled_black_swan += 1;
         }
     }
-    assert!(sampled_black_swan > 50, "black-swan slices must be sampled prominently");
+    assert!(
+        sampled_black_swan > 50,
+        "black-swan slices must be sampled prominently"
+    );
 
     // Evaluate every benchmark slice deterministically with a simple policy vs Hold.
     let sim_cfg = MicrostructureConfig::default();
