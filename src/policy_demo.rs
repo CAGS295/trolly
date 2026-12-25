@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     env, fmt,
     future::Future,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -4359,8 +4359,11 @@ fn load_policy(config: &PolicyDemoConfig) -> (CheckpointOrHoldPolicy, String) {
         return load_gaussian_checkpoint_policy(&dir, hold_deadzone, min_delta);
     }
 
-    if let Some(mu) = weekday_exported_mu_onnx() {
-        return load_onnx_gaussian_policy(&mu, hold_deadzone, min_delta);
+    if let Some(dir) = resolve_weekday_gaussian_dir(weekday_liquid_dir(), weekday_mlp_dir()) {
+        if let Some(mu) = exported_mu_onnx_path(dir.as_os_str()) {
+            return load_onnx_gaussian_policy(&mu, hold_deadzone, min_delta);
+        }
+        return load_gaussian_checkpoint_policy(dir.as_os_str(), hold_deadzone, min_delta);
     }
 
     #[cfg(feature = "gym-torch")]
@@ -4397,17 +4400,20 @@ fn load_policy(config: &PolicyDemoConfig) -> (CheckpointOrHoldPolicy, String) {
 
     #[cfg(not(feature = "gym-torch"))]
     if let Some(dir) = env::var_os("CHECKPOINT_DIR") {
+        if checkpoint_dir_is_retired(&dir) {
+            return (
+                CheckpointOrHoldPolicy::hold(),
+                format!(
+                    "hold (refusing retired unit-lot checkpoint {})",
+                    dir.to_string_lossy()
+                ),
+            );
+        }
         if checkpoint_dir_looks_gaussian(&dir) {
             if let Some(mu) = exported_mu_onnx_path(&dir) {
                 return load_onnx_gaussian_policy(&mu, hold_deadzone, min_delta);
             }
-            return (
-                CheckpointOrHoldPolicy::hold(),
-                format!(
-                    "hold (gaussian checkpoint {} ignored; build with --features gym-torch)",
-                    dir.to_string_lossy()
-                ),
-            );
+            return load_gaussian_checkpoint_policy(&dir, hold_deadzone, min_delta);
         }
         return (
             CheckpointOrHoldPolicy::hold(),
@@ -4439,16 +4445,50 @@ fn uses_gaussian_source(config: &PolicyDemoConfig) -> bool {
     gaussian_mean_actions_spec(config).is_some()
         || gaussian_checkpoint_dir(config).is_some()
         || onnx_gaussian_model_path(config).is_some()
-        || weekday_exported_mu_onnx().is_some()
+        || resolve_weekday_gaussian_dir(weekday_liquid_dir(), weekday_mlp_dir()).is_some()
 }
 
-/// Weekday GPU job dir. Used only when `mu.onnx` is already on disk and no
-/// other Gaussian source is selected.
+/// Weekday Temporal CfC GPU job dir. Preferred over [`WEEKDAY_GAUSSIAN_MLP_DIR`].
+pub const WEEKDAY_GAUSSIAN_LIQUID_DIR: &str =
+    "checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid";
+
+/// Weekday Gaussian MLP GPU job dir. Used when the liquid dir has no
+/// `mu.onnx` / inference safetensors and no other Gaussian source is selected.
 pub const WEEKDAY_GAUSSIAN_MLP_DIR: &str =
     "checkpoints/gpu_train_orchestrator/microstructure/gaussian_mlp";
 
-fn weekday_exported_mu_onnx() -> Option<std::ffi::OsString> {
-    exported_mu_onnx_path(std::ffi::OsStr::new(WEEKDAY_GAUSSIAN_MLP_DIR))
+fn weekday_liquid_dir() -> PathBuf {
+    env::var_os("WEEKDAY_GAUSSIAN_LIQUID_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(WEEKDAY_GAUSSIAN_LIQUID_DIR))
+}
+
+fn weekday_mlp_dir() -> PathBuf {
+    env::var_os("WEEKDAY_GAUSSIAN_MLP_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(WEEKDAY_GAUSSIAN_MLP_DIR))
+}
+
+/// Prefer the liquid weekday dir (`mu.onnx` or gym-free/torch safetensors)
+/// over the MLP weekday dir.
+pub fn resolve_weekday_gaussian_dir(
+    liquid_dir: impl AsRef<Path>,
+    mlp_dir: impl AsRef<Path>,
+) -> Option<PathBuf> {
+    let liquid = liquid_dir.as_ref();
+    if weekday_dir_has_source(liquid) {
+        return Some(liquid.to_path_buf());
+    }
+    let mlp = mlp_dir.as_ref();
+    if weekday_dir_has_source(mlp) {
+        return Some(mlp.to_path_buf());
+    }
+    None
+}
+
+fn weekday_dir_has_source(dir: &Path) -> bool {
+    exported_mu_onnx_path(dir.as_os_str()).is_some()
+        || trolly_gym::resolve_inference_safetensors(dir).is_some()
 }
 
 fn exported_mu_onnx_path(dir: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
@@ -4558,13 +4598,15 @@ fn load_gaussian_checkpoint_policy(
 
     #[cfg(not(feature = "gym-torch"))]
     {
-        let _ = (hold_deadzone, min_delta);
-        (
-            CheckpointOrHoldPolicy::hold(),
-            format!(
-                "hold (gaussian checkpoint {} ignored; build with --features gym-torch)",
-                dir.to_string_lossy()
+        match CheckpointOrHoldPolicy::from_safetensors_gaussian_dir(dir, hold_deadzone) {
+            Ok(policy) => (
+                policy.with_turnover_min_delta(min_delta),
+                format!("gaussian-safetensors:{}", dir.to_string_lossy()),
             ),
-        )
+            Err(err) => (
+                CheckpointOrHoldPolicy::hold(),
+                format!("hold (gaussian checkpoint load failed: {err})"),
+            ),
+        }
     }
 }

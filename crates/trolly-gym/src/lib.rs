@@ -14,6 +14,7 @@ pub mod onnx;
 pub mod orchestrator;
 pub mod policy;
 pub mod replay;
+pub mod safetensors_policy;
 pub mod sim;
 pub mod ticks;
 
@@ -65,6 +66,11 @@ pub use replay::{
     OnPolicyStep, ReplayBuffer, ReplayBufferSummary, SliceBenchmarkResult, SliceSamplingPolicy,
     TaggedTickSlice, TickSliceReplayBuffer, Trajectory, TrajectoryReplay, Transition,
     DEFAULT_LIVE_BENCH_CALM, DEFAULT_LIVE_BENCH_VOLATILE, LIVE_BENCH_CALM_SYMBOLS,
+};
+pub use safetensors_policy::{
+    gaussian_liquid_from_path, path_refuses_retired_unit_lot, resolve_inference_safetensors,
+    write_zero_weight_gaussian_safetensors, SafetensorsGaussianPolicy, BEST_SAFETENSORS,
+    FINAL_SAFETENSORS, GAUSSIAN_LIQUID_ARCH, LATEST_SAFETENSORS,
 };
 pub use ticks::{
     ensure_local_clickhouse, ingest_and_reload_sim, normalize_tags, parse_tag_list,

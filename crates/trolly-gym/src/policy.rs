@@ -1,5 +1,6 @@
 //! Policy providers for stream-backed environment stepping.
 
+use std::path::Path;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Mutex,
@@ -8,9 +9,10 @@ use std::sync::{
 use trolly_strategy::SignedTargetDeadband;
 
 use crate::action::Action;
+use crate::safetensors_policy::SafetensorsGaussianPolicy;
 
 #[cfg(feature = "torch")]
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Deadzone used by [`Action::quantize_inventory`] when none is supplied.
 pub const DEFAULT_INVENTORY_DEADZONE: f32 = 0.25;
@@ -330,6 +332,7 @@ where
 pub enum CheckpointOrHoldPolicy {
     Hold(HoldPolicy),
     QuantizedMean(RecordedMeanActionPolicy),
+    SafetensorsGaussian(SafetensorsGaussianPolicy),
     #[cfg(feature = "torch")]
     Checkpoint(CheckpointPolicy),
     #[cfg(feature = "torch")]
@@ -355,6 +358,15 @@ impl CheckpointOrHoldPolicy {
 
     pub fn from_mean_actions_csv(spec: &str, hold_deadzone: f32) -> Result<Self, String> {
         RecordedMeanActionPolicy::parse(spec, hold_deadzone).map(Self::QuantizedMean)
+    }
+
+    /// Gym-free Temporal CfC / Gaussian MLP from `best`/`latest`/`final`
+    /// `.safetensors` (no libtorch).
+    pub fn from_safetensors_gaussian_dir(
+        dir: impl AsRef<Path>,
+        hold_deadzone: f32,
+    ) -> Result<Self, String> {
+        SafetensorsGaussianPolicy::from_dir(dir, hold_deadzone).map(Self::SafetensorsGaussian)
     }
 
     #[cfg(feature = "torch")]
@@ -419,6 +431,9 @@ impl CheckpointOrHoldPolicy {
             Self::QuantizedMean(policy) => {
                 Self::QuantizedMean(policy.with_turnover_min_delta(min_delta))
             }
+            Self::SafetensorsGaussian(policy) => {
+                Self::SafetensorsGaussian(policy.with_turnover_min_delta(min_delta))
+            }
             #[cfg(feature = "torch")]
             Self::GaussianCheckpoint(policy) => {
                 Self::GaussianCheckpoint(policy.with_turnover_min_delta(min_delta))
@@ -443,6 +458,7 @@ impl PolicyProvider for CheckpointOrHoldPolicy {
         match self {
             Self::Hold(policy) => policy.act(obs),
             Self::QuantizedMean(policy) => policy.act(obs),
+            Self::SafetensorsGaussian(policy) => policy.act(obs),
             #[cfg(feature = "torch")]
             Self::Checkpoint(policy) => policy.act(obs),
             #[cfg(feature = "torch")]
@@ -458,6 +474,7 @@ impl PolicyProvider for CheckpointOrHoldPolicy {
         match self {
             Self::Hold(policy) => policy.reset_state(),
             Self::QuantizedMean(policy) => policy.reset_state(),
+            Self::SafetensorsGaussian(policy) => policy.reset_state(),
             #[cfg(feature = "torch")]
             Self::Checkpoint(policy) => policy.reset_state(),
             #[cfg(feature = "torch")]

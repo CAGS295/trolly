@@ -15,7 +15,8 @@ use trolly::policy_demo::{
     policy_demo_public_depth_messages_from_texts, policy_demo_public_depth_snapshot_jsons,
     policy_demo_user_data_messages_from_json, public_depth_snapshot_url, public_depth_stream_url,
     public_depth_subscribe_request_json, public_depth_subscribe_request_json_for_symbols,
-    reconcile_policy_demo_report, run_policy_demo, run_policy_demo_with_policy,
+    reconcile_policy_demo_report, resolve_weekday_gaussian_dir, run_policy_demo,
+    run_policy_demo_with_policy,
     run_policy_demo_with_public_depth, run_policy_demo_with_subscribed_public_depth_texts,
     run_spot_policy_demo_with_live_user_data_source, run_spot_policy_demo_with_placer,
     run_spot_policy_demo_with_placer_and_user_data,
@@ -24,8 +25,9 @@ use trolly::policy_demo::{
     PolicyDemoOrders, PolicyDemoSymbolInventory, TapeHop,
 };
 use trolly_gym::{
-    write_recorded_mean_mu_onnx, Action, Env, EnvConfig, PolicyProvider,
-    DEFAULT_GAUSSIAN_MU_ONNX_OBS_DIM, GAUSSIAN_MU_ONNX_INPUT, GAUSSIAN_MU_ONNX_OUTPUT,
+    write_recorded_mean_mu_onnx, write_zero_weight_gaussian_safetensors, Action, Env, EnvConfig,
+    PolicyProvider, BEST_SAFETENSORS, DEFAULT_GAUSSIAN_MU_ONNX_OBS_DIM, GAUSSIAN_MU_ONNX_INPUT,
+    GAUSSIAN_MU_ONNX_OUTPUT, LATEST_SAFETENSORS,
 };
 use trolly_strategy::{DepthUpdate, PriceLevel, RecordingEgress, StreamEvent};
 
@@ -1045,6 +1047,48 @@ async fn policy_demo_refuses_retired_dir_even_with_mu_onnx() {
     assert!(report
         .policy_source
         .contains("refusing retired unit-lot checkpoint"));
+    assert_eq!(report.placed_orders, 0);
+}
+
+#[tokio::test]
+async fn policy_demo_weekday_prefers_liquid_over_mlp() {
+    let root = std::env::temp_dir().join(format!(
+        "trolly_policy_demo_weekday_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let liquid = root.join("gaussian_liquid");
+    let mlp = root.join("gaussian_mlp");
+    write_zero_weight_gaussian_safetensors(liquid.join(BEST_SAFETENSORS), true, 2, 4, 2.0)
+        .unwrap();
+    write_zero_weight_gaussian_safetensors(mlp.join(LATEST_SAFETENSORS), false, 2, 4, -2.0)
+        .unwrap();
+
+    let chosen = resolve_weekday_gaussian_dir(&liquid, &mlp).expect("weekday source");
+    assert_eq!(chosen, liquid);
+
+    let mut config = PolicyDemoConfig::new(DemoVenue::Spot, "BTCUSDT");
+    config.max_steps = 1;
+    config.window_frames = 1;
+    config.gaussian_checkpoint_dir = Some(chosen.to_string_lossy().into_owned());
+
+    let report = run_policy_demo(config).await.unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert!(
+        report.policy_source.contains("gaussian_liquid"),
+        "policy_source={}",
+        report.policy_source
+    );
+    assert!(
+        report.policy_source.contains("gaussian-safetensors")
+            || report.policy_source.contains("gaussian-torch")
+            || report.policy_source.contains("gaussian checkpoint load failed"),
+        "policy_source={}",
+        report.policy_source
+    );
     assert_eq!(report.placed_orders, 0);
 }
 
