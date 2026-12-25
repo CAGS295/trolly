@@ -23,7 +23,7 @@ Shipped so far (not the destination): global book CLI; stream-native spot/USDM b
 ## Meta
 
 - owner: Daily workplan orchestrator
-- last_run: 2026-12-24
+- last_run: 2026-12-25
 - max_parallel: 3
 - ship_branch: integrate/orchestrator-branches
 
@@ -3408,6 +3408,49 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 - notes: `20261224T053005Z` holdout was only live ETHBTC + PEPEUSDT — zero synthetic shock regimes, so `holdout_bench_score` cannot falsify overfitting the 4 evolve SYNTHUSDT tapes.
 - worker/orchestrator (2026-12-24): seeder adds `bench-*-holdout-{sym}` seeds 8001–8004 pre-tagged `benchmark-holdout`. Seed creates 11 slices; second seed idempotent. Acceptance: `cargo +stable test -p trolly-gym --test replay_slices --locked` 1 pass; `--lib --locked` 121 pass.
 
+### WP-249 — Gym-free Temporal CfC / Gaussian MLP inference from safetensors
+
+- status: done
+- repos: trolly
+- depends_on: [WP-247]
+- scope: crates/trolly-gym/src/safetensors_policy.rs, crates/trolly-gym/src/policy.rs, crates/trolly-gym/src/lib.rs, crates/trolly-gym/Cargo.toml, src/policy_demo.rs, tests/policy_demo_runner.rs
+- acceptance:
+  - add a **torch-free / ort-free** loader that reads `best.safetensors` (then `latest` / `final`) from a `gaussian_liquid` or `gaussian_mlp` dir using the `safetensors` crate, runs one-step Temporal CfC (`cfc_actor` + `cfc_mu`, hidden `[64, 64]`, `Δt` clamp `[0.05, 60]`, `MIN_TAU=0.15`) or MLP (`gauss_shared_*` + `gauss_mu`) in f32, applies `SignedTargetDeadband` + `Action::quantize_inventory`, and implements `PolicyProvider::reset_state`
+  - expose `CheckpointOrHoldPolicy::from_safetensors_gaussian_dir` (always compiled, not `torch`-gated); refuse `_retired_unit_lot_microstructure`
+  - `execute policy-demo` weekday default prefers `checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid` over `gaussian_mlp`; `load_gaussian_checkpoint_policy` uses the gym-free loader when `gym-torch` is off (and still prefers torch when that feature is on)
+  - offline tests (no libtorch): (1) write a tiny liquid safetensors with known identity-ish weights and prove `act` is finite Buy/Sell/Hold; (2) `reset_state` clears hidden state so the first post-reset step matches a fresh loader; (3) prefers `best.safetensors` over collapsed `latest`; (4) retired dirs error; (5) policy_demo weekday liquid dir is selected when both dirs exist with `mu.onnx` / weights
+  - `cargo +stable test -p trolly-gym --lib --locked` and `cargo +stable test --test policy_demo_runner --locked` pass
+- notes: Execution-loop gap. pop-os trains only `gaussian_liquid`; demo without `gym-torch` currently Holds. Do **not** change training `--continue` / `resolve_resume_checkpoint` / LR schedule (P3-a3 is still `pending`). Do not land WP-240.
+- worker/orchestrator (2026-12-25): `SafetensorsGaussianPolicy` loads tch dotted `.safetensors` (prefer `best` → `latest` → `final`) without libtorch/ort; Temporal CfC `cfc_actor`+`cfc_mu` and MLP `gauss_shared_*`+`gauss_mu`; `CheckpointOrHoldPolicy::from_safetensors_gaussian_dir` always compiled. Weekday autoload prefers `gaussian_liquid`. Acceptance: `cargo +stable test -p trolly-gym --lib --locked` 128 pass; `cargo +stable test --test policy_demo_runner --locked` 352 pass.
+
+### WP-250 — Frozen synth-shock holdouts stay holdout when live benches exist (`SIM P5`)
+
+- status: done
+- repos: trolly
+- depends_on: [WP-248]
+- scope: crates/trolly-gym/src/replay.rs, crates/trolly-gym/tests/replay_slices.rs
+- acceptance:
+  - add an offline unit test where the four WP-248 pre-tagged `benchmark-holdout` SYNTHUSDT regime slices (`normal` / `flash-crash` / `liquidity-freeze` / `melt-up-squeeze`) plus the four evolve `bench-*-SYNTHUSDT` slices plus live calm/volatile benches are partitioned: every pre-tagged holdout id stays in `benchmark-holdout`, evolve ids stay evolve, no train overlap
+  - add `holdout_covers_synth_regimes(holdout_slices) -> bool` (or equivalent) that is true iff holdout contains all four canonical synthetic regimes; false when holdout is only live ETHBTC+PEPEUSDT (the `20261224T053005Z` blind spot)
+  - do **not** retag live benches or change evolve selection rules
+  - `cargo +stable test -p trolly-gym --lib --locked` and `cargo +stable test -p trolly-gym --test replay_slices --locked` pass
+- notes: Eval coverage. `P3-a3` is `pending` so this is non-ML. Last published holdout had zero synthetic shocks (`holdout_bench_score=-14.3` from live tapes only).
+- worker/orchestrator (2026-12-25): `holdout_covers_synth_regimes` is true iff holdout includes all four canonical synth regimes. Partitioner already keeps pre-tagged `benchmark-holdout`; regression test proves WP-248 ids stay frozen when live calm/volatile benches exist. Live-only ETHBTC+PEPEUSDT helper is false. Acceptance: `cargo +stable test -p trolly-gym --lib --locked` 128 pass; `--test replay_slices --locked` 1 pass.
+
+### WP-251 — Trainer-metrics flags missing synth-shock holdouts and incomplete cosine
+
+- status: done
+- repos: trolly
+- depends_on: [WP-238]
+- scope: scripts/read-train-metrics.sh
+- acceptance:
+  - when `benchmark_results` / holdout rows lack all four synthetic regimes (`melt-up-squeeze`, `flash-crash`, `liquidity-freeze`, `normal`), emit `HOLDOUT_MISSING_SYNTH_SHOCKS` on `diagnostics[arch]`
+  - when `POST_PEAK_COLLAPSE` fires, include whether end-of-slice `lr` is still above `5e-5` (`COSINE_INCOMPLETE` vs `COSINE_COMPLETE`) so P3-a3 falsification is visible without scraping metrics.log by hand
+  - keep existing flags (`POST_PEAK_COLLAPSE`, `ONE-SIDED_SIGN_LOCK`, `SHOCK_PARALYSIS`, `CALM_MARKET_CHURN`, `NEGATIVE_BENCH_SCORE`, `BELOW_SIM_INCUMBENT`)
+  - offline: a small python fixture (inline in the script or `scripts/testdata/`) proves the two new flags from JSON shaped like `20261224T053005Z` (holdout = live only, last_lr=2.49e-4) and a complete-cosine counterfactual
+- notes: Eval telemetry for the pending `P3-a3` / WP-248 pop-os cycle. Do not fetch extra remotes or write `docs/training-sim.json`.
+- worker/orchestrator (2026-12-25): extracted diagnostics into `scripts/read_train_metrics_diagnostics.py`. `HOLDOUT_MISSING_SYNTH_SHOCKS` when holdout lacks the four synth regimes; `POST_PEAK_COLLAPSE` appends `COSINE_INCOMPLETE` if last_lr > 5e-5 else `COSINE_COMPLETE`. Fixture A (20261224T053005Z-shaped) and B (synth holdout + lr=3.75e-5) covered. Acceptance: `python3 scripts/test_read_train_metrics_diagnostics.py` 11 pass.
+
 ## Integration test reference
 
 ## Integration test reference
@@ -3525,4 +3568,4 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
   2. If `POST_PEAK_COLLAPSE` still fires after cosine completes (end lr <= 5e-5), persist `update_count` across `--continue` rather than stacking HL-Gauss.
 - do_not_schedule: numbered `N`-th-continued-tape WPs on `src/policy_demo.rs`; cloud-hosted GPU training; matrix-only NES work ahead of microstructure policy quality; stacking compensating penalties on a regressed HEAD without checking `docs/training-sim.json`; `WP-240` while `P3-a3` is `pending`.
 - trainer_notes: `origin/trainer/metrics` (`scripts/read-train-metrics.sh`) + `docs/training-sim.json` are the primary live telemetry and memory sources; `training-script-maintainer` backfills `docs/training-sim.json` and updates this section after each run.
-- orchestrator_last_read: 2026-12-24 (shipped WP-246 P3-a3 LR horizon 9000 + WP-247 inference prefers best.safetensors + WP-248 synthetic holdout seeds. `origin/trainer/metrics` `20261224T053005Z` P3-a2 `evolve=31.7` `POST_PEAK_COLLAPSE`. Next: wait for P3-a3 eval; do not land WP-240.)
+- orchestrator_last_read: 2026-12-25 (shipped WP-249 gym-free Temporal CfC safetensors inference + weekday liquid demo default; WP-250 frozen synth-shock holdout coverage helper; WP-251 HOLDOUT_MISSING_SYNTH_SHOCKS + COSINE_INCOMPLETE/COMPLETE. trainer/metrics still `20261224T053005Z` P3-a2 `evolve=31.7` `POST_PEAK_COLLAPSE` COSINE_INCOMPLETE. Did not land WP-240; P3-a3 still pending.)

@@ -15,3 +15,5 @@ justfile
 #patches
 .todo
 .env
+__pycache__/
+*.pyc
