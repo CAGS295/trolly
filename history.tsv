@@ -18,3 +18,4 @@ stamp	exit	mode	head	device	budget_secs	ticks	micro_mean_action/hold	matrix_nes_
 20261222T172645Z	0	--once	0a1464fc0339	cuda:0	3600	9040	-5.441/0.000		gaussian_liquid:-260.9(min=-272.4)
 20261223T160043Z	0	--once	75f27ca10e27	cuda:0	3600	9114	-6.908/0.000		gaussian_liquid:-3.0(min=-185.9)
 20261224T053005Z	0	--continue	845dc2a43f58	cuda:0	3600	9146	-3.245/0.000		gaussian_liquid:evolve=31.7/holdout=-14.3(min=-194.1)
+20261225T160035Z	0	--once	510a21d1a68d	cuda:0	3600	9750	-1.473/0.000		gaussian_liquid:evolve=186.7/holdout=188.0(min=-167.5)
