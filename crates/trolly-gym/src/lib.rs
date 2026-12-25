@@ -61,8 +61,9 @@ pub use policy::{
     QuantizeInventoryPolicy, DEFAULT_INVENTORY_DEADZONE, DEFAULT_TURNOVER_MIN_DELTA,
 };
 pub use replay::{
-    parse_tag_weights, partition_benchmarks_evolve_holdout, promote_live_held_out_benchmarks,
-    replay_slice_from_tagged, slice_bench_score, FeatureRingBuffer, OnPolicyRolloutBuffer,
+    holdout_covers_synth_regimes, parse_tag_weights, partition_benchmarks_evolve_holdout,
+    promote_live_held_out_benchmarks, replay_slice_from_tagged, slice_bench_score,
+    FeatureRingBuffer, OnPolicyRolloutBuffer,
     OnPolicyStep, ReplayBuffer, ReplayBufferSummary, SliceBenchmarkResult, SliceSamplingPolicy,
     TaggedTickSlice, TickSliceReplayBuffer, Trajectory, TrajectoryReplay, Transition,
     DEFAULT_LIVE_BENCH_CALM, DEFAULT_LIVE_BENCH_VOLATILE, LIVE_BENCH_CALM_SYMBOLS,

@@ -1105,6 +1105,32 @@ fn synthetic_regime_key(slice: &TaggedTickSlice) -> &'static str {
     }
 }
 
+/// Canonical synthetic shock / baseline regimes that frozen holdout must cover
+/// (SIM P5 / WP-250). Live-only holdouts do not match these keys.
+const CANONICAL_SYNTH_HOLDOUT_REGIMES: [&str; 4] = [
+    "melt-up-squeeze",
+    "flash-crash",
+    "liquidity-freeze",
+    "normal",
+];
+
+/// True iff `holdout_slices` includes all four canonical synthetic regimes
+/// (`melt-up-squeeze`, `flash-crash`, `liquidity-freeze`, `normal`).
+///
+/// Returns `false` when holdout is only live tapes (the `20261224T053005Z`
+/// blind spot: PEPEUSDT volatile + ETHBTC calm, zero synth shocks).
+pub fn holdout_covers_synth_regimes<'a>(
+    holdout_slices: impl IntoIterator<Item = &'a TaggedTickSlice>,
+) -> bool {
+    let mut seen = std::collections::BTreeSet::new();
+    for slice in holdout_slices {
+        seen.insert(synthetic_regime_key(slice));
+    }
+    CANONICAL_SYNTH_HOLDOUT_REGIMES
+        .iter()
+        .all(|regime| seen.contains(regime))
+}
+
 /// Deterministically partition benchmark slices in `buf` into disjoint
 /// `benchmark-evolve` (used to select `best.safetensors`) and frozen
 /// `benchmark-holdout` (evaluated at run end ONLY, never for checkpoint
@@ -1656,5 +1682,147 @@ mod tests {
         assert_eq!(holdout_set.len(), 3, "1 extra sim + 1 calm live + 1 volatile live");
         assert!(evolve_set.contains("bench-black-swan-melt-up-squeeze-SYNTHUSDT"));
         assert!(holdout_set.contains("bench-black-swan-flash-crash-extra-SYNTHUSDT"));
+    }
+
+    #[test]
+    fn partition_keeps_pretagged_synth_holdouts_when_live_benches_exist() {
+        let policy = SliceSamplingPolicy {
+            train_on_benchmarks: false,
+            ..Default::default()
+        };
+        let mut buf = TickSliceReplayBuffer::new(policy);
+
+        buf.push(
+            TaggedTickSlice::new(
+                "train-sol",
+                "SOLUSDT",
+                make_dummy_tape("train-sol", 16, 150.0),
+            )
+            .with_tags(["live"]),
+        );
+
+        // Evolve benches: tagged benchmark+sim+regime only (no holdout/evolve tag).
+        // The partitioner parks the first of each canonical regime in evolve.
+        let evolve_synth_ids = [
+            "bench-normal-baseline-SYNTHUSDT",
+            "bench-black-swan-flash-crash-SYNTHUSDT",
+            "bench-black-swan-liquidity-freeze-SYNTHUSDT",
+            "bench-black-swan-melt-up-squeeze-SYNTHUSDT",
+        ];
+        for (id, tag) in [
+            ("bench-normal-baseline-SYNTHUSDT", "normal"),
+            ("bench-black-swan-flash-crash-SYNTHUSDT", "flash-crash"),
+            ("bench-black-swan-liquidity-freeze-SYNTHUSDT", "liquidity-freeze"),
+            ("bench-black-swan-melt-up-squeeze-SYNTHUSDT", "melt-up-squeeze"),
+        ] {
+            buf.push(
+                TaggedTickSlice::new(id, "SYNTHUSDT", make_dummy_tape(id, 16, 100.0))
+                    .with_tags(["benchmark", "sim", tag])
+                    .with_benchmark(true),
+            );
+        }
+
+        // WP-248 frozen holdouts: pre-tagged benchmark + benchmark-holdout + regime + sim.
+        let holdout_synth_ids = [
+            "bench-normal-baseline-holdout-SYNTHUSDT",
+            "bench-black-swan-flash-crash-holdout-SYNTHUSDT",
+            "bench-black-swan-liquidity-freeze-holdout-SYNTHUSDT",
+            "bench-black-swan-melt-up-squeeze-holdout-SYNTHUSDT",
+        ];
+        for (id, tag) in [
+            ("bench-normal-baseline-holdout-SYNTHUSDT", "normal"),
+            (
+                "bench-black-swan-flash-crash-holdout-SYNTHUSDT",
+                "flash-crash",
+            ),
+            (
+                "bench-black-swan-liquidity-freeze-holdout-SYNTHUSDT",
+                "liquidity-freeze",
+            ),
+            (
+                "bench-black-swan-melt-up-squeeze-holdout-SYNTHUSDT",
+                "melt-up-squeeze",
+            ),
+        ] {
+            buf.push(
+                TaggedTickSlice::new(id, "SYNTHUSDT", make_dummy_tape(id, 16, 100.0))
+                    .with_tags(["benchmark", TAG_BENCHMARK_HOLDOUT, tag, "sim"])
+                    .with_benchmark(true),
+            );
+        }
+
+        // Live calm/volatile benches (at least 2 of each) so the partitioner
+        // still has a live split while frozen synth holdouts stay holdout.
+        for (id, sym, regime) in [
+            ("live-ethbtc-calm-1", "ETHBTC", "calm"),
+            ("live-btcusdt-calm-2", "BTCUSDT", "calm"),
+            ("live-pepe-vol-1", "PEPEUSDT", "volatile"),
+            ("live-doge-vol-2", "DOGEUSDT", "volatile"),
+        ] {
+            buf.push(
+                TaggedTickSlice::new(id, sym, make_dummy_tape(id, 16, 100.0))
+                    .with_tags(["benchmark", "live", regime])
+                    .with_benchmark(true),
+            );
+        }
+
+        let (evolve_ids, holdout_ids) = partition_benchmarks_evolve_holdout(&mut buf);
+        let train_set: std::collections::BTreeSet<_> =
+            buf.train_slices().iter().map(|s| s.slice_id.clone()).collect();
+        let evolve_set: std::collections::BTreeSet<_> = evolve_ids.iter().cloned().collect();
+        let holdout_set: std::collections::BTreeSet<_> = holdout_ids.iter().cloned().collect();
+
+        assert!(train_set.is_disjoint(&evolve_set), "train and evolve must not overlap");
+        assert!(train_set.is_disjoint(&holdout_set), "train and holdout must not overlap");
+        assert!(evolve_set.is_disjoint(&holdout_set), "evolve and holdout must not overlap");
+
+        for id in holdout_synth_ids {
+            assert!(
+                holdout_set.contains(id),
+                "pre-tagged {id} must stay in holdout; holdout={holdout_ids:?}"
+            );
+            assert!(
+                !evolve_set.contains(id),
+                "pre-tagged holdout {id} must not move to evolve"
+            );
+        }
+        for id in evolve_synth_ids {
+            assert!(
+                evolve_set.contains(id),
+                "unassigned synth {id} must stay in evolve; evolve={evolve_ids:?}"
+            );
+            assert!(
+                !holdout_set.contains(id),
+                "evolve synth {id} must not move to holdout"
+            );
+        }
+
+        assert!(
+            holdout_covers_synth_regimes(buf.holdout_benchmark_slices()),
+            "holdout must cover all four canonical synth regimes"
+        );
+    }
+
+    #[test]
+    fn holdout_covers_synth_regimes_false_for_live_only() {
+        // 20261224T053005Z holdout was PEPEUSDT volatile + ETHBTC calm only.
+        let eth = TaggedTickSlice::new(
+            "live-ethbtc-calm",
+            "ETHBTC",
+            make_dummy_tape("ethbtc", 16, 0.03),
+        )
+        .with_tags(["benchmark", "live", "calm"])
+        .with_benchmark(true);
+        let pepe = TaggedTickSlice::new(
+            "live-pepe-volatile",
+            "PEPEUSDT",
+            make_dummy_tape("pepe", 16, 0.00001),
+        )
+        .with_tags(["benchmark", "live", "volatile"])
+        .with_benchmark(true);
+        assert!(
+            !holdout_covers_synth_regimes([&eth, &pepe]),
+            "live-only holdout must not count as covering synth shock regimes"
+        );
     }
 }
