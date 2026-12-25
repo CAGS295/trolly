@@ -1,0 +1,118 @@
+{
+  "note": "Counterfactual: frozen holdout covers all four synth regimes; delayed cosine completed (last_lr=3.75e-5) after collapse.",
+  "run": {
+    "device": "cuda:0 AMD Radeon Graphics gfx1102",
+    "git_branch": "integrate/orchestrator-branches",
+    "exit_code": 0,
+    "mode": "once"
+  },
+  "progress": {
+    "data_mode": "replay",
+    "ticks_written": 9146,
+    "microstructure_mean_action_vs_hold": "-3.245/0.000",
+    "benchmark_results": {
+      "gaussian_liquid": [
+        {
+          "slice_id": "bench-black-swan-melt-up-squeeze-SYNTHUSDT",
+          "symbol": "SYNTHUSDT",
+          "tags": ["benchmark", "benchmark-evolve", "black-swan", "melt-up-squeeze", "sim"],
+          "excess_reward": 1105.5844,
+          "mean_abs_inventory": 0.9598848,
+          "mean_inventory": 0.616456,
+          "trades": 128,
+          "max_drawdown": 403.74622
+        },
+        {
+          "slice_id": "bench-normal-baseline-holdout-SYNTHUSDT",
+          "symbol": "SYNTHUSDT",
+          "tags": ["benchmark", "benchmark-holdout", "normal", "sim"],
+          "excess_reward": -2.4,
+          "mean_abs_inventory": 0.09,
+          "mean_inventory": -0.08,
+          "trades": 135,
+          "max_drawdown": 2.4
+        },
+        {
+          "slice_id": "bench-black-swan-flash-crash-holdout-SYNTHUSDT",
+          "symbol": "SYNTHUSDT",
+          "tags": ["benchmark", "benchmark-holdout", "black-swan", "flash-crash", "sim"],
+          "excess_reward": 40.0,
+          "mean_abs_inventory": 0.55,
+          "mean_inventory": -0.20,
+          "trades": 128,
+          "max_drawdown": 80.0
+        },
+        {
+          "slice_id": "bench-black-swan-liquidity-freeze-holdout-SYNTHUSDT",
+          "symbol": "SYNTHUSDT",
+          "tags": ["benchmark", "benchmark-holdout", "black-swan", "liquidity-freeze", "sim"],
+          "excess_reward": 12.0,
+          "mean_abs_inventory": 0.40,
+          "mean_inventory": 0.20,
+          "trades": 128,
+          "max_drawdown": 30.0
+        },
+        {
+          "slice_id": "bench-black-swan-melt-up-squeeze-holdout-SYNTHUSDT",
+          "symbol": "SYNTHUSDT",
+          "tags": ["benchmark", "benchmark-holdout", "black-swan", "melt-up-squeeze", "sim"],
+          "excess_reward": 90.0,
+          "mean_abs_inventory": 0.70,
+          "mean_inventory": 0.40,
+          "trades": 128,
+          "max_drawdown": 50.0
+        }
+      ]
+    },
+    "holdout_benchmark_results": {
+      "gaussian_liquid": [
+        {
+          "slice_id": "bench-normal-baseline-holdout-SYNTHUSDT",
+          "symbol": "SYNTHUSDT",
+          "tags": ["benchmark", "benchmark-holdout", "normal", "sim"],
+          "excess_reward": -2.4,
+          "mean_abs_inventory": 0.09,
+          "mean_inventory": -0.08,
+          "trades": 135,
+          "max_drawdown": 2.4
+        },
+        {
+          "slice_id": "bench-black-swan-flash-crash-holdout-SYNTHUSDT",
+          "symbol": "SYNTHUSDT",
+          "tags": ["benchmark", "benchmark-holdout", "black-swan", "flash-crash", "sim"],
+          "excess_reward": 40.0,
+          "mean_abs_inventory": 0.55,
+          "mean_inventory": -0.20,
+          "trades": 128,
+          "max_drawdown": 80.0
+        },
+        {
+          "slice_id": "bench-black-swan-liquidity-freeze-holdout-SYNTHUSDT",
+          "symbol": "SYNTHUSDT",
+          "tags": ["benchmark", "benchmark-holdout", "black-swan", "liquidity-freeze", "sim"],
+          "excess_reward": 12.0,
+          "mean_abs_inventory": 0.40,
+          "mean_inventory": 0.20,
+          "trades": 128,
+          "max_drawdown": 30.0
+        },
+        {
+          "slice_id": "bench-black-swan-melt-up-squeeze-holdout-SYNTHUSDT",
+          "symbol": "SYNTHUSDT",
+          "tags": ["benchmark", "benchmark-holdout", "black-swan", "melt-up-squeeze", "sim"],
+          "excess_reward": 90.0,
+          "mean_abs_inventory": 0.70,
+          "mean_inventory": 0.40,
+          "trades": 128,
+          "max_drawdown": 50.0
+        }
+      ]
+    },
+    "evolve_bench_score": {"gaussian_liquid": 31.7},
+    "holdout_bench_score": {"gaussian_liquid": 34.9}
+  },
+  "metrics_log": "=== microstructure gaussian_liquid max=3600s ===\n  checkpoint updates=7664 lr=2.50e-4 kl=0.0024 loss=0.0391 vloss=0.0231 mean_action=-0.955 hold=0.000 mean_|q|=0.035 mean_q=-0.035 bench_score=15.0 best_bench=15.0 elapsed=3002.6s\n  checkpoint updates=8465 lr=3.75e-5 kl=0.0003 loss=0.0401 vloss=0.0257 mean_action=-2.958 hold=0.000 mean_|q|=0.060 mean_q=0.054 bench_score=-706.2 best_bench=15.0 elapsed=3302.6s\n",
+  "sim": {
+    "incumbent_best": {"bench_score": 342.7, "git_head": "db0f9a5"}
+  }
+}
