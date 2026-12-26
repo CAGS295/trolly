@@ -3548,24 +3548,25 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
 - [x] **RPI overlay:** `binance-usd-m:RPI:SYMBOL` routing end-to-end, TUI Δ tab, isolation from canonical merge.
 
 ## Trainer guidance
-- generated_at: 2026-12-22T17:26:45Z
-- run: `--once` on pop-os (`origin/trainer/metrics`, head `dce9686` / `0a1464f` WP-237)
+- generated_at: 2026-12-26T10:03:30Z
+- run: `--once` timer on pop-os (`origin/trainer/metrics` `20261225T160035Z`, head `510a21d`, SIM `P3-a3`)
 - device: `cuda:0` AMD Radeon Graphics `gfx1102` (ROCm/HIP)
-- duration_secs: 3600
-- checkpoint: `checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid/latest.safetensors` (reset fresh via `TROLLY_RESET_GAUSSIAN_CHECKPOINT=1`)
-- sim_memory: `docs/training-sim.json` (incumbent best: `db0f9a5` `20261219T021328Z` `bench_score = +342.7`; `P4-a2` `improved`; `P3-a2` `improved` but collapse-absence falsified; `P3-a3` `pending`)
-- metrics: (live `origin/trainer/metrics` `20261224T053005Z` `--continue` @ `845dc2a`; trainer-maintainer should overwrite this block after the next slice)
-  - `bench_summary[gaussian_liquid]`: `evolve_bench_score = 31.7`, `holdout_bench_score = -14.3`, `bench_score = -2.3`
-  - `bench-black-swan-melt-up-squeeze-SYNTHUSDT`: `excess = +1105.6`, `mean_|q| = 0.960`
-  - `bench-black-swan-liquidity-freeze-SYNTHUSDT`: `excess = -112.9`, `mean_|q| = 0.982`
-  - `bench-black-swan-flash-crash-SYNTHUSDT`: `excess = -194.1`, `mean_|q| = 0.956`
-  - `bench-normal-baseline-SYNTHUSDT`: `excess = -3.2`, `mean_|q| = 0.084`
-  - `diagnostics[gaussian_liquid]`: `POST_PEAK_COLLAPSE` (peak=15.0 @ upd=7664 → worst=-706.2 @ upd=8465, last_lr=2.49e-4); `NEGATIVE_BENCH_SCORE`; `BELOW_SIM_INCUMBENT`
-- vs_broad_goal: `P3-a2` / WP-239 improved evolve to 31.7 and calmed `normal` (-3.2 bps, mean_|q|=0.084) but `POST_PEAK_COLLAPSE` persisted because delayed cosine 20k held full LR through the peak and `approx_kl<=0.0024` never tripped `target_kl=0.015`. Selector followed the pre-registered falsification: WP-246 shortens the horizon to 9,000 (40% hold = 3,600). Demo inference now prefers `best.safetensors` (WP-247). Frozen holdout now seeds disjoint synthetic shocks (WP-248). Do **not** land WP-240 until `P3-a3` is backfilled.
-- stop_training_until: none — pop-os should rebase ship, rebuild release `gpu_train_orchestrator`, honor `TROLLY_LR_DECAY_UPDATES=9000`, keep `TROLLY_RESET_GAUSSIAN_CHECKPOINT=0`, and run the next `gaussian_liquid` slice so `P3-a3` can be evaluated.
+- duration_secs: 3600 (9430 updates, 9750 ticks / 326 replay slices)
+- checkpoint: `checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid/latest.safetensors` = restored `best.safetensors` @ update 3152 (`TROLLY_RESET_GAUSSIAN_CHECKPOINT=0`)
+- sim_memory: `docs/training-sim.json` (incumbent best: `db0f9a5` `20261219T021328Z` `bench_score = +342.7`; `P3-a3` backfilled `improved` but collapse-absence falsified; `P3-a4` `pending`)
+- metrics: (live `origin/trainer/metrics` `20261225T160035Z` `--once` @ `510a21d`; trainer-maintainer should overwrite this block after the next slice)
+  - `bench_summary[gaussian_liquid]`: `evolve_bench_score = 186.7`, `holdout_bench_score = 188.0`, `bench_score = 168.9`
+  - `bench-black-swan-melt-up-squeeze-SYNTHUSDT`: `excess = +1110.5`, `mean_|q| = 0.953` (holdout +588.9)
+  - `bench-black-swan-liquidity-freeze-SYNTHUSDT`: `excess = -93.5`, `mean_|q| = 0.943` (holdout -167.5)
+  - `bench-black-swan-flash-crash-SYNTHUSDT`: `excess = +397.9`, `mean_|q| = 0.947` (holdout +1204.8)
+  - `bench-normal-baseline-SYNTHUSDT`: `excess = -0.6`, `mean_|q| = 0.044`
+  - `diagnostics[gaussian_liquid]`: `POST_PEAK_COLLAPSE` (peak=186.7 @ upd=3152 → worst=-1181.8 @ upd=3938, last=-844.8 @ upd=8655, last_lr=3.96e-5, `COSINE_COMPLETE`); `BELOW_SIM_INCUMBENT`
+- vs_broad_goal: `P3-a3` / WP-246 finished cosine in-slice and produced the first positive frozen holdout (188.0 ≈ evolve 186.7, so selection is not overfitting), calm `normal` -0.6 bps. Collapse persisted: the peak sits inside the 3600-update full-LR hold and the first checkpoint (-283.3) shows each slice re-heats the resumed basin because `update_count` restarts at 0. Pre-registered falsification → `P3-a4`: `TROLLY_LR_DECAY_UPDATES=1` (train.env only) = constant lr_min from update 1, equivalent to persisting `update_count` past the 9000 horizon.
+- stop_training_until: none — pop-os should rebase ship, honor `TROLLY_LR_DECAY_UPDATES=1`, keep `TROLLY_RESET_GAUSSIAN_CHECKPOINT=0`, and run the next `gaussian_liquid` slice so `P3-a4` can be evaluated.
 - recommended_ready_work:
-  1. Wait for pop-os `--once`/`--continue` to evaluate `P3-a3` (`TROLLY_LR_DECAY_UPDATES=9000`); do not land `WP-240` until `docs/training-sim.json` backfills that attempt.
-  2. If `POST_PEAK_COLLAPSE` still fires after cosine completes (end lr <= 5e-5), persist `update_count` across `--continue` rather than stacking HL-Gauss.
-- do_not_schedule: numbered `N`-th-continued-tape WPs on `src/policy_demo.rs`; cloud-hosted GPU training; matrix-only NES work ahead of microstructure policy quality; stacking compensating penalties on a regressed HEAD without checking `docs/training-sim.json`; `WP-240` while `P3-a3` is `pending`.
+  1. Wait for pop-os to evaluate `P3-a4`; success = first checkpoint evolve >= 36.7, no `POST_PEAK_COLLAPSE`, evolve >= 186.7, holdout >= 100, logged lr <= 3.75e-5.
+  2. If collapse still fires at constant lr_min → restore `TROLLY_LR_DECAY_UPDATES=9000` and unblock `WP-240` (HL-Gauss) as the next single P3 mechanism.
+  3. If `P3-a4` holds → implement real `update_count` persistence across `--continue` in code so fresh resets (`TROLLY_RESET_GAUSSIAN_CHECKPOINT=1`) still get the WP-246 hold+cosine.
+- do_not_schedule: numbered `N`-th-continued-tape WPs on `src/policy_demo.rs`; cloud-hosted GPU training; matrix-only NES work ahead of microstructure policy quality; stacking compensating penalties on a regressed HEAD without checking `docs/training-sim.json`; `WP-240` while `P3-a4` is `pending`.
 - trainer_notes: `origin/trainer/metrics` (`scripts/read-train-metrics.sh`) + `docs/training-sim.json` are the primary live telemetry and memory sources; `training-script-maintainer` backfills `docs/training-sim.json` and updates this section after each run.
 - orchestrator_last_read: 2026-12-25 (shipped WP-249 gym-free Temporal CfC safetensors inference + weekday liquid demo default; WP-250 frozen synth-shock holdout coverage helper; WP-251 HOLDOUT_MISSING_SYNTH_SHOCKS + COSINE_INCOMPLETE/COMPLETE. trainer/metrics still `20261224T053005Z` P3-a2 `evolve=31.7` `POST_PEAK_COLLAPSE` COSINE_INCOMPLETE. Did not land WP-240; P3-a3 still pending.)
