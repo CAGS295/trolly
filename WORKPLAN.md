@@ -3451,6 +3451,85 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 - notes: Eval telemetry for the pending `P3-a3` / WP-248 pop-os cycle. Do not fetch extra remotes or write `docs/training-sim.json`.
 - worker/orchestrator (2026-12-25): extracted diagnostics into `scripts/read_train_metrics_diagnostics.py`. `HOLDOUT_MISSING_SYNTH_SHOCKS` when holdout lacks the four synth regimes; `POST_PEAK_COLLAPSE` appends `COSINE_INCOMPLETE` if last_lr > 5e-5 else `COSINE_COMPLETE`. Fixture A (20261224T053005Z-shaped) and B (synth holdout + lr=3.75e-5) covered. Acceptance: `python3 scripts/test_read_train_metrics_diagnostics.py` 11 pass.
 
+### WP-252 — Binance Spot & USDM WebSocket API order placement (`order.place` / `order.cancel`)
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-015]
+- scope: crates/binance-spot-exec/src/ws_order.rs, crates/binance-spot-exec/src/endpoints.rs, crates/binance-spot-exec/src/lib.rs, crates/binance-usdm-exec/src/ws_order.rs, crates/binance-usdm-exec/src/endpoints.rs, crates/binance-usdm-exec/src/lib.rs
+- acceptance:
+  - add signed JSON-RPC WebSocket API order request builders and response parsers (`order.place` and `order.cancel`) to both `binance-spot-exec` (`wss://ws-api.binance.com:443/ws-api/v3` / demo `wss://demo-ws-api.binance.com/ws-api/v3`) and `binance-usdm-exec` (`wss://ws-fapi.binance.com/ws-fapi/v1` / demo `wss://testnet.binancefuture.com/ws-fapi/v1`), reusing existing `PlaceOrderRequest`, `build_order_params`, and HMAC-SHA256 signing
+  - provide a thin async WS order client (`SpotWsOrderClient` / `UsdmWsOrderClient`) with request-`id` correlation over a pluggable text-frame transport so orders can be sent on a persistent WS connection without per-order REST round-trips (while keeping existing REST `SpotOrderClient` / `UsdmOrderClient` intact as fallback)
+  - offline unit tests (mock WS transport, no network) prove: (1) signed `order.place` and `order.cancel` JSON-RPC frames include `apiKey`, `timestamp`, `signature`, and symbol/side/qty/type params; (2) `status: 200` ack parses to `PlaceOrderResponse`; (3) non-200 error response parses to `PlaceOrderError::Rejected` with code/msg; (4) out-of-order inbound frames correlate by JSON-RPC `id`
+  - `cargo +stable test -p binance-spot-exec -p binance-usdm-exec --locked` passes
+- notes: Non-ML execution-loop WP (safe to schedule while SIM `P3-a4` is pending). Eliminates REST-only outbound order placement latency for continuous paper/live trading.
+
+### WP-253 — Continuous target-inventory delta sizing & balance sync (`trolly-strategy`)
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-236]
+- scope: crates/trolly-strategy/src/sizing.rs, crates/trolly-strategy/src/lib.rs, crates/trolly-strategy/tests/
+- acceptance:
+  - add a gym-free `InventoryDeltaSizer` in `trolly-strategy` that converts continuous policy target inventory `a_t in [-1.0, 1.0]` into a signed order delta `delta_q = a_t * max_position_qty - (live_position + inflight_qty)` instead of discrete fixed-qty Buy/Sell quantization
+  - enforce `step_size` lot rounding (toward zero so risk never overshoots), `min_qty`, `min_notional` (given current mid/top-of-book price), and expose a startup/reconcile position sync helper (`sync_live_position`, `reserve_inflight`, `release_inflight`)
+  - offline unit tests prove: (1) `a_t` change from `0.0` to `+0.5` with `max_position_qty = 0.02` emits `Buy 0.01`; (2) repeated identical `a_t` with matching `live_position + inflight_qty` emits `None` (no duplicate orders while fills are in flight); (3) sub-`min_notional` or sub-`step_size` deltas are suppressed; (4) sign reversal from `+0.5` to `-0.5` emits a single `Sell` of `1.0 * max_position_qty` rounded to `step_size`
+  - `cargo +stable test -p trolly-strategy --locked` passes
+- notes: Non-ML execution-loop WP (disjoint from `WP-252` and `WP-255`; safe to schedule in parallel). Bridges continuous `SafetensorsGaussianPolicy` output `a_t` to real order sizes.
+
+### WP-254 — Paper-trading risk guards & kill switches (`trolly-strategy`)
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-253]
+- scope: crates/trolly-strategy/src/risk.rs, crates/trolly-strategy/src/lib.rs, crates/trolly-strategy/tests/
+- acceptance:
+  - add a gym-free `RiskGuard` in `trolly-strategy` enforcing: (1) hard max-inventory cap (`|live_position + inflight + proposed_delta| <= max_position_qty`, clamping or rejecting excess); (2) max drawdown / daily-loss kill switch that halts risk-increasing orders and optionally emits a reduce-only flatten action when triggered; (3) stale-feed timeout guard that blocks new orders when market data age exceeds `max_feed_age_ms`; (4) order rate-limit / max concurrent in-flight order cap
+  - expose explicit `RiskDecision::{Allow, Clamp(f64), Block(RiskTripReason), Flatten(RiskTripReason)}` and manual reset API
+  - offline unit tests cover every guard independently and verify that risk-reducing orders are still permitted (or flatten is emitted) when the inventory or drawdown guard trips
+  - `cargo +stable test -p trolly-strategy --locked` passes
+- notes: Non-ML execution-loop WP. Sequenced after `WP-253` to keep `crates/trolly-strategy/src/lib.rs` edits conflict-free.
+
+### WP-255 — Paper-trading PnL, fill, and mark-to-market telemetry ledger
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-249]
+- scope: src/paper_ledger.rs, src/lib.rs, tests/paper_ledger.rs, scripts/read-paper-metrics.sh
+- acceptance:
+  - add `PaperLedger` (`src/paper_ledger.rs`) that tracks live position, average entry price, realized PnL, unrealized mark-to-market PnL, cumulative fees, decision-mid vs fill-price slippage (bps), cumulative turnover, and peak-to-trough max drawdown
+  - append structured JSONL records (`fill`, `snapshot`, `risk_trip`) to a configurable log path (flushed per event so daemon restarts preserve history) and support optional replay/summary loading
+  - add `scripts/read-paper-metrics.sh <jsonl_path>` printing net PnL (realized + unrealized), max drawdown, fill count, turnover, mean slippage bps, and any risk trips
+  - offline unit tests (`tests/paper_ledger.rs`) verify long/short round-trip realized PnL, partial fills, fee/slippage accounting, max drawdown tracking, and JSONL write + read-back round-trip
+  - `cargo +stable test --test paper_ledger --locked` passes
+- notes: Non-ML execution-loop WP (disjoint from `WP-252` and `WP-253`; safe to schedule in parallel).
+
+### WP-256 — Continuous streaming `paper_trader` daemon (`tokio::select!`) over WS + local paper-fill fallback
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-249, WP-252, WP-253, WP-254, WP-255]
+- scope: src/bin/paper_trader.rs, src/paper_trader/, src/lib.rs, Cargo.toml, tests/paper_trader.rs
+- acceptance:
+  - add a dedicated long-running `paper_trader` binary with a `tokio::select!` event loop that processes live Binance depth ticks one-by-one (update local book -> step gym-free `SafetensorsGaussianPolicy` from `best.safetensors` -> `InventoryDeltaSizer` -> `RiskGuard` -> execute -> reconcile -> `PaperLedger`), with WS auto-reconnect + `policy.reset_state()` on reconnect and hot-reload when `best.safetensors` fingerprint changes
+  - support two execution backends behind one `PaperExecutionBackend` trait: (1) **Binance Demo WS API** (`WP-252` `order.place` / `order.cancel` + live user-data stream reconciliation, gated behind `--execute-demo-orders` + `RUN_BINANCE_DEMO_ORDERS=1`, with optional `--rest-fallback` flag); and (2) **Local top-of-book paper matching engine** (default when `RUN_BINANCE_DEMO_ORDERS!=1`, simulating fills against the live Binance L1/L2 book with configurable fee bps and execution latency)
+  - offline integration tests (`tests/paper_trader.rs`, injected mock depth/order streams, no network) prove: (1) multi-tick streaming loop steps CfC policy, sizes deltas, simulates local fills, and writes `PaperLedger` JSONL; (2) WS disconnect triggers `reset_state()` before resuming; (3) kill-switch trip halts new risk-increasing orders; (4) `RUN_BINANCE_DEMO_ORDERS=1` guard refuses live demo backend when unset
+  - `cargo +stable test --test paper_trader --locked` and `cargo +stable check --bin paper_trader --locked` pass
+- notes: Non-ML execution-loop WP. Replaces one-shot batch `policy_demo` for real continuous paper trading without breaking existing `policy_demo` CLI/tests.
+
+### WP-257 — `systemd` user service & runbook for `paper_trader`
+
+- status: todo
+- repos: trolly
+- depends_on: [WP-256]
+- scope: crates/trolly-gym/systemd/trolly-paper-trader.service, crates/trolly-gym/scripts/install-systemd-timers.sh, docs/paper-trading.md
+- acceptance:
+  - add `crates/trolly-gym/systemd/trolly-paper-trader.service` (`Restart=on-failure`, `RestartSec=10`, reads optional `~/.config/trolly/paper-trader.env`, defaults to safe local paper-fill backend `RUN_BINANCE_DEMO_ORDERS=0`, writes JSONL ledger under `checkpoints/paper_trader/`)
+  - extend `crates/trolly-gym/scripts/install-systemd-timers.sh` with an opt-in `--with-paper-trader` flag (so default training-only installs remain unchanged)
+  - add concise `docs/paper-trading.md` documenting local-sim vs Binance Demo WS mode, required env vars, ledger inspection via `scripts/read-paper-metrics.sh`, and kill-switch recovery
+  - `bash -n crates/trolly-gym/scripts/install-systemd-timers.sh` passes
+- notes: Non-ML execution-loop WP. Completes daemonized hands-off paper trading on `pop-os`.
+
 ## Integration test reference
 
 ## Integration test reference
