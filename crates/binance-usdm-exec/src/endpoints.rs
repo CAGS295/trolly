@@ -41,6 +41,11 @@ pub const USDM_DEMO_MARKET_STREAM_URL: &str = "wss://fstream.binancefuture.com";
 /// Production private user-data websocket base (`.../private/ws`).
 pub const USDM_PROD_WS_PRIVATE_BASE: &str = "wss://fstream.binance.com/private/ws";
 
+/// Production USDM Futures WebSocket API (`order.place` / `order.cancel`).
+pub const USDM_WS_API_URL: &str = "wss://ws-fapi.binance.com/ws-fapi/v1";
+/// Demo/testnet USDM Futures WebSocket API.
+pub const USDM_DEMO_WS_API_URL: &str = "wss://testnet.binancefuture.com/ws-fapi/v1";
+
 /// REST depth snapshot URL for USDM (production or demo base).
 pub fn usdm_depth_rest_url(base: &str, symbol: impl AsRef<str>, limit: u32) -> String {
     format!(
@@ -171,5 +176,14 @@ mod tests {
     fn ws_subscriptions_empty() {
         let ep = UsdmUserDataStream::new("k");
         assert!(ep.ws_subscriptions(["BTCUSDT"].iter()).is_empty());
+    }
+
+    #[test]
+    fn ws_api_urls_match_binance_futures_hosts() {
+        assert_eq!(USDM_WS_API_URL, "wss://ws-fapi.binance.com/ws-fapi/v1");
+        assert_eq!(
+            USDM_DEMO_WS_API_URL,
+            "wss://testnet.binancefuture.com/ws-fapi/v1"
+        );
     }
 }

@@ -166,6 +166,8 @@ pub enum OrderBuilderError {
 pub enum TransportError {
     #[error("http transport: {0}")]
     Http(String),
+    #[error("websocket transport: {0}")]
+    Ws(String),
 }
 
 #[derive(Debug, Error)]
@@ -176,6 +178,9 @@ pub enum PlaceOrderError {
     Transport(#[from] TransportError),
     #[error("binance api error {code}: {msg}")]
     Api { code: i64, msg: String },
+    /// WebSocket API JSON-RPC non-200 (`error.code` / `error.msg`). REST stays on [`Self::Api`].
+    #[error("binance rejected order {code}: {msg}")]
+    Rejected { code: i64, msg: String },
     #[error("unexpected response status {status}: {body}")]
     UnexpectedStatus { status: u16, body: String },
     #[error("failed to parse response: {0}")]
