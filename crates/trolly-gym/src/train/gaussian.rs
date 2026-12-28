@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use tch::{nn, nn::OptimizerConfig, Device, Kind, Tensor};
 
+use crate::hl_gauss::{fill_hl_gauss_target_probs_f32, HlGaussSpec};
 use crate::ppo::{
     GaussianActorCritic, PpoConfig, RolloutBatch, RungLiquidGaussian, TemporalLiquidState,
     WolfPpoConfig,
@@ -186,7 +187,9 @@ pub const DEFAULT_GAUSSIAN_TARGET_KL: f64 = 0.015;
 ///
 /// Uses Simple Policy Optimization (`use_spo = true`, arXiv:2401.16025v9) plus
 /// per-epoch KL early-stopping (`target_kl = Some(0.015)`) to keep 128-step
-/// BPTT inside a smooth trust region and prevent `POST_PEAK_COLLAPSE` (SIM `P3`).
+/// BPTT inside a smooth trust region, and an HL-Gauss categorical critic
+/// (`use_hl_gauss = true`, `m = 51`) so calm vs shock value scale does not
+/// dominate `smooth_l1` (SIM `P3` / WP-240).
 pub fn gaussian_liquid_wolf_config() -> WolfPpoConfig {
     let alpha_lose = 2.5e-4;
     WolfPpoConfig {
@@ -200,6 +203,7 @@ pub fn gaussian_liquid_wolf_config() -> WolfPpoConfig {
             use_adam: true,
             use_spo: true,
             target_kl: Some(DEFAULT_GAUSSIAN_TARGET_KL),
+            use_hl_gauss: true,
             ..Default::default()
         },
         alpha_lose,
@@ -361,6 +365,14 @@ impl GaussianPolicy {
         match self {
             Self::Mlp(m) => m.forward(obs),
             Self::LiquidRungs(m) => m.forward(obs),
+        }
+    }
+
+    /// HL-Gauss support when the liquid critic is categorical; `None` for MLP.
+    pub fn hl_gauss_spec(&self) -> Option<HlGaussSpec> {
+        match self {
+            Self::Mlp(_) => None,
+            Self::LiquidRungs(m) => m.hl_gauss_spec(),
         }
     }
 }
@@ -738,6 +750,45 @@ pub fn policy_surrogate_loss(
     }
 }
 
+/// Soft-target cross-entropy between critic logits `[..., m]` and HL-Gauss
+/// targets of `returns` `[...]`. Optional `mask` is `[E, T]` (1 = valid).
+fn hl_gauss_cross_entropy(
+    logits: &Tensor,
+    returns: &Tensor,
+    spec: HlGaussSpec,
+    mask: Option<&Tensor>,
+) -> Tensor {
+    let targets = hl_gauss_targets_tensor(returns, spec);
+    let log_p = logits.log_softmax(-1, Kind::Float);
+    let ce = -(&targets * log_p).sum_dim_intlist(&[-1i64][..], false, Kind::Float);
+    match mask {
+        Some(m) => {
+            let denom = m.sum(Kind::Float).clamp_min(1.0);
+            (ce * m).sum(Kind::Float) / denom
+        }
+        None => ce.mean(Kind::Float),
+    }
+}
+
+fn hl_gauss_targets_tensor(returns: &Tensor, spec: HlGaussSpec) -> Tensor {
+    let device = returns.device();
+    let shape = returns.size();
+    let n = shape.iter().copied().product::<i64>().max(0) as usize;
+    let m = spec.bins.max(1);
+    let flat = returns.flatten(0, -1);
+    let mut buf = vec![0.0_f32; n * m];
+    for i in 0..n {
+        let y = flat.double_value(&[i as i64]);
+        fill_hl_gauss_target_probs_f32(spec, y, &mut buf[i * m..(i + 1) * m]);
+    }
+    let mut out_shape = shape;
+    out_shape.push(m as i64);
+    Tensor::from_slice(&buf)
+        .reshape(&out_shape)
+        .to_kind(Kind::Float)
+        .to_device(device)
+}
+
 /// Schulman unbiased KL estimator `E[(r - 1) - log(r)]` over valid entries.
 pub fn approx_kl_from_log_ratio(log_ratio: &Tensor, mask: Option<&Tensor>) -> f64 {
     let _no_grad = tch::no_grad_guard();
@@ -837,15 +888,28 @@ impl GaussianPpoTrainer {
                     }
                 }
             }
-            let (mu, _, values) = self.actor_critic.forward(&batch.observations);
+            let (mu, values, logits) = match &self.actor_critic {
+                GaussianPolicy::LiquidRungs(net) if self.config.use_hl_gauss => {
+                    let (mu, _, values, logits, _) =
+                        net.forward_step_with_dt_and_logits(&batch.observations, None, 1.0);
+                    (mu, values, Some(logits))
+                }
+                _ => {
+                    let (mu, _, values) = self.actor_critic.forward(&batch.observations);
+                    (mu, values, None)
+                }
+            };
 
             let ratio = log_ratio.exp();
             let policy_loss =
                 policy_surrogate_loss(&ratio, &adv, self.config.clip_epsilon, self.config.use_spo)
                     .mean(Kind::Float);
-            // Smooth L1 (Huber) critic loss keeps value gradients bounded during
-            // extreme black-swan episodes instead of exploding like raw MSE.
-            let value_loss = values.smooth_l1_loss(&batch.returns, tch::Reduction::Mean, 1.0);
+            // HL-Gauss CE on the liquid critic; MLP (and HL-Gauss-off) stays
+            // Smooth L1 so extreme black-swan residuals stay bounded.
+            let value_loss = match (logits.as_ref(), self.actor_critic.hl_gauss_spec()) {
+                (Some(lg), Some(spec)) => hl_gauss_cross_entropy(lg, &batch.returns, spec, None),
+                _ => values.smooth_l1_loss(&batch.returns, tch::Reduction::Mean, 1.0),
+            };
             let entropy_bonus = entropy.mean(Kind::Float);
             let mu_reg = mu.square().mean(Kind::Float) * GAUSSIAN_MU_REG_COEF;
             let loss = &policy_loss + self.config.value_coef * &value_loss
@@ -883,11 +947,24 @@ impl GaussianPpoTrainer {
         let mut epochs_run = 0usize;
         let mut last_kl = 0.0_f64;
         for epoch in 0..self.config.ppo_epochs {
-            let (log_probs, entropy, mu, values) = self.actor_critic.evaluate_sequence_with_dt(
-                &batch.observations,
-                &batch.actions,
-                Some(&batch.dts),
-            );
+            let (log_probs, entropy, mu, values, logits) = match &self.actor_critic {
+                GaussianPolicy::LiquidRungs(net) if self.config.use_hl_gauss => {
+                    let (lp, ent, mu, val, lg) = net.evaluate_sequence_with_dt_and_logits(
+                        &batch.observations,
+                        &batch.actions,
+                        Some(&batch.dts),
+                    );
+                    (lp, ent, mu, val, Some(lg))
+                }
+                _ => {
+                    let (lp, ent, mu, val) = self.actor_critic.evaluate_sequence_with_dt(
+                        &batch.observations,
+                        &batch.actions,
+                        Some(&batch.dts),
+                    );
+                    (lp, ent, mu, val, None)
+                }
+            };
 
             let log_ratio = (&log_probs - &batch.old_log_probs) * &batch.mask;
             let kl = approx_kl_from_log_ratio(&log_ratio, Some(&batch.mask));
@@ -905,8 +982,15 @@ impl GaussianPpoTrainer {
                 policy_surrogate_loss(&ratio, &adv, self.config.clip_epsilon, self.config.use_spo);
             let policy_loss = (surr_loss * &batch.mask).sum(Kind::Float) / &mask_sum;
 
-            let v_err = values.smooth_l1_loss(&batch.returns, tch::Reduction::None, 1.0);
-            let value_loss = (v_err * &batch.mask).sum(Kind::Float) / &mask_sum;
+            let value_loss = match (logits.as_ref(), self.actor_critic.hl_gauss_spec()) {
+                (Some(lg), Some(spec)) => {
+                    hl_gauss_cross_entropy(lg, &batch.returns, spec, Some(&batch.mask))
+                }
+                _ => {
+                    let v_err = values.smooth_l1_loss(&batch.returns, tch::Reduction::None, 1.0);
+                    (v_err * &batch.mask).sum(Kind::Float) / &mask_sum
+                }
+            };
             let entropy_bonus = (&entropy * &batch.mask).sum(Kind::Float) / &mask_sum;
             let mu_reg =
                 (mu.square() * &batch.mask).sum(Kind::Float) / &mask_sum * GAUSSIAN_MU_REG_COEF;
@@ -2105,6 +2189,16 @@ mod tests {
         let liq = gaussian_wolf_config_for(GaussianArchitecture::LiquidRungs);
         assert!(liq.alpha_lose < mlp.alpha_lose);
         assert!(liq.alpha_win < mlp.alpha_win);
+        assert!(
+            gaussian_liquid_wolf_config().ppo.use_hl_gauss,
+            "liquid wolf config must enable HL-Gauss"
+        );
+        assert!(
+            !gaussian_microstructure_wolf_config().ppo.use_hl_gauss,
+            "MLP wolf config must keep a scalar critic"
+        );
+        assert_eq!(gaussian_liquid_wolf_config().ppo.hl_gauss_bins, 51);
+        assert!(!PpoConfig::default().use_hl_gauss);
     }
 
     static RESET_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

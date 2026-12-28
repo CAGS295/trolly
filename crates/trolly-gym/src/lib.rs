@@ -9,6 +9,7 @@ mod action;
 mod env;
 pub mod feeder;
 pub mod fingerprint;
+mod hl_gauss;
 mod observation;
 pub mod onnx;
 pub mod orchestrator;
@@ -41,6 +42,10 @@ pub use env::{
 pub use fingerprint::{
     load_sidecar, write_sidecar_for_checkpoint, ModelFingerprint, FINGERPRINT_SIDECAR,
 };
+pub use hl_gauss::{
+    decode_hl_gauss, hl_gauss_target_probs, symexp, symlog, HlGaussSpec, DEFAULT_HL_GAUSS_BINS,
+    DEFAULT_HL_GAUSS_SIGMA_SCALE, DEFAULT_HL_GAUSS_V_MAX, DEFAULT_HL_GAUSS_V_MIN,
+};
 pub use observation::{
     depth_half_spread_bps, features_from_event, join_feature_frames, normalized_depth_features,
     relative_return_bps, spread_to_bps, zero_stream_features, FeatureVector, MarketContextState,
@@ -63,10 +68,10 @@ pub use policy::{
 pub use replay::{
     holdout_covers_synth_regimes, parse_tag_weights, partition_benchmarks_evolve_holdout,
     promote_live_held_out_benchmarks, replay_slice_from_tagged, slice_bench_score,
-    FeatureRingBuffer, OnPolicyRolloutBuffer,
-    OnPolicyStep, ReplayBuffer, ReplayBufferSummary, SliceBenchmarkResult, SliceSamplingPolicy,
-    TaggedTickSlice, TickSliceReplayBuffer, Trajectory, TrajectoryReplay, Transition,
-    DEFAULT_LIVE_BENCH_CALM, DEFAULT_LIVE_BENCH_VOLATILE, LIVE_BENCH_CALM_SYMBOLS,
+    FeatureRingBuffer, OnPolicyRolloutBuffer, OnPolicyStep, ReplayBuffer, ReplayBufferSummary,
+    SliceBenchmarkResult, SliceSamplingPolicy, TaggedTickSlice, TickSliceReplayBuffer, Trajectory,
+    TrajectoryReplay, Transition, DEFAULT_LIVE_BENCH_CALM, DEFAULT_LIVE_BENCH_VOLATILE,
+    LIVE_BENCH_CALM_SYMBOLS,
 };
 pub use safetensors_policy::{
     gaussian_liquid_from_path, path_refuses_retired_unit_lot, resolve_inference_safetensors,

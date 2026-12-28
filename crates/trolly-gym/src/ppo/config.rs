@@ -1,5 +1,10 @@
 //! Hyperparameter structs for PPO and WoLF-PPO.
 
+use crate::hl_gauss::{
+    HlGaussSpec, DEFAULT_HL_GAUSS_BINS, DEFAULT_HL_GAUSS_SIGMA_SCALE, DEFAULT_HL_GAUSS_V_MAX,
+    DEFAULT_HL_GAUSS_V_MIN,
+};
+
 /// Actor-critic network architecture used by PPO trainers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActorCriticArchitecture {
@@ -52,6 +57,19 @@ pub struct PpoConfig {
     /// Optional per-epoch `approx_kl` early-stop ceiling (e.g. `Some(0.015)`).
     /// When exceeded after epoch 0, remaining PPO epochs abort cleanly.
     pub target_kl: Option<f64>,
+    /// Use an HL-Gauss categorical critic (`Linear(H, m)` softmax over `symlog`
+    /// bins) instead of a scalar `smooth_l1` value head. Default `false` so
+    /// matrix-game MLP PPO is unchanged; `gaussian_liquid_wolf_config` enables it.
+    pub use_hl_gauss: bool,
+    /// Number of HL-Gauss bins `m` (odd; inclusive of endpoints). Ignored unless
+    /// [`Self::use_hl_gauss`].
+    pub hl_gauss_bins: usize,
+    /// Inclusive lower edge of the `symlog` support.
+    pub hl_gauss_v_min: f64,
+    /// Inclusive upper edge of the `symlog` support.
+    pub hl_gauss_v_max: f64,
+    /// Gaussian CDF smoothing width as a multiple of bin spacing (`sigma = scale * delta`).
+    pub hl_gauss_sigma_scale: f64,
 }
 
 impl Default for PpoConfig {
@@ -68,6 +86,23 @@ impl Default for PpoConfig {
             use_adam: false,
             use_spo: false,
             target_kl: None,
+            use_hl_gauss: false,
+            hl_gauss_bins: DEFAULT_HL_GAUSS_BINS,
+            hl_gauss_v_min: DEFAULT_HL_GAUSS_V_MIN,
+            hl_gauss_v_max: DEFAULT_HL_GAUSS_V_MAX,
+            hl_gauss_sigma_scale: DEFAULT_HL_GAUSS_SIGMA_SCALE,
+        }
+    }
+}
+
+impl PpoConfig {
+    /// HL-Gauss support derived from these knobs (`bins` floored at 2).
+    pub fn hl_gauss_spec(&self) -> HlGaussSpec {
+        HlGaussSpec {
+            bins: self.hl_gauss_bins.max(2),
+            v_min: self.hl_gauss_v_min,
+            v_max: self.hl_gauss_v_max,
+            sigma_scale: self.hl_gauss_sigma_scale,
         }
     }
 }

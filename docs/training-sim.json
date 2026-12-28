@@ -364,8 +364,8 @@
         {
           "attempt_id": "P3-a4",
           "date": "2026-12-26",
-          "git_head": "pending (train.env-only, on top of 510a21d)",
-          "run_stamp": "pending_next_pop_os_run",
+          "git_head": "ad1a191",
+          "run_stamp": "20261228T085532Z",
           "what": "P3-a3 falsification branch, applied via train.env only: TROLLY_LR_DECAY_UPDATES=1. delayed_cosine_lr_scale then yields hold_updates=0 and scale=MIN_LR_SCALE (0.15) from update 1, i.e. constant lr_min (3.75e-5 lose / ~9.4e-6 win) for the whole slice. This is exactly the schedule a persisted update_count (>= 9000 after P3-a3) would produce, without a Rust change. No other knob or code change (SPO, target_kl, risk_aversion=0.25, hold_cost, reset=0 unchanged). Resume from best.safetensors @ P3-a3 update 3152 (evolve 186.7 / holdout 188.0).",
           "rationale": "P3-a3 shows collapse onsets right after the full-LR hold ends and the per-slice LR re-heat throws the resumed basin away (first checkpoint -283.3). Removing the re-heat isolates whether LR re-heat is the remaining P3 driver. The late -844.8 @ lr~4e-5 in P3-a3 is the counter-evidence this attempt tests directly.",
           "files": [
@@ -385,6 +385,70 @@
             "normal_excess": ">= -5 bps with mean_|q| <= 0.10",
             "logged_lr": "<= 3.75e-5 on every checkpoint",
             "falsification_condition": "If POST_PEAK_COLLAPSE still fires at constant lr_min, LR schedule is not the remaining P3 driver: restore TROLLY_LR_DECAY_UPDATES=9000 and unblock WP-240 (HL-Gauss value head) as the next single P3 mechanism. If it holds but evolve stalls below 186.7, keep lr_min and implement real update_count persistence in code so fresh resets still get the 3600-update hold."
+          },
+          "observed": {
+            "mode": "--once (timer), 3300s, 9847 ticks / 305 replay slices, 8611 updates",
+            "TROLLY_LR_DECAY_UPDATES": 1,
+            "bench_score": -780.2,
+            "evolve_bench_score": 187.6,
+            "holdout_bench_score": -964.4,
+            "melt_up_excess": 1184.7,
+            "flash_crash_excess": 521.6,
+            "freeze_excess": -143.1,
+            "normal_excess": -0.5,
+            "normal_mean_abs_q": 0.030,
+            "first_checkpoint_bench_score": 185.6,
+            "first_checkpoint_update": 780,
+            "first_checkpoint_lr": 9.37e-6,
+            "peak_update": 2351,
+            "peak_bench_score": 187.6,
+            "worst_post_peak": -782.1,
+            "worst_post_peak_update": 7047,
+            "last_checkpoint_bench_score": 144.7,
+            "last_checkpoint_update": 7828,
+            "max_approx_kl": 0.0018,
+            "logged_lr": "9.37e-6 or 3.75e-5 (always <= 3.75e-5)"
+          },
+          "fixed": [
+            "No per-slice LR re-heat: first checkpoint 185.6 within 150 of resumed 186.7 basin",
+            "evolve 187.6 held the P3-a3 peak",
+            "calm normal -0.5 bps / mean_|q|=0.030"
+          ],
+          "missed": [
+            "Collapse-absence falsified: 187.6 @ 2351 -> -782.1 @ 7047 at constant lr_min (flag silent because last recovered to 144.7)",
+            "holdout_bench_score -964.4 (latest always-short on holdout melt-up -1710 vs flash-crash +1217)"
+          ],
+          "verdict": "falsified"
+        },
+        {
+          "attempt_id": "P3-a5",
+          "date": "2026-12-28",
+          "git_head": "pending (WP-240 HL-Gauss on wp-240-hl-gauss)",
+          "run_stamp": "pending_next_pop_os_run",
+          "what": "HL-Gauss categorical critic on RungLiquidGaussian (m=51, support [-8,8], sigma=0.75*delta, CE vs HL-Gauss targets, decode symexp(E[z]) for GAE). Fresh init (TROLLY_RESET_GAUSSIAN_CHECKPOINT=1). Restore TROLLY_LR_DECAY_UPDATES=9000. Actor/SPO/KL/risk_aversion/hold_cost unchanged.",
+          "rationale": "P3-a4 showed collapse at constant lr_min, so LR is not the remaining driver. 400x calm-vs-shock critic scale (smooth_l1 on raw bps) is the next single mechanism.",
+          "files": [
+            "crates/trolly-gym/src/ppo/rung_liquid.rs",
+            "crates/trolly-gym/src/train/gaussian.rs",
+            "crates/trolly-gym/src/ppo/config.rs",
+            "crates/trolly-gym/src/hl_gauss.rs",
+            "crates/trolly-gym/src/lib.rs",
+            "crates/trolly-gym/train.env",
+            "docs/training-sim.json"
+          ],
+          "provenance": {
+            "arch": "gaussian_liquid",
+            "data_mode": "replay",
+            "resumed_checkpoint": false,
+            "reset_checkpoint": true
+          },
+          "predicted": {
+            "post_peak_collapse": "absent (no checkpoint >150 below running peak)",
+            "evolve_bench_score": "> 50 (target > 186.7)",
+            "holdout_bench_score": ">= 0",
+            "normal_excess": ">= -5 bps, mean_|q| <= 0.25",
+            "shock_mean_abs_q": "0.35..0.95 (not paralyzed)",
+            "falsification_condition": "If POST_PEAK_COLLAPSE still fires after a fresh HL-Gauss init that completed the 9k cosine (or ran >=3600 updates), do not stack more critic tricks; inspect GAE/BPTT truncation next."
           },
           "observed": null,
           "fixed": [],

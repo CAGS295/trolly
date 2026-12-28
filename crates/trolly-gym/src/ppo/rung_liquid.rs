@@ -23,6 +23,8 @@
 
 use tch::{nn, nn::Module, Kind, Tensor};
 
+use crate::hl_gauss::HlGaussSpec;
+
 use super::config::PpoConfig;
 use super::gaussian_actor_critic::{atanh, gaussian_log_prob, tanh_jacobian};
 
@@ -189,6 +191,8 @@ pub struct RungLiquidGaussian {
     mu_head: nn::Linear,
     log_std_head: nn::Linear,
     value_head: nn::Linear,
+    /// `Some` when the critic is an `m`-bin HL-Gauss head; `None` keeps scalar V.
+    hl_gauss: Option<HlGaussSpec>,
 }
 
 /// Alias emphasizing the temporal CfC architecture carried across ticks.
@@ -199,7 +203,8 @@ impl RungLiquidGaussian {
     /// vector (depth ladder + trailing market context) at every tick.
     pub fn new(vs: &nn::VarStore, obs_dim: i64, _rung_count: i64, config: &PpoConfig) -> Self {
         let p = vs.root();
-        let actor_cell = TemporalLiquidCell::new(&(&p / "cfc_actor"), obs_dim, &config.hidden_sizes);
+        let actor_cell =
+            TemporalLiquidCell::new(&(&p / "cfc_actor"), obs_dim, &config.hidden_sizes);
         let critic_cell =
             TemporalLiquidCell::new(&(&p / "cfc_critic"), obs_dim, &config.hidden_sizes);
 
@@ -211,18 +216,56 @@ impl RungLiquidGaussian {
             bs_init: Some(nn::Init::Const(0.0)),
             ..Default::default()
         };
+        let hl_gauss = if config.use_hl_gauss {
+            Some(config.hl_gauss_spec())
+        } else {
+            None
+        };
+        let value_out = hl_gauss.as_ref().map(|s| s.bins as i64).unwrap_or(1);
         Self {
             mu_head: nn::linear(&p / "cfc_mu", actor_cell.out_dim, 1, small_head),
             log_std_head: nn::linear(&p / "cfc_log_std", actor_cell.out_dim, 1, small_head),
             value_head: nn::linear(
                 &p / "cfc_value",
                 critic_cell.out_dim,
-                1,
+                value_out,
                 Default::default(),
             ),
             actor_cell,
             critic_cell,
+            hl_gauss,
         }
+    }
+
+    /// Whether the critic emits HL-Gauss logits instead of a scalar V.
+    pub fn uses_hl_gauss(&self) -> bool {
+        self.hl_gauss.is_some()
+    }
+
+    /// HL-Gauss support when enabled.
+    pub fn hl_gauss_spec(&self) -> Option<HlGaussSpec> {
+        self.hl_gauss
+    }
+
+    /// `cfc_value` output features (`m` bins or `1`).
+    pub fn value_head_out_features(&self) -> i64 {
+        self.value_head.ws.size()[0]
+    }
+
+    /// Softmax-decode HL-Gauss logits via `symexp(E[z])`, or squeeze a scalar head.
+    ///
+    /// Output shape is the logits shape without the last dim: `[B]` or `[E, T]`.
+    fn decode_value(&self, logits: &Tensor) -> Tensor {
+        let Some(spec) = self.hl_gauss else {
+            return logits.squeeze_dim(-1);
+        };
+        let probs = logits.softmax(-1, Kind::Float);
+        let centers: Vec<f32> = spec.bin_centers().iter().map(|&z| z as f32).collect();
+        let z = Tensor::from_slice(&centers)
+            .to_kind(Kind::Float)
+            .to_device(logits.device());
+        let expected_z = (&probs * z).sum_dim_intlist(&[-1i64][..], false, Kind::Float);
+        expected_z.sign() * (expected_z.abs().exp() - 1.0)
     }
 
     pub fn device(&self) -> tch::Device {
@@ -256,6 +299,19 @@ impl RungLiquidGaussian {
         state: Option<&TemporalLiquidState>,
         dt_secs: f32,
     ) -> (Tensor, Tensor, Tensor, TemporalLiquidState) {
+        let (mu, log_std, value, _logits, next) =
+            self.forward_step_with_dt_and_logits(obs, state, dt_secs);
+        (mu, log_std, value, next)
+    }
+
+    /// Same as [`Self::forward_step_with_dt`] plus critic logits
+    /// (`[B, m]` when HL-Gauss, else `[B, 1]`).
+    pub fn forward_step_with_dt_and_logits(
+        &self,
+        obs: &Tensor,
+        state: Option<&TemporalLiquidState>,
+        dt_secs: f32,
+    ) -> (Tensor, Tensor, Tensor, Tensor, TemporalLiquidState) {
         let x = obs.to_kind(Kind::Float);
         let batch = x.size()[0];
         let zero_fallback;
@@ -274,11 +330,13 @@ impl RungLiquidGaussian {
             .forward(&h_actor)
             .squeeze_dim(-1)
             .clamp(-2.0, 0.5);
-        let value = self.value_head.forward(&h_critic).squeeze_dim(-1);
+        let logits = self.value_head.forward(&h_critic);
+        let value = self.decode_value(&logits);
         (
             mu,
             log_std,
             value,
+            logits,
             TemporalLiquidState {
                 actor_h: next_actor_h,
                 critic_h: next_critic_h,
@@ -344,6 +402,18 @@ impl RungLiquidGaussian {
         obs_seq: &Tensor,
         dt_seq: Option<&Tensor>,
     ) -> (Tensor, Tensor, Tensor) {
+        let (mu, log_std, values, _logits) =
+            self.forward_sequence_with_dt_and_logits(obs_seq, dt_seq);
+        (mu, log_std, values)
+    }
+
+    /// Same as [`Self::forward_sequence_with_dt`] plus critic logits
+    /// (`[E, T, m]` when HL-Gauss, else `[E, T, 1]`).
+    pub fn forward_sequence_with_dt_and_logits(
+        &self,
+        obs_seq: &Tensor,
+        dt_seq: Option<&Tensor>,
+    ) -> (Tensor, Tensor, Tensor, Tensor) {
         let h_actor = self.actor_cell.forward_sequence_with_dt(obs_seq, dt_seq);
         let h_critic = self.critic_cell.forward_sequence_with_dt(obs_seq, dt_seq);
         let mu = self.mu_head.forward(&h_actor).squeeze_dim(-1);
@@ -352,8 +422,9 @@ impl RungLiquidGaussian {
             .forward(&h_actor)
             .squeeze_dim(-1)
             .clamp(-2.0, 0.5);
-        let values = self.value_head.forward(&h_critic).squeeze_dim(-1);
-        (mu, log_std, values)
+        let logits = self.value_head.forward(&h_critic);
+        let values = self.decode_value(&logits);
+        (mu, log_std, values, logits)
     }
 
     /// Single-pass sequence evaluation for recurrent PPO BPTT (`Δt = 1.0`).
@@ -375,12 +446,25 @@ impl RungLiquidGaussian {
         actions_seq: &Tensor,
         dt_seq: Option<&Tensor>,
     ) -> (Tensor, Tensor, Tensor, Tensor) {
-        let (mu, log_std, values) = self.forward_sequence_with_dt(obs_seq, dt_seq);
+        let (log_prob, entropy, mu, values, _logits) =
+            self.evaluate_sequence_with_dt_and_logits(obs_seq, actions_seq, dt_seq);
+        (log_prob, entropy, mu, values)
+    }
+
+    /// Same as [`Self::evaluate_sequence_with_dt`] plus critic logits for CE loss.
+    pub fn evaluate_sequence_with_dt_and_logits(
+        &self,
+        obs_seq: &Tensor,
+        actions_seq: &Tensor,
+        dt_seq: Option<&Tensor>,
+    ) -> (Tensor, Tensor, Tensor, Tensor, Tensor) {
+        let (mu, log_std, values, logits) =
+            self.forward_sequence_with_dt_and_logits(obs_seq, dt_seq);
         let action = actions_seq.clamp(-0.999_999, 0.999_999);
         let pre_tanh = atanh(&action);
         let log_prob = gaussian_log_prob(&pre_tanh, &mu, &log_std) - tanh_jacobian(&pre_tanh);
         let entropy = 0.5 * (1.0 + std::f64::consts::LN_2 + std::f64::consts::PI.ln()) + &log_std;
-        (log_prob, entropy, mu, values)
+        (log_prob, entropy, mu, values, logits)
     }
 
     /// Single-tick stateless convenience wrapper (starts from zero hidden state).
@@ -589,5 +673,78 @@ mod tests {
             dist_long > dist_short,
             "larger dt must move hidden state further from prior state: long={dist_long} short={dist_short}"
         );
+    }
+
+    fn hl_gauss_config() -> PpoConfig {
+        PpoConfig {
+            use_hl_gauss: true,
+            ..PpoConfig::default()
+        }
+    }
+
+    #[test]
+    fn hl_gauss_value_head_is_m_bins_but_decoded_value_stays_scalar() {
+        let vs = nn::VarStore::new(Device::Cpu);
+        let obs_dim = 20_i64;
+        let ac = RungLiquidGaussian::new(&vs, obs_dim, 4, &hl_gauss_config());
+        assert!(ac.uses_hl_gauss());
+        assert_eq!(ac.value_head_out_features(), 51);
+        let obs = Tensor::randn(&[3, obs_dim], (Kind::Float, Device::Cpu));
+        let (mu, log_std, value) = ac.forward(&obs);
+        assert_eq!(mu.size(), vec![3]);
+        assert_eq!(log_std.size(), vec![3]);
+        assert_eq!(value.size(), vec![3]);
+        let (_, _, _, logits, _) = ac.forward_step_with_dt_and_logits(&obs, None, 1.0);
+        assert_eq!(logits.size(), vec![3, 51]);
+        let obs_seq = Tensor::randn(&[2, 5, obs_dim], (Kind::Float, Device::Cpu));
+        let (seq_mu, _, seq_val, seq_logits) =
+            ac.forward_sequence_with_dt_and_logits(&obs_seq, None);
+        assert_eq!(seq_mu.size(), vec![2, 5]);
+        assert_eq!(seq_val.size(), vec![2, 5]);
+        assert_eq!(seq_logits.size(), vec![2, 5, 51]);
+    }
+
+    #[test]
+    fn hl_gauss_value_head_checkpoint_round_trip() {
+        let cfg = hl_gauss_config();
+        let obs_dim = 20_i64;
+        let vs_orig = nn::VarStore::new(Device::Cpu);
+        let ac_orig = RungLiquidGaussian::new(&vs_orig, obs_dim, 4, &cfg);
+        assert_eq!(ac_orig.value_head_out_features(), 51);
+        let obs = Tensor::randn(&[2, obs_dim], (Kind::Float, Device::Cpu));
+        let (mu_b, ls_b, val_b, logits_b, _) =
+            ac_orig.forward_step_with_dt_and_logits(&obs, None, 1.0);
+
+        let path = std::env::temp_dir().join(format!(
+            "trolly_gym_hl_gauss_cfc_value_{}.safetensors",
+            std::process::id()
+        ));
+        vs_orig.save(&path).expect("save HL-Gauss checkpoint");
+
+        let mut vs_new = nn::VarStore::new(Device::Cpu);
+        let ac_new = RungLiquidGaussian::new(&vs_new, obs_dim, 4, &cfg);
+        vs_new.load(&path).expect("load HL-Gauss checkpoint");
+        let (mu_a, ls_a, val_a, logits_a, _) =
+            ac_new.forward_step_with_dt_and_logits(&obs, None, 1.0);
+
+        let mu_err = (&mu_b - &mu_a).abs().max().double_value(&[]);
+        let ls_err = (&ls_b - &ls_a).abs().max().double_value(&[]);
+        let val_err = (&val_b - &val_a).abs().max().double_value(&[]);
+        let logit_err = (&logits_b - &logits_a).abs().max().double_value(&[]);
+        assert!(mu_err < 1e-6, "HL-Gauss mu mismatch after load: {mu_err}");
+        assert!(
+            ls_err < 1e-6,
+            "HL-Gauss log_std mismatch after load: {ls_err}"
+        );
+        assert!(
+            val_err < 1e-6,
+            "HL-Gauss decoded V mismatch after load: {val_err}"
+        );
+        assert!(
+            logit_err < 1e-6,
+            "HL-Gauss 51-way logits mismatch after load: {logit_err}"
+        );
+        assert_eq!(logits_a.size(), vec![2, 51]);
+        let _ = std::fs::remove_file(&path);
     }
 }
