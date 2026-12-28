@@ -3630,8 +3630,8 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
 - [x] **RPI overlay:** `binance-usd-m:RPI:SYMBOL` routing end-to-end, TUI Δ tab, isolation from canonical merge.
 
 ## Trainer guidance
-- generated_at: 2026-12-28T09:10:00Z
-- run: `--once` timer on pop-os (`origin/trainer/metrics` `20261228T085532Z`, head `ad1a191`, SIM `P3-a4`)
+- generated_at: 2026-12-28T10:15:00Z
+- run: `--once` timer on pop-os (`origin/trainer/metrics` `20261228T085532Z` + replicate `20261228T095531Z`, both SIM `P3-a4`; the second row's `git_head 810cdb7` is publish-time — it started 09:00Z before `8f54e7f` and trained LR=1/reset=0)
 - device: `cuda:0` AMD Radeon Graphics `gfx1102` (ROCm/HIP)
 - duration_secs: 3300 (8611 updates, 9847 ticks / 305 replay slices)
 - checkpoint: `checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid/best.safetensors` @ update 2351 (`evolve=187.6`); `latest` recovered to 144.7 @ 7828. Next slice is a one-shot HL-Gauss reset (`TROLLY_RESET_GAUSSIAN_CHECKPOINT=1`)
@@ -3644,7 +3644,7 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
   - `bench-normal-baseline-SYNTHUSDT`: `excess = -0.5`, `mean_|q| = 0.030`
   - `diagnostics[gaussian_liquid]`: `ONE-SIDED_SIGN_LOCK` (holdout always-short: melt-up -1710 vs flash-crash +1217); `NEGATIVE_BENCH_SCORE` (-780.2); `BELOW_SIM_INCUMBENT`. Mid-slice collapse 187.6@2351 → -782.1@7047 at constant lr_min; flag silent because last recovered to 144.7.
 - vs_broad_goal: `P3-a4` held the evolve basin (first ckpt 185.6, evolve 187.6) with no LR re-heat, but collapse-absence and holdout (>=100) were falsified at constant lr_min. LR is not the remaining P3 driver. Orchestrator restored `TROLLY_LR_DECAY_UPDATES=9000` and landed WP-240 HL-Gauss (`P3-a5`) with one-shot reset.
-- stop_training_until: none — pop-os should rebase ship, honor `TROLLY_LR_DECAY_UPDATES=9000` and `TROLLY_RESET_GAUSSIAN_CHECKPOINT=1` for **one** HL-Gauss slice, then the maintainer can clear reset=0.
+- stop_training_until: none — the 10:00Z slice ran the one-shot HL-Gauss fresh init (`reset=1`, `LR_DECAY_UPDATES=9000`); maintainer cleared `TROLLY_RESET_GAUSSIAN_CHECKPOINT=0` so the 11:00Z/12:00Z slices continue that init. Evaluate `P3-a5` on the 10:00Z row plus the continuation rows.
 - recommended_ready_work:
   1. Wait for pop-os to evaluate `P3-a5` (WP-240 HL-Gauss fresh init). Success = no checkpoint >150 below peak, evolve > 50 (target > 186.7), holdout >= 0, calm `normal` >= -5 bps / mean_|q| <= 0.25, shock mean_|q| 0.35..0.95.
   2. If collapse still fires after a completed 9k cosine (or ≥3600 updates) on the fresh HL-Gauss init → do not stack more critic tricks; inspect GAE/BPTT truncation next. Do **not** land WP-241 until `P3-a5` backfills.

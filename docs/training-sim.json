@@ -407,7 +407,8 @@
             "last_checkpoint_bench_score": 144.7,
             "last_checkpoint_update": 7828,
             "max_approx_kl": 0.0018,
-            "logged_lr": "9.37e-6 or 3.75e-5 (always <= 3.75e-5)"
+            "logged_lr": "9.37e-6 or 3.75e-5 (always <= 3.75e-5)",
+            "replicate_20261228T095531Z": "Second P3-a4 slice (started 09:00:27Z, before 8f54e7f landed; steering LR_DECAY_UPDATES=1 / reset=0; run.json git_head 810cdb7 is publish-time, fixed by TROLLY_RUN_GIT_HEAD). 8588 updates. Checkpoints bimodal at constant lr_min: ~108..120 vs ~-722..-784 alternating (5 of 11 collapsed). evolve 138.3 (melt-up +839.1, flash +517.9, freeze -128.8), holdout -114.2 (melt-up -434.0, flash +1219.2), normal -1.0 / mean_|q| 0.043. Reinforces falsified."
           },
           "fixed": [
             "No per-slice LR re-heat: first checkpoint 185.6 within 150 of resumed 186.7 basin",
@@ -424,7 +425,7 @@
           "attempt_id": "P3-a5",
           "date": "2026-12-28",
           "git_head": "8f54e7f",
-          "run_stamp": "pending_next_pop_os_run",
+          "run_stamp": "pending: pop-os timer slice started 2026-12-28T10:00Z (reset=1 one-shot); later slices continue with reset=0",
           "what": "HL-Gauss categorical critic on RungLiquidGaussian (m=51, support [-8,8], sigma=0.75*delta, CE vs HL-Gauss targets, decode symexp(E[z]) for GAE). Fresh init (TROLLY_RESET_GAUSSIAN_CHECKPOINT=1). Restore TROLLY_LR_DECAY_UPDATES=9000. Actor/SPO/KL/risk_aversion/hold_cost unchanged.",
           "rationale": "P3-a4 showed collapse at constant lr_min, so LR is not the remaining driver. 400x calm-vs-shock critic scale (smooth_l1 on raw bps) is the next single mechanism.",
           "files": [
