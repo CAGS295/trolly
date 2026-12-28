@@ -152,6 +152,11 @@ load_train_env() {
 }
 load_train_env
 
+# The tick feeder timer rebases this same checkout every 15 min, so HEAD and
+# train.env can move mid-slice; publish reports what this slice trained with.
+export TROLLY_RUN_GIT_HEAD="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+export TROLLY_RUN_TRAIN_ENV_BLOB="$(git hash-object crates/trolly-gym/train.env 2>/dev/null || echo none)"
+
 export LIBTORCH_USE_PYTORCH="${LIBTORCH_USE_PYTORCH:-1}"
 export LIBTORCH_BYPASS_VERSION_CHECK="${LIBTORCH_BYPASS_VERSION_CHECK:-1}"
 export TROLLY_TRAIN_DURATION_SECS="${TROLLY_TRAIN_DURATION_SECS:-120}"

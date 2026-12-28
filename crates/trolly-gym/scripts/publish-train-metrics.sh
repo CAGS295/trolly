@@ -70,9 +70,9 @@ if [[ -f "$RUN_LOG" ]]; then
     | scrub >"$STAGE/tail.log"
 fi
 
-HEAD_SHA="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+HEAD_SHA="${TROLLY_RUN_GIT_HEAD:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
 HEAD_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
-TRAIN_ENV_SHA="$(git hash-object crates/trolly-gym/train.env 2>/dev/null || echo none)"
+TRAIN_ENV_SHA="${TROLLY_RUN_TRAIN_ENV_BLOB:-$(git hash-object crates/trolly-gym/train.env 2>/dev/null || echo none)}"
 DEVICE_LINE="$(grep -m1 -oE 'device=[^ ]+' "$RUN_LOG" 2>/dev/null || true)"
 STEERING="$(grep -E '^steering: ' "$RUN_LOG" 2>/dev/null | sed 's/^steering: //' | scrub || true)"
 
