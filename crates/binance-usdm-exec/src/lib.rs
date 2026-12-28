@@ -21,6 +21,7 @@ mod listen_key;
 mod order;
 mod parse;
 mod types;
+mod ws_order;
 
 pub use account::{is_position_closed, UsdmAccountBookkeeping};
 pub use auth::{current_timestamp_ms, sign_hmac_sha256_hex, signed_params_payload};
@@ -30,8 +31,8 @@ pub use egress::{
 };
 pub use endpoints::{
     ApiCredentials, UsdmUserDataStream, USDM_DEMO_MARKET_STREAM_URL, USDM_DEMO_REST_BASE_URL,
-    USDM_DEMO_WS_PRIVATE_BASE, USDM_PROD_WS_PRIVATE_BASE, USDM_REST_BASE_URL,
-    usdm_depth_rest_url,
+    USDM_DEMO_WS_API_URL, USDM_DEMO_WS_PRIVATE_BASE, USDM_PROD_WS_PRIVATE_BASE, USDM_REST_BASE_URL,
+    USDM_WS_API_URL, usdm_depth_rest_url,
 };
 pub use listen_key::{ListenKeyClient, ListenKeyError};
 pub use order::{
@@ -46,6 +47,11 @@ pub use parse::{parse_user_events, ParseError};
 pub use types::{
     BalanceChange, MarginCall, MarginCallPosition, OrderTradeUpdate, PositionChange, PositionKey,
     SymbolBookkeeping, UsdmExec, UsdmExecUpdate,
+};
+pub use ws_order::{
+    CancelOrderRequest, UsdmWsOrderClient, WsTextTransport, WsTransportError,
+    build_cancel_order_params, build_order_cancel_frame, build_order_place_frame,
+    build_signed_ws_params, parse_ws_place_order_response, rpc_id_from_frame,
 };
 
 #[cfg(test)]

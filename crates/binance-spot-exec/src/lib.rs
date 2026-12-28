@@ -12,6 +12,7 @@ mod handler;
 mod ingress;
 mod order;
 mod parse;
+mod ws_order;
 
 pub use account::AccountBook;
 pub use auth::{build_subscribe_signature_params, current_timestamp_ms, sign_hmac_sha256_hex};
@@ -21,7 +22,8 @@ pub use egress::{
 };
 pub use endpoints::{
     ApiCredentials, BinanceSpotUserStream, SPOT_DEMO_MARKET_STREAM_URL, SPOT_DEMO_REST_BASE_URL,
-    SPOT_DEMO_ORDER_BASE_URL, SPOT_DEMO_WS_API_URL, SPOT_REST_BASE_URL, spot_depth_rest_url,
+    SPOT_DEMO_ORDER_BASE_URL, SPOT_DEMO_WS_API_URL, SPOT_REST_BASE_URL, SPOT_WS_API_URL,
+    spot_depth_rest_url,
 };
 pub use order::{
     BinanceApiErrorBody, HttpResponse, OrderBuilderError, OrderSide, OrderTransport, OrderType,
@@ -36,6 +38,11 @@ pub use events::{
 pub use handler::{SpotExecContext, SpotExecHandler};
 pub use ingress::{build_multiplexor, ingest_user_data};
 pub use parse::{ParseError, parse_user_data_message};
+pub use ws_order::{
+    CancelOrderRequest, SpotWsOrderClient, WsTextTransport, WsTransportError,
+    build_cancel_order_params, build_order_cancel_frame, build_order_place_frame,
+    build_signed_ws_params, parse_ws_place_order_response, rpc_id_from_frame,
+};
 
 /// Append [`ACCOUNT_ROUTE_ID`] when absent so account events route through the multiplexor.
 pub fn exec_subscription_symbols(symbols: &[impl AsRef<str>]) -> Vec<String> {
