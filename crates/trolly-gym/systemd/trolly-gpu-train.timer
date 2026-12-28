@@ -1,9 +1,9 @@
 [Unit]
-Description=Start trolly GPU training at local weekday working hours
+Description=Run trolly GPU training hourly during overnight sleeping hours (02:00-07:00 local, daily)
 
 [Timer]
-OnCalendar=Mon..Fri 09:00
-Persistent=true
+OnCalendar=*-*-* 02..06:00:00
+Persistent=false
 AccuracySec=1min
 
 [Install]
