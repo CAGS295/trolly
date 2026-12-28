@@ -423,7 +423,7 @@
         {
           "attempt_id": "P3-a5",
           "date": "2026-12-28",
-          "git_head": "pending (WP-240 HL-Gauss on wp-240-hl-gauss)",
+          "git_head": "8f54e7f",
           "run_stamp": "pending_next_pop_os_run",
           "what": "HL-Gauss categorical critic on RungLiquidGaussian (m=51, support [-8,8], sigma=0.75*delta, CE vs HL-Gauss targets, decode symexp(E[z]) for GAE). Fresh init (TROLLY_RESET_GAUSSIAN_CHECKPOINT=1). Restore TROLLY_LR_DECAY_UPDATES=9000. Actor/SPO/KL/risk_aversion/hold_cost unchanged.",
           "rationale": "P3-a4 showed collapse at constant lr_min, so LR is not the remaining driver. 400x calm-vs-shock critic scale (smooth_l1 on raw bps) is the next single mechanism.",
