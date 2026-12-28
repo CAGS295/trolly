@@ -4,6 +4,7 @@ mod deadband;
 mod egress;
 mod event;
 mod runtime;
+mod sizing;
 mod strategy;
 
 pub use deadband::SignedTargetDeadband;
@@ -13,4 +14,5 @@ pub use runtime::{
     envelope_message, parse_envelope, route_message, IngestError, ParseError, StrategyEventHandler,
     StrategyHub, StrategyRuntime,
 };
+pub use sizing::{InventoryDeltaSizer, SizedOrder};
 pub use strategy::{RecordingStrategy, Strategy};
