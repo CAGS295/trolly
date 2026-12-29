@@ -2,6 +2,7 @@ mod cli;
 pub mod connectors;
 pub mod monitor;
 pub mod net;
+pub mod paper_ledger;
 pub mod policy_demo;
 pub mod providers;
 #[cfg(any(feature = "codec", feature = "grpc"))]
@@ -10,6 +11,7 @@ pub mod signals;
 
 pub use cli::Cli;
 pub use lob;
+pub use paper_ledger::{slippage_bps, Fill, LedgerRecord, PaperLedger, PaperSummary};
 pub use tokio;
 pub use trolly_stream::{
     self, EventHandler, Message, MonitorMultiplexor, StreamEndpoints, VenueEndpoints,
