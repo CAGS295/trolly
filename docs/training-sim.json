@@ -491,7 +491,7 @@
         {
           "attempt_id": "P3-a6",
           "date": "2026-12-29",
-          "git_head": "pending-commit",
+          "git_head": "6b9cd1e",
           "run_stamp": "pending",
           "what": "Revert gaussian_liquid critic from HL-Gauss 51-bin CE to scalar smooth_l1 (use_hl_gauss=false). Keep hl_gauss.rs and the optional head. Fresh init (TROLLY_RESET_GAUSSIAN_CHECKPOINT=1) because cfc_value [H,51]->[H,1] cannot resume locked P3-a5 weights. SPO, target_kl, risk_aversion, hold_cost, TROLLY_LR_DECAY_UPDATES=9000 unchanged.",
           "rationale": "Selector Keep-or-Revert. P3-a5 critic learned but actor stayed in the always-short saddle (evolve -632.2, BEST=first ckpt). Incumbent/P3-a3 used scalar critic. P3-a5 falsification forbade stacking more critic tricks.",
