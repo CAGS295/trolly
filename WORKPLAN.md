@@ -23,7 +23,7 @@ Shipped so far (not the destination): global book CLI; stream-native spot/USDM b
 ## Meta
 
 - owner: Daily workplan orchestrator
-- last_run: 2026-12-28
+- last_run: 2026-12-29
 - max_parallel: 3
 - ship_branch: integrate/orchestrator-branches
 
@@ -3483,7 +3483,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 
 ### WP-254 — Paper-trading risk guards & kill switches (`trolly-strategy`)
 
-- status: in_progress
+- status: done
 - repos: trolly
 - depends_on: [WP-253]
 - scope: crates/trolly-strategy/src/risk.rs, crates/trolly-strategy/src/lib.rs, crates/trolly-strategy/tests/
@@ -3493,10 +3493,11 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - offline unit tests cover every guard independently and verify that risk-reducing orders are still permitted (or flatten is emitted) when the inventory or drawdown guard trips
   - `cargo +stable test -p trolly-strategy --locked` passes
 - notes: Non-ML execution-loop WP. Sequenced after `WP-253` to keep `crates/trolly-strategy/src/lib.rs` edits conflict-free.
+- worker/orchestrator (2026-12-29): gym-free `RiskGuard` + `RiskDecision::{Allow, Clamp, Block, Flatten}`. Inventory Clamp to remaining capacity; at-cap increasing is `Block(MaxInventory)`; kill switch Flatten for risk-increasing, Allow for shrinking. StaleFeed / RateLimit / MaxInFlight are Block. Time injected as `now_ms`. Acceptance: `cargo +stable test -p trolly-strategy` 27 unit + 2 integration pass.
 
 ### WP-255 — Paper-trading PnL, fill, and mark-to-market telemetry ledger
 
-- status: in_progress
+- status: done
 - repos: trolly
 - depends_on: [WP-249]
 - scope: src/paper_ledger.rs, src/lib.rs, tests/paper_ledger.rs, scripts/read-paper-metrics.sh
@@ -3507,6 +3508,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - offline unit tests (`tests/paper_ledger.rs`) verify long/short round-trip realized PnL, partial fills, fee/slippage accounting, max drawdown tracking, and JSONL write + read-back round-trip
   - `cargo +stable test --test paper_ledger --locked` passes
 - notes: Non-ML execution-loop WP (disjoint from `WP-252` and `WP-253`; safe to schedule in parallel).
+- worker/orchestrator (2026-12-29): `PaperLedger` JSONL (`fill`/`snapshot`/`risk_trip`, flush+sync_all); equity = realized+unrealized; signed qty; `scripts/read-paper-metrics.sh`. Acceptance: `cargo +stable test --test paper_ledger` 8 pass.
 
 ### WP-256 — Continuous streaming `paper_trader` daemon (`tokio::select!`) over WS + local paper-fill fallback
 
@@ -3536,7 +3538,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 
 ### WP-258 — Revert HL-Gauss critic on `gaussian_liquid` (SIM Selector after `P3-a5`)
 
-- status: in_progress
+- status: done
 - repos: trolly
 - depends_on: [WP-240]
 - scope: crates/trolly-gym/src/train/gaussian.rs, crates/trolly-gym/train.env, docs/training-sim.json
@@ -3547,8 +3549,8 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - pre-register `P3-a6` `verdict: "pending"` with predicted: `evolve_bench_score > 50`, `holdout_bench_score >= -10`, published latest not `ONE-SIDED_SIGN_LOCK`, calm `normal >= -10` / `mean_|q| <= 0.30`, shock `mean_|q|` `0.35..0.95`; falsification: if still sign-locked after ≥3600 updates on a fresh scalar critic, the reset/fresh-init (not HL-Gauss) is the remaining P1 driver — next cycle is `WP-241`, not another critic trick.
   - offline tests: `gaussian_liquid_wolf_config().ppo.use_hl_gauss == false`; MLP still false; `PpoConfig::default()` still false; existing `hl_gauss.rs` unit tests still pass
   - `cargo +stable test -p trolly-gym --lib --locked` passes; torch-gated files typecheck with `LIBTORCH_USE_PYTORCH=1 LIBTORCH_BYPASS_VERSION_CHECK=1 cargo +stable check -p trolly-gym --features torch --bin gpu_train_orchestrator` when CPU PyTorch is available
-- notes: SIM Selector Keep-or-Revert. `P3-a5` ran ≥3600 updates (cosine completed, last lr `1.76e-5`) and never found a positive basin. Falsification said do not stack more critic tricks. Do **not** land `WP-241` in the same cycle (this revert is the one ML WP).
-- worker/orchestrator (2026-12-29): scheduled with WP-254 / WP-255 (disjoint non-ML).
+- notes: SIM Selector Keep-or-Revert. `P3-a5` ran ≥3600 updates (cosine completed, last lr `1.76e-5`) and never found a positive basin. Falsification said do not stack more critic tricks. Do **not** land `WP-241` until `P3-a6` backfills.
+- worker/orchestrator (2026-12-29): `gaussian_liquid_wolf_config().ppo.use_hl_gauss = false`; `hl_gauss.rs` kept; `TROLLY_RESET_GAUSSIAN_CHECKPOINT=1`; backfilled `P3-a5` `regressed`; pre-registered `P3-a6` pending. Acceptance: `cargo +stable test -p trolly-gym --lib` 130 pass; torch check with `CXX=g++` succeeded on worker.
 
 ## Integration test reference
 
@@ -3647,25 +3649,25 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
 - [x] **RPI overlay:** `binance-usd-m:RPI:SYMBOL` routing end-to-end, TUI Δ tab, isolation from canonical merge.
 
 ## Trainer guidance
-- generated_at: 2026-12-28T10:15:00Z
-- run: `--once` timer on pop-os (`origin/trainer/metrics` `20261228T085532Z` + replicate `20261228T095531Z`, both SIM `P3-a4`; the second row's `git_head 810cdb7` is publish-time — it started 09:00Z before `8f54e7f` and trained LR=1/reset=0)
+- generated_at: 2026-12-29T09:15:00Z
+- run: `--once` timer on pop-os (`origin/trainer/metrics` `20261229T085605Z`, SIM `P3-a5` HL-Gauss fresh init @ `9d9f713`; do **not** treat `20261228T105532Z`/`115532Z`/`125531Z` as this evaluation — those were `STALE_BINARY`)
 - device: `cuda:0` AMD Radeon Graphics `gfx1102` (ROCm/HIP)
-- duration_secs: 3300 (8611 updates, 9847 ticks / 305 replay slices)
-- checkpoint: `checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid/best.safetensors` @ update 2351 (`evolve=187.6`); `latest` recovered to 144.7 @ 7828. Next slice is a one-shot HL-Gauss reset (`TROLLY_RESET_GAUSSIAN_CHECKPOINT=1`)
-- sim_memory: `docs/training-sim.json` (incumbent best: `db0f9a5` `20261219T021328Z` `bench_score = +342.7`; `P3-a4` backfilled `falsified`; `P3-a5` / WP-240 `pending`)
-- metrics: (live `origin/trainer/metrics` `20261228T085532Z` `--once` @ `ad1a191`; trainer-maintainer should overwrite this block after the HL-Gauss slice)
-  - `bench_summary[gaussian_liquid]`: `evolve_bench_score = 187.6`, `holdout_bench_score = -964.4`, `bench_score = -780.2`
-  - `bench-black-swan-melt-up-squeeze-SYNTHUSDT`: `excess = +1184.7`, `mean_|q| = 0.960` (holdout -1710.1)
-  - `bench-black-swan-liquidity-freeze-SYNTHUSDT`: `excess = -143.1`, `mean_|q| = 0.947` (holdout -154.1)
-  - `bench-black-swan-flash-crash-SYNTHUSDT`: `excess = +521.6`, `mean_|q| = 0.977` (holdout +1217.8)
-  - `bench-normal-baseline-SYNTHUSDT`: `excess = -0.5`, `mean_|q| = 0.030`
-  - `diagnostics[gaussian_liquid]`: `ONE-SIDED_SIGN_LOCK` (holdout always-short: melt-up -1710 vs flash-crash +1217); `NEGATIVE_BENCH_SCORE` (-780.2); `BELOW_SIM_INCUMBENT`. Mid-slice collapse 187.6@2351 → -782.1@7047 at constant lr_min; flag silent because last recovered to 144.7.
-- vs_broad_goal: `P3-a4` held the evolve basin (first ckpt 185.6, evolve 187.6) with no LR re-heat, but collapse-absence and holdout (>=100) were falsified at constant lr_min. LR is not the remaining P3 driver. Orchestrator restored `TROLLY_LR_DECAY_UPDATES=9000` and landed WP-240 HL-Gauss (`P3-a5`) with one-shot reset.
-- stop_training_until: none — `P3-a5` is still unevaluated. The 10:00Z–12:00Z slices failed `cargo build --features torch` (`E0308` `gaussian.rs:782` missing `&spec`) and trained a stale scalar-critic binary (`STALE_BINARY`, always-long `mean_q=+0.981`). `TROLLY_RESET_GAUSSIAN_CHECKPOINT=1` is re-armed for the next successful HL-Gauss build. Do not backfill `P3-a5` from `20261228T105532Z` / `115532Z` / `125531Z`.
+- duration_secs: 3300 (8554 updates, 10019 ticks / 340 replay slices)
+- checkpoint: `best.safetensors` stayed first ckpt @ update 671 (`evolve=-632.2`); later flattening `|q|~0.05` still ~-664; cosine completed (last lr `1.76e-5`). Next slice is a one-shot **scalar-critic** reset (`TROLLY_RESET_GAUSSIAN_CHECKPOINT=1`) after WP-258 reverted `use_hl_gauss`
+- sim_memory: `docs/training-sim.json` (incumbent best: `db0f9a5` `20261219T021328Z` `bench_score = +342.7`; `P3-a5` backfilled `regressed`; `P3-a6` / WP-258 `pending`)
+- metrics: (live `origin/trainer/metrics` `20261229T085605Z` `--once` @ `9d9f713`)
+  - `bench_summary[gaussian_liquid]`: `evolve_bench_score = -632.2`, `holdout_bench_score = -814.4`, `bench_score = -852.1`
+  - `bench-black-swan-melt-up-squeeze-SYNTHUSDT`: `excess = -980.1`, `mean_|q| = 0.895`, `mean_q = -0.895` (holdout -1495.2)
+  - `bench-black-swan-liquidity-freeze-SYNTHUSDT`: `excess = -337.8`, `mean_|q| = 0.896` (holdout -143.0)
+  - `bench-black-swan-flash-crash-SYNTHUSDT`: `excess = +485.7`, `mean_|q| = 0.896`, `mean_q = -0.896` (holdout +1266.8)
+  - `bench-normal-baseline-SYNTHUSDT`: `excess = -17.3`, `mean_|q| = 0.871`
+  - `diagnostics[gaussian_liquid]`: `ONE-SIDED_SIGN_LOCK` (always-short `mean_q≈-0.89`); `CALM_MARKET_CHURN`; `NEGATIVE_BENCH_SCORE` (-852.1); `BELOW_SIM_INCUMBENT`. Critic `vloss` 2.05→0.09 so HL-Gauss trained; BEST never left first checkpoint.
+- vs_broad_goal: `P3-a5` compiled and trained but locked always-short (evolve -632.2 vs P3-a3 186.7). Selector reverted liquid critic to scalar `smooth_l1` (`use_hl_gauss=false`) and kept one-shot reset because `[H,51]` weights cannot load into `[H,1]`. Do not stack WP-241 until `P3-a6` backfills.
+- stop_training_until: none — wait for pop-os to evaluate `P3-a6` (fresh scalar critic). Success = evolve > 50, holdout >= -10, no `ONE-SIDED_SIGN_LOCK` on published latest, calm `normal >= -10` / `mean_|q| <= 0.30`, shock `mean_|q|` 0.35..0.95. Clear `TROLLY_RESET_GAUSSIAN_CHECKPOINT=0` after the first successful P3-a6 slice writes `latest.safetensors`.
 - recommended_ready_work:
-  1. After the compile fix lands, wait for pop-os to evaluate `P3-a5` (WP-240 HL-Gauss fresh init). Success = no checkpoint >150 below peak, evolve > 50 (target > 186.7), holdout >= 0, calm `normal` >= -5 bps / mean_|q| <= 0.25, shock mean_|q| 0.35..0.95.
-  2. If collapse still fires after a completed 9k cosine (or ≥3600 updates) on the fresh HL-Gauss init → do not stack more critic tricks; inspect GAE/BPTT truncation next. Do **not** land WP-241 until `P3-a5` backfills.
-  3. Execution: WP-254 risk guards (ready after WP-253) and WP-255 paper ledger in the next non-ML wave; WP-256 paper_trader daemon after those.
-- do_not_schedule: numbered `N`-th-continued-tape WPs on `src/policy_demo.rs`; cloud-hosted GPU training; matrix-only NES work ahead of microstructure policy quality; stacking compensating penalties on a regressed HEAD without checking `docs/training-sim.json`; `WP-241` while `P3-a5` is `pending`; treating `BUILD_FAILED` / `STALE_BINARY` rows as SIM evaluations.
+  1. Wait for pop-os to evaluate `P3-a6` (WP-258 scalar-critic revert, reset=1, LR_DECAY=9000).
+  2. If still `ONE-SIDED_SIGN_LOCK` after ≥3600 updates on the fresh scalar critic → the reset/fresh-init (not HL-Gauss) is the remaining P1 driver; next ML WP is `WP-241` rank-prioritized replay, not another critic trick.
+  3. Execution: WP-256 `paper_trader` daemon is now unblocked (depends on WP-254 + WP-255, both done). WP-257 systemd after that.
+- do_not_schedule: numbered `N`-th-continued-tape WPs on `src/policy_demo.rs`; cloud-hosted GPU training; matrix-only NES work ahead of microstructure policy quality; stacking compensating penalties on a regressed HEAD without checking `docs/training-sim.json`; `WP-241` while `P3-a6` is `pending`; treating `BUILD_FAILED` / `STALE_BINARY` rows as SIM evaluations.
 - trainer_notes: `origin/trainer/metrics` (`scripts/read-train-metrics.sh`) + `docs/training-sim.json` are the primary live telemetry and memory sources; `training-script-maintainer` backfills `docs/training-sim.json` and updates this section after each run.
-- orchestrator_last_read: 2026-12-28 (P3-a4 `20261228T085532Z` falsified collapse-absence at lr_min; shipped WP-240 HL-Gauss + restore LR=9000 + reset=1 as P3-a5; WP-252 WS order.place/cancel; WP-253 InventoryDeltaSizer. Did not land WP-241.)
+- orchestrator_last_read: 2026-12-29 (`P3-a5` `20261229T085605Z` @ `9d9f713` evolve -632.2 always-short, verdict `regressed`; shipped WP-258 scalar revert + reset=1 as `P3-a6`; WP-254 RiskGuard; WP-255 PaperLedger. Did not land WP-241.)
