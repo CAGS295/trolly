@@ -779,7 +779,7 @@ fn hl_gauss_targets_tensor(returns: &Tensor, spec: HlGaussSpec) -> Tensor {
     let mut buf = vec![0.0_f32; n * m];
     for i in 0..n {
         let y = flat.double_value(&[i as i64]);
-        fill_hl_gauss_target_probs_f32(spec, y, &mut buf[i * m..(i + 1) * m]);
+        fill_hl_gauss_target_probs_f32(&spec, y, &mut buf[i * m..(i + 1) * m]);
     }
     let mut out_shape = shape;
     out_shape.push(m as i64);

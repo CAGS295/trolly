@@ -43,6 +43,7 @@ When `scripts/read-train-metrics.sh` reports **any** policy pathology or regress
 - `CALM_MARKET_CHURN` (normal baseline losing spread from tick-to-tick micro-trading),
 - shock paralysis / over-damping (`mean_|q| < 0.15` on melt-up/flash-crash with negative excess),
 - `NEGATIVE_BENCH_SCORE` or a regression vs `incumbent_best` in `docs/training-sim.json`,
+- `BUILD_FAILED` or `STALE_BINARY` (pop-os `--features torch` compile failed; the published row is **not** an evaluation of the pending SIM attempt),
 - checkpoint oscillation / basin jumps in `latest/metrics.log` (e.g. `bench_score` peaking then collapsing),
 - architecture or simulator gaps (e.g. missing temporal state, unused `Δt`, scale-erasing normalization, synthetic-only or unsplit benchmark slices):
 
@@ -52,6 +53,7 @@ When `scripts/read-train-metrics.sh` reports **any** policy pathology or regress
 3. **Single-hypothesis attributable edits (ONE ML WP per pop-os cycle):** change ONE root-cause mechanism per ML WP (do not bundle architecture + normalization + reward + LR + smoothness into a single unattributable commit). If `docs/training-sim.json` already has a `verdict: "pending"` ML/training attempt that has not yet been evaluated on `origin/trainer/metrics`, do **not** land the next ML research WP (`WP-239`..`WP-245`, see `docs/rl-research-backlog.md`) in the same cycle — work on non-ML eval/execution items (e.g. `WP-238`) until `pop-os` evaluates the pending attempt.
 4. **Pre-register a falsifiable prediction:** every ML/training WP commit MUST append a `verdict: "pending"` attempt entry to `docs/training-sim.json` under its target `problem_id` (`P1..Pn`) specifying `what`, `rationale`, `files`, `provenance`, and numeric `predicted` thresholds + `falsification_condition`.
 5. Inspect the actual Rust model/trainer code and `latest/metrics.log`, write unit tests proving the fix, and implement it in the same wave.
+6. **Torch-gated compile gate:** `cargo test` without `--features torch` skips `#[cfg(feature = "torch")]` files (`train/gaussian.rs`, `ppo/rung_liquid.rs`, `gpu_train_orchestrator`). Any WP that touches those files MUST typecheck with CPU libtorch before merge: install CPU PyTorch (`pip install 'torch==2.7.1' --index-url https://download.pytorch.org/whl/cpu`) if needed, then `LIBTORCH_USE_PYTORCH=1 LIBTORCH_BYPASS_VERSION_CHECK=1 cargo check -p trolly-gym --features torch --bin gpu_train_orchestrator`. A GPU is not required. Do not mark the WP `done` on a torch-free `cargo test` alone.
 
 ## Hard ban on copy-paste hop treadmills
 

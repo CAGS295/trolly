@@ -209,12 +209,14 @@ if ! wait_for_clickhouse; then
   clickhouse_diagnostics
   exit 1
 fi
-# Rebuild from the synced tree so trainer changes pushed upstream take effect;
-# a stale prebuilt binary is only a fallback when the build fails.
+# Rebuild from the synced tree so trainer changes pushed upstream take effect.
+# A failed --features torch build must not fall back to a stale binary: that
+# silently trains the previous architecture and clobbers latest.safetensors.
 BIN="$ROOT/target/release/gpu_train_orchestrator"
 if [[ "${TROLLY_SKIP_BUILD:-0}" != "1" ]]; then
   if ! cargo build --release -p trolly-gym --features torch --bin gpu_train_orchestrator; then
-    echo "warn: release build of gpu_train_orchestrator failed; falling back to existing binary" >&2
+    echo "error: release build of gpu_train_orchestrator failed; refusing stale binary" >&2
+    exit 1
   fi
 fi
 if [[ ! -x "$BIN" ]]; then

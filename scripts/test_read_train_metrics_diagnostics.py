@@ -19,6 +19,7 @@ from read_train_metrics_diagnostics import (
     format_run_summary,
     holdout_covers_synth_regimes,
     parse_arch_ckpts,
+    run_level_flags,
 )
 
 TESTDATA = os.path.join(HERE, "testdata")
@@ -206,6 +207,29 @@ class HoldoutFallbackAndHelpers(unittest.TestCase):
         self.assertIn("CALM_MARKET_CHURN", joined)
         self.assertIn("HOLDOUT_MISSING_SYNTH_SHOCKS", joined)
         self.assertIn("NEGATIVE_BENCH_SCORE", joined)
+
+    def test_build_failed_and_stale_binary_flags(self) -> None:
+        stale_log = (
+            "error[E0308]: mismatched types\n"
+            "   --> crates/trolly-gym/src/train/gaussian.rs:782:40\n"
+            "error: could not compile `trolly-gym` (lib) due to 1 previous error\n"
+            "warn: release build of gpu_train_orchestrator failed; falling back to existing binary\n"
+        )
+        self.assertEqual(run_level_flags(stale_log), ["BUILD_FAILED", "STALE_BINARY"])
+        fail_fast_log = (
+            "error[E0308]: mismatched types\n"
+            "error: release build of gpu_train_orchestrator failed; refusing stale binary\n"
+        )
+        self.assertEqual(run_level_flags(fail_fast_log), ["BUILD_FAILED"])
+        text = format_run_summary(
+            {"exit_code": 0, "mode": "--once", "git_branch": "integrate/orchestrator-branches"},
+            {},
+            stale_log,
+            "integrate/orchestrator-branches",
+            {},
+        )
+        self.assertIn("diagnostics[host]: BUILD_FAILED; STALE_BINARY", text)
+        self.assertIn("do not backfill a pending SIM attempt", text)
 
     def test_parse_ckpts_does_not_need_git(self) -> None:
         log = (

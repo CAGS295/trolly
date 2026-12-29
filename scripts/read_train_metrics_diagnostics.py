@@ -110,6 +110,26 @@ def holdout_covers_synth_regimes(rows: Iterable[Mapping[str, Any]]) -> bool:
     return covered_synth_regimes(rows) == set(SYNTH_REGIMES)
 
 
+BUILD_FAILED_MARKERS = (
+    "release build of gpu_train_orchestrator failed",
+    "refusing stale binary",
+    "could not compile `trolly-gym`",
+)
+STALE_BINARY_MARKER = "falling back to existing binary"
+RUSTC_ERROR_RE = re.compile(r"error\[E\d+\]")
+
+
+def run_level_flags(metrics_log: str) -> list[str]:
+    """Host-run flags that apply even when progress.json is stale."""
+    log = metrics_log or ""
+    flags: list[str] = []
+    if any(marker in log for marker in BUILD_FAILED_MARKERS) or RUSTC_ERROR_RE.search(log):
+        flags.append("BUILD_FAILED")
+    if STALE_BINARY_MARKER in log:
+        flags.append("STALE_BINARY")
+    return flags
+
+
 def cosine_completeness(last_lr: Any) -> str:
     """COSINE_INCOMPLETE if last_lr > 5e-5 else COSINE_COMPLETE."""
     try:
@@ -261,6 +281,14 @@ def format_run_summary(
             "note: exit=1 with plateau mode often means loss-plateau early stop "
             "(progress.json written) — verify metrics.log for ClickHouse/GPU errors"
         )
+    host_flags = run_level_flags(metrics_log)
+    if host_flags:
+        lines.append("diagnostics[host]: " + "; ".join(host_flags))
+        if "BUILD_FAILED" in host_flags or "STALE_BINARY" in host_flags:
+            lines.append(
+                "note: --features torch build failed or a stale binary ran; "
+                "do not backfill a pending SIM attempt from this row"
+            )
     bench = extra.get("benchmark_results") or {}
     if isinstance(bench, dict) and bench:
         for arch, rows in sorted(bench.items()):
