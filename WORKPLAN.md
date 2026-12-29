@@ -3483,7 +3483,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 
 ### WP-254 — Paper-trading risk guards & kill switches (`trolly-strategy`)
 
-- status: todo
+- status: in_progress
 - repos: trolly
 - depends_on: [WP-253]
 - scope: crates/trolly-strategy/src/risk.rs, crates/trolly-strategy/src/lib.rs, crates/trolly-strategy/tests/
@@ -3496,7 +3496,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 
 ### WP-255 — Paper-trading PnL, fill, and mark-to-market telemetry ledger
 
-- status: todo
+- status: in_progress
 - repos: trolly
 - depends_on: [WP-249]
 - scope: src/paper_ledger.rs, src/lib.rs, tests/paper_ledger.rs, scripts/read-paper-metrics.sh
@@ -3533,6 +3533,22 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - add concise `docs/paper-trading.md` documenting local-sim vs Binance Demo WS mode, required env vars, ledger inspection via `scripts/read-paper-metrics.sh`, and kill-switch recovery
   - `bash -n crates/trolly-gym/scripts/install-systemd-timers.sh` passes
 - notes: Non-ML execution-loop WP. Completes daemonized hands-off paper trading on `pop-os`.
+
+### WP-258 — Revert HL-Gauss critic on `gaussian_liquid` (SIM Selector after `P3-a5`)
+
+- status: in_progress
+- repos: trolly
+- depends_on: [WP-240]
+- scope: crates/trolly-gym/src/train/gaussian.rs, crates/trolly-gym/train.env, docs/training-sim.json
+- acceptance:
+  - backfill `P3-a5` in `docs/training-sim.json` from `origin/trainer/metrics` `20261229T085605Z` (`--once` @ `9d9f713`, `TROLLY_RESET_GAUSSIAN_CHECKPOINT=1`, `TROLLY_LR_DECAY_UPDATES=9000`, 8554 updates): `evolve_bench_score=-632.2`, `holdout_bench_score=-814.4`, `ONE-SIDED_SIGN_LOCK` (always-short `mean_q≈-0.89` on evolve+holdout shocks and normal), `CALM_MARKET_CHURN` (normal `-17.3` / `mean_|q|=0.871`), first/best checkpoint `-632.2` @ upd 671 never escaped; critic `vloss` 2.05→0.09 so HL-Gauss trained. Verdict `regressed`. Do **not** treat `20261228T105532Z`/`115532Z`/`125531Z` as this evaluation (`STALE_BINARY`).
+  - set `gaussian_liquid_wolf_config().ppo.use_hl_gauss = false` (scalar `smooth_l1` critic, same as MLP). Keep `crates/trolly-gym/src/hl_gauss.rs` and the optional `[H,51]` head behind the flag — do not delete the implementation. Do **not** change SPO, `target_kl`, `risk_aversion`, `hold_cost`, or `TROLLY_LR_DECAY_UPDATES=9000`.
+  - keep `TROLLY_RESET_GAUSSIAN_CHECKPOINT=1` in `train.env` (critic shape `[H,51]→[H,1]` cannot resume the locked P3-a5 checkpoint). Comment that this is a one-shot Selector revert, not a sticky forever-reset.
+  - pre-register `P3-a6` `verdict: "pending"` with predicted: `evolve_bench_score > 50`, `holdout_bench_score >= -10`, published latest not `ONE-SIDED_SIGN_LOCK`, calm `normal >= -10` / `mean_|q| <= 0.30`, shock `mean_|q|` `0.35..0.95`; falsification: if still sign-locked after ≥3600 updates on a fresh scalar critic, the reset/fresh-init (not HL-Gauss) is the remaining P1 driver — next cycle is `WP-241`, not another critic trick.
+  - offline tests: `gaussian_liquid_wolf_config().ppo.use_hl_gauss == false`; MLP still false; `PpoConfig::default()` still false; existing `hl_gauss.rs` unit tests still pass
+  - `cargo +stable test -p trolly-gym --lib --locked` passes; torch-gated files typecheck with `LIBTORCH_USE_PYTORCH=1 LIBTORCH_BYPASS_VERSION_CHECK=1 cargo +stable check -p trolly-gym --features torch --bin gpu_train_orchestrator` when CPU PyTorch is available
+- notes: SIM Selector Keep-or-Revert. `P3-a5` ran ≥3600 updates (cosine completed, last lr `1.76e-5`) and never found a positive basin. Falsification said do not stack more critic tricks. Do **not** land `WP-241` in the same cycle (this revert is the one ML WP).
+- worker/orchestrator (2026-12-29): scheduled with WP-254 / WP-255 (disjoint non-ML).
 
 ## Integration test reference
 
