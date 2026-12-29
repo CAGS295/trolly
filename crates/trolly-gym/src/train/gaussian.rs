@@ -187,9 +187,10 @@ pub const DEFAULT_GAUSSIAN_TARGET_KL: f64 = 0.015;
 ///
 /// Uses Simple Policy Optimization (`use_spo = true`, arXiv:2401.16025v9) plus
 /// per-epoch KL early-stopping (`target_kl = Some(0.015)`) to keep 128-step
-/// BPTT inside a smooth trust region, and an HL-Gauss categorical critic
-/// (`use_hl_gauss = true`, `m = 51`) so calm vs shock value scale does not
-/// dominate `smooth_l1` (SIM `P3` / WP-240).
+/// BPTT inside a smooth trust region, and a scalar `smooth_l1` critic
+/// (`use_hl_gauss = false`) after SIM `P3-a5` (WP-258): the 51-bin HL-Gauss
+/// head trained (vloss 2.05→0.09) but the actor stayed in the always-short
+/// saddle. Optional HL-Gauss remains behind `PpoConfig::use_hl_gauss`.
 pub fn gaussian_liquid_wolf_config() -> WolfPpoConfig {
     let alpha_lose = 2.5e-4;
     WolfPpoConfig {
@@ -203,7 +204,7 @@ pub fn gaussian_liquid_wolf_config() -> WolfPpoConfig {
             use_adam: true,
             use_spo: true,
             target_kl: Some(DEFAULT_GAUSSIAN_TARGET_KL),
-            use_hl_gauss: true,
+            use_hl_gauss: false,
             ..Default::default()
         },
         alpha_lose,
@@ -2190,8 +2191,8 @@ mod tests {
         assert!(liq.alpha_lose < mlp.alpha_lose);
         assert!(liq.alpha_win < mlp.alpha_win);
         assert!(
-            gaussian_liquid_wolf_config().ppo.use_hl_gauss,
-            "liquid wolf config must enable HL-Gauss"
+            !gaussian_liquid_wolf_config().ppo.use_hl_gauss,
+            "liquid wolf config uses scalar smooth_l1 after P3-a5"
         );
         assert!(
             !gaussian_microstructure_wolf_config().ppo.use_hl_gauss,

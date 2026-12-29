@@ -424,8 +424,8 @@
         {
           "attempt_id": "P3-a5",
           "date": "2026-12-28",
-          "git_head": "8f54e7f",
-          "run_stamp": "pending: 20261228T105532Z/115532Z/125531Z were STALE_BINARY (E0308 gaussian.rs:782, --features torch never compiled); re-armed TROLLY_RESET_GAUSSIAN_CHECKPOINT=1 for the next successful HL-Gauss build",
+          "git_head": "9d9f713",
+          "run_stamp": "20261229T085605Z",
           "what": "HL-Gauss categorical critic on RungLiquidGaussian (m=51, support [-8,8], sigma=0.75*delta, CE vs HL-Gauss targets, decode symexp(E[z]) for GAE). Fresh init (TROLLY_RESET_GAUSSIAN_CHECKPOINT=1). Restore TROLLY_LR_DECAY_UPDATES=9000. Actor/SPO/KL/risk_aversion/hold_cost unchanged.",
           "rationale": "P3-a4 showed collapse at constant lr_min, so LR is not the remaining driver. 400x calm-vs-shock critic scale (smooth_l1 on raw bps) is the next single mechanism.",
           "files": [
@@ -451,9 +451,70 @@
             "shock_mean_abs_q": "0.35..0.95 (not paralyzed)",
             "falsification_condition": "If POST_PEAK_COLLAPSE still fires after a fresh HL-Gauss init that completed the 9k cosine (or ran >=3600 updates), do not stack more critic tricks; inspect GAE/BPTT truncation next."
           },
+          "observed": {
+            "mode": "--once (timer), 3300s, 10019 ticks / 340 replay slices, 8554 updates",
+            "TROLLY_RESET_GAUSSIAN_CHECKPOINT": 1,
+            "TROLLY_LR_DECAY_UPDATES": 9000,
+            "bench_score": -852.1,
+            "evolve_bench_score": -632.2,
+            "holdout_bench_score": -814.4,
+            "melt_up_excess": -980.1,
+            "flash_crash_excess": 485.7,
+            "freeze_excess": -337.8,
+            "normal_excess": -17.3,
+            "normal_mean_abs_q": 0.871,
+            "holdout_melt_up_excess": -1495.2,
+            "holdout_flash_crash_excess": 1266.8,
+            "signed_mean_q": "approx -0.89 to -0.90 all slices (always-short)",
+            "first_checkpoint_bench_score": -632.2,
+            "first_checkpoint_update": 671,
+            "peak_update": 671,
+            "peak_bench_score": -632.2,
+            "worst_later_checkpoint": -676.6,
+            "last_restored_best": "first ckpt -632.2 @ 671 (later flattening |q|~0.05 still ~-664)",
+            "vloss_trajectory": "2.0481 @ 671 -> 0.0879 @ 7607 (critic learned)",
+            "max_approx_kl": 0.0433,
+            "end_of_slice_lr": "1.76e-5 (cosine complete)",
+            "stale_binary_prior_slices": "20261228T105532Z/115532Z/125531Z are NOT this evaluation"
+          },
+          "fixed": [
+            "HL-Gauss --features torch compiled and actually trained (vloss 2.05 -> 0.09); not a STALE_BINARY row"
+          ],
+          "missed": [
+            "evolve -632.2 missed > 50 (target > 186.7); holdout -814.4 missed >= 0",
+            "ONE-SIDED_SIGN_LOCK + CALM_MARKET_CHURN: always-short mean_q~-0.89, normal -17.3 / |q|=0.871",
+            "Never escaped the initial saddle: BEST stayed first checkpoint 671; 8554 updates with completed cosine",
+            "Mid-slice flattening (|q|=0.054 @ 3356) did not produce a positive basin; selector restored locked best"
+          ],
+          "verdict": "regressed"
+        },
+        {
+          "attempt_id": "P3-a6",
+          "date": "2026-12-29",
+          "git_head": "pending-commit",
+          "run_stamp": "pending",
+          "what": "Revert gaussian_liquid critic from HL-Gauss 51-bin CE to scalar smooth_l1 (use_hl_gauss=false). Keep hl_gauss.rs and the optional head. Fresh init (TROLLY_RESET_GAUSSIAN_CHECKPOINT=1) because cfc_value [H,51]->[H,1] cannot resume locked P3-a5 weights. SPO, target_kl, risk_aversion, hold_cost, TROLLY_LR_DECAY_UPDATES=9000 unchanged.",
+          "rationale": "Selector Keep-or-Revert. P3-a5 critic learned but actor stayed in the always-short saddle (evolve -632.2, BEST=first ckpt). Incumbent/P3-a3 used scalar critic. P3-a5 falsification forbade stacking more critic tricks.",
+          "files": [
+            "crates/trolly-gym/src/train/gaussian.rs",
+            "crates/trolly-gym/train.env",
+            "docs/training-sim.json"
+          ],
+          "provenance": {
+            "arch": "gaussian_liquid",
+            "data_mode": "replay",
+            "resumed_checkpoint": false,
+            "reset_checkpoint": true
+          },
+          "predicted": {
+            "evolve_bench_score": "> 50 (target toward P3-a3 186.7)",
+            "holdout_bench_score": ">= -10.0",
+            "one_sided_sign_lock": "absent on published latest",
+            "normal_excess": ">= -10 bps, mean_|q| <= 0.30",
+            "shock_mean_abs_q": "0.35..0.95",
+            "falsification_condition": "If still ONE-SIDED_SIGN_LOCK after >=3600 updates on a fresh scalar critic, the reset/fresh-init (not HL-Gauss) is the remaining P1 driver: next cycle WP-241 rank-prioritized replay, not another critic change."
+          },
           "observed": null,
-          "fixed": [],
-          "missed": [],
           "verdict": "pending"
         }
       ]
