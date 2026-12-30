@@ -147,6 +147,7 @@ impl Default for ReplayLoadConfig {
                 benchmark_tags: vec![TAG_BENCHMARK.into()],
                 train_on_benchmarks: false,
                 balance_by_symbol: true,
+                ..Default::default()
             },
             allow_seed_if_empty: false,
             auto_live_benchmarks: true,
@@ -193,6 +194,27 @@ impl ReplayLoadConfig {
         if let Ok(raw) = std::env::var("TROLLY_REPLAY_BALANCE_BY_SYMBOL") {
             cfg.policy.balance_by_symbol =
                 !(raw.trim() == "0" || raw.eq_ignore_ascii_case("false"));
+        }
+        if let Ok(raw) = std::env::var("TROLLY_REPLAY_PRIORITY_MIX_D") {
+            if let Ok(v) = raw.trim().parse::<f64>() {
+                if v.is_finite() && (0.0..=1.0).contains(&v) {
+                    cfg.policy.priority_mix_d = v;
+                }
+            }
+        }
+        if let Ok(raw) = std::env::var("TROLLY_REPLAY_RANK_ALPHA") {
+            if let Ok(v) = raw.trim().parse::<f64>() {
+                if v.is_finite() && v > 0.0 {
+                    cfg.policy.rank_alpha = v;
+                }
+            }
+        }
+        if let Ok(raw) = std::env::var("TROLLY_REPLAY_PRIORITY_EMA_TAU") {
+            if let Ok(v) = raw.trim().parse::<f64>() {
+                if v.is_finite() && (0.0..=1.0).contains(&v) {
+                    cfg.policy.priority_ema_tau = v;
+                }
+            }
         }
         if let Ok(raw) = std::env::var("TROLLY_ALLOW_SEED_IF_EMPTY") {
             cfg.allow_seed_if_empty = raw.trim() == "1" || raw.eq_ignore_ascii_case("true");
