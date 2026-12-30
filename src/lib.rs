@@ -3,6 +3,7 @@ pub mod connectors;
 pub mod monitor;
 pub mod net;
 pub mod paper_ledger;
+pub mod paper_trader;
 pub mod policy_demo;
 pub mod providers;
 #[cfg(any(feature = "codec", feature = "grpc"))]

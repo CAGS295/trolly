@@ -240,6 +240,24 @@ impl SafetensorsGaussianPolicy {
         }
     }
 
+    /// Deadbanded continuous target inventory `a_t ∈ [-1, 1]` without
+    /// [`Action::quantize_inventory`].
+    ///
+    /// Used by `InventoryDeltaSizer`, which needs the continuous action rather
+    /// than a discrete Buy/Sell/Hold.
+    pub fn target_inventory(&self, obs: &[f32]) -> f32 {
+        let mut padded = vec![0.0_f32; self.net.obs_dim()];
+        for (dst, src) in padded.iter_mut().zip(obs.iter().copied()) {
+            *dst = src;
+        }
+        let raw = clamp_inventory_target(self.mean_action(&padded));
+        let raw = if raw.is_finite() { raw } else { 0.0 };
+        match self.deadband.lock() {
+            Ok(mut guard) => guard.filter(raw),
+            Err(_) => raw,
+        }
+    }
+
     fn mean_action(&self, obs: &[f32]) -> f32 {
         match &self.net {
             ActorNet::Mlp(net) => {
@@ -274,17 +292,7 @@ impl SafetensorsGaussianPolicy {
 
 impl PolicyProvider for SafetensorsGaussianPolicy {
     fn act(&self, obs: &[f32]) -> Action {
-        let mut padded = vec![0.0_f32; self.net.obs_dim()];
-        for (dst, src) in padded.iter_mut().zip(obs.iter().copied()) {
-            *dst = src;
-        }
-        let raw = clamp_inventory_target(self.mean_action(&padded));
-        let raw = if raw.is_finite() { raw } else { 0.0 };
-        let filtered = match self.deadband.lock() {
-            Ok(mut guard) => guard.filter(raw),
-            Err(_) => raw,
-        };
-        Action::quantize_inventory(filtered, self.hold_deadzone)
+        Action::quantize_inventory(self.target_inventory(obs), self.hold_deadzone)
     }
 
     fn reset_state(&self) {
@@ -604,6 +612,25 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn target_inventory_is_deadbanded_continuous_without_quantize() {
+        let dir = unique_dir("target_inv").join("gaussian_liquid");
+        let path = dir.join(BEST_SAFETENSORS);
+        write_zero_weight_gaussian_safetensors(&path, true, 2, 4, 2.0).unwrap();
+        let policy = SafetensorsGaussianPolicy::from_dir(&dir, DEFAULT_INVENTORY_DEADZONE).unwrap();
+        let obs = [0.1_f32, -0.2, 0.3, 0.0];
+        let a_t = policy.target_inventory(&obs);
+        assert!(
+            a_t > 0.5 && a_t <= 1.0,
+            "expected continuous long a_t, got {a_t}"
+        );
+        assert_eq!(
+            Action::quantize_inventory(a_t, DEFAULT_INVENTORY_DEADZONE),
+            Action::Buy
+        );
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     #[test]

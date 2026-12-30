@@ -95,6 +95,10 @@ harness = false
 [[bin]]
 name = "depth_monitor"
 
+[[bin]]
+name = "paper_trader"
+path = "src/bin/paper_trader.rs"
+
 [[example]]
 name = "depth_echo"
 path = "examples/depth_echo.rs"
