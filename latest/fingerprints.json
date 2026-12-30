@@ -1,8 +1,8 @@
 [
 {"sidecar":"microstructure/gaussian_liquid/latest.fingerprint.json","fingerprint":{
-  "weights_sha256": "70406705f6eb87a44d9a91e5a953d5b74c7bebee38ac748c869405c71e88a6c4",
-  "data_window_sha256": "f2761b536fb124121196c4af18d6df79e51f5a7fad2145fbadcfe44dfbefcd72",
-  "config_sha256": "b1fc1e34aa1a5d4e6125f635ce8678a48db88bd93775c08ee0cc6285baee8570",
+  "weights_sha256": "ceeb7a29f67f24ecf863012eec3698d428e31b98ddcb8083aae4c1157061afb4",
+  "data_window_sha256": "f5fd6bac20a63c14086499c23ae317dacbb13cd3a26ab0915ed9569945f72e7a",
+  "config_sha256": "907625641dcd9844ff24e17c4afdc2ab03bb64be1c7440ad4d5b7a5f31be55c2",
   "checkpoint": "checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid/latest.safetensors"
 }},
 {"sidecar":"microstructure/gaussian_mlp/latest.fingerprint.json","fingerprint":{
