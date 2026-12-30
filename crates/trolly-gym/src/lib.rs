@@ -9,6 +9,7 @@ mod action;
 mod env;
 pub mod feeder;
 pub mod fingerprint;
+pub mod gaussian_reset;
 mod hl_gauss;
 mod observation;
 pub mod onnx;
@@ -41,6 +42,10 @@ pub use env::{
 };
 pub use fingerprint::{
     load_sidecar, write_sidecar_for_checkpoint, ModelFingerprint, FINGERPRINT_SIDECAR,
+};
+pub use gaussian_reset::{
+    consume_gaussian_reset_slice, prepare_gaussian_reset, requested_reset_slices,
+    reset_gaussian_checkpoint_requested, ResetDecision, ResetRemainingState, RESET_REMAINING_FILE,
 };
 pub use hl_gauss::{
     decode_hl_gauss, hl_gauss_target_probs, symexp, symlog, HlGaussSpec, DEFAULT_HL_GAUSS_BINS,

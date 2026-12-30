@@ -110,8 +110,8 @@ pub fn resolve_resume_checkpoint(dir: impl AsRef<Path>) -> Option<PathBuf> {
 /// Prefer `best.safetensors`, then `latest.safetensors`, then `final.safetensors`.
 ///
 /// Demo / inference loaders use this so a collapsed `latest` is not dispatched
-/// when an evolve-selected `best` exists. Training `--continue` still uses
-/// [`resolve_resume_checkpoint`].
+/// when an evolve-selected `best` exists. Gaussian training resume uses the
+/// same order so a mid-slice crash cannot reload a collapsed `latest`.
 pub fn resolve_inference_checkpoint(dir: impl AsRef<Path>) -> Option<PathBuf> {
     let dir = dir.as_ref();
     for name in [BEST_CHECKPOINT, LATEST_CHECKPOINT, FINAL_CHECKPOINT] {

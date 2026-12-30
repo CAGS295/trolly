@@ -21,8 +21,8 @@ use crate::sim::{
 };
 
 use super::checkpoint::{
-    load_checkpoint, resolve_resume_checkpoint, save_checkpoint, save_checkpoint_with_fingerprint,
-    BEST_CHECKPOINT, FINAL_CHECKPOINT, LATEST_CHECKPOINT,
+    load_checkpoint, resolve_inference_checkpoint, save_checkpoint,
+    save_checkpoint_with_fingerprint, BEST_CHECKPOINT, FINAL_CHECKPOINT, LATEST_CHECKPOINT,
 };
 use super::driver::TrainMetrics;
 use super::rollout::{compute_gae, OnPolicyTransition, StepOutput};
@@ -111,17 +111,12 @@ pub const DEFAULT_INVENTORY_RISK_AVERSION: f32 = 0.25;
 /// Hold (`q = 0`) while taking `< 4%` of a 20 bps/tick shock move.
 pub const DEFAULT_INVENTORY_HOLD_COST_BPS: f32 = 0.75;
 
-/// Env `TROLLY_RESET_GAUSSIAN_CHECKPOINT` is `1` / `true` / `yes` (case-insensitive).
-/// When set, [`GaussianMicrostructureTrainSession::resume_from`] skips
-/// `latest.safetensors` and starts fresh weights.
+/// True when the declared reset counter still has slices remaining.
+///
+/// Prefer [`crate::gaussian_reset::prepare_gaussian_reset`] at resume time:
+/// `train.env` only declares the request; the host decrements a local counter.
 pub fn reset_gaussian_checkpoint_requested() -> bool {
-    match std::env::var("TROLLY_RESET_GAUSSIAN_CHECKPOINT") {
-        Ok(raw) => {
-            let v = raw.trim().to_ascii_lowercase();
-            matches!(v.as_str(), "1" | "true" | "yes")
-        }
-        Err(_) => false,
-    }
+    crate::gaussian_reset::reset_gaussian_checkpoint_requested()
 }
 
 /// Compute the inventory penalty in bps used for training reward shaping
@@ -1341,14 +1336,15 @@ impl GaussianMicrostructureTrainSession {
             lr_decay_updates: config.lr_decay_updates,
             data_window: config.data_window.clone(),
             config_fingerprint: format!(
-                "gaussian {:?} hidden={:?} seed={} lambda={} ep={} risk={:.3} lr_decay={}",
+                "gaussian {:?} hidden={:?} seed={} lambda={} ep={} risk={:.3} lr_decay={} hl_gauss={}",
                 config.driver.architecture,
                 config.wolf.ppo.hidden_sizes,
                 config.sim.seed,
                 config.sim.lambda,
                 episodes_per_update,
                 risk_aversion,
-                config.lr_decay_updates
+                config.lr_decay_updates,
+                config.wolf.ppo.use_hl_gauss
             ),
             replay_buffer: config.replay_buffer.clone(),
             rng_state: config.sim.seed.wrapping_add(0x517C_C1B7_2722_0A95),
@@ -1369,17 +1365,28 @@ impl GaussianMicrostructureTrainSession {
         if is_retired_unit_lot_dir(checkpoint_dir) {
             return session;
         }
-        if reset_gaussian_checkpoint_requested() {
+        let decision = crate::gaussian_reset::prepare_gaussian_reset(
+            checkpoint_dir,
+            &session.config_fingerprint,
+        );
+        println!(
+            "gaussian reset remaining={} requested={} reset={}",
+            decision.remaining, decision.requested_slices, decision.reset
+        );
+        if decision.reset {
             println!(
-                "TROLLY_RESET_GAUSSIAN_CHECKPOINT: starting fresh gaussian weights (skipping latest.safetensors under {})",
+                "TROLLY_RESET_GAUSSIAN_SLICES: starting fresh gaussian weights (skipping checkpoints under {})",
                 checkpoint_dir.display()
             );
             return session;
         }
-        if let Some(path) = resolve_resume_checkpoint(checkpoint_dir) {
+        if let Some(path) = resolve_inference_checkpoint(checkpoint_dir) {
             if !is_retired_unit_lot_dir(&path) {
                 match load_checkpoint(&mut session.driver.trainer.inner.vs, &path) {
-                    Ok(()) => session.started_fresh = false,
+                    Ok(()) => {
+                        println!("resumed gaussian weights from {}", path.display());
+                        session.started_fresh = false;
+                    }
                     Err(err) => {
                         eprintln!(
                             "warn: starting fresh gaussian weights because checkpoint {} is incompatible ({err})",
@@ -1720,6 +1727,7 @@ pub fn run_gaussian_ladder_train(
         session.save_checkpoint(&checkpoint_dir, false);
     }
     let eval = session.evaluate_mean_action(&[1000, 1001, 1002]);
+    let _ = crate::gaussian_reset::consume_gaussian_reset_slice(&checkpoint_dir);
     (metrics_log, eval, checkpoint_dir)
 }
 
@@ -2202,28 +2210,38 @@ mod tests {
         assert!(!PpoConfig::default().use_hl_gauss);
     }
 
-    static RESET_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     struct ResetEnvGuard {
-        prev: Option<String>,
+        prev_toggle: Option<String>,
+        prev_slices: Option<String>,
     }
 
     impl ResetEnvGuard {
         fn set(value: &str) -> Self {
-            let prev = std::env::var("TROLLY_RESET_GAUSSIAN_CHECKPOINT").ok();
-            // SAFETY: tests that mutate this env var hold `RESET_ENV_LOCK` for the
-            // process, and Drop restores the previous value.
-            unsafe { std::env::set_var("TROLLY_RESET_GAUSSIAN_CHECKPOINT", value) };
-            Self { prev }
+            let prev_toggle = std::env::var("TROLLY_RESET_GAUSSIAN_CHECKPOINT").ok();
+            let prev_slices = std::env::var("TROLLY_RESET_GAUSSIAN_SLICES").ok();
+            // SAFETY: tests that mutate these env vars hold `RESET_ENV_LOCK` for the
+            // process, and Drop restores the previous values.
+            unsafe {
+                std::env::set_var("TROLLY_RESET_GAUSSIAN_CHECKPOINT", value);
+                std::env::remove_var("TROLLY_RESET_GAUSSIAN_SLICES");
+            }
+            Self {
+                prev_toggle,
+                prev_slices,
+            }
         }
     }
 
     impl Drop for ResetEnvGuard {
         fn drop(&mut self) {
             unsafe {
-                match &self.prev {
+                match &self.prev_toggle {
                     Some(v) => std::env::set_var("TROLLY_RESET_GAUSSIAN_CHECKPOINT", v),
                     None => std::env::remove_var("TROLLY_RESET_GAUSSIAN_CHECKPOINT"),
+                }
+                match &self.prev_slices {
+                    Some(v) => std::env::set_var("TROLLY_RESET_GAUSSIAN_SLICES", v),
+                    None => std::env::remove_var("TROLLY_RESET_GAUSSIAN_SLICES"),
                 }
             }
         }
@@ -2231,7 +2249,9 @@ mod tests {
 
     #[test]
     fn reset_gaussian_checkpoint_env_accepts_truthy_values() {
-        let _lock = RESET_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = crate::gaussian_reset::RESET_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         {
             let _g = ResetEnvGuard::set("1");
             assert!(reset_gaussian_checkpoint_requested());
@@ -2256,7 +2276,9 @@ mod tests {
 
     #[test]
     fn resume_from_skips_latest_when_reset_env_set() {
-        let _lock = RESET_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = crate::gaussian_reset::RESET_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let sim = MicrostructureConfig {
             episode_steps: 8,
             rung_count: 4,
@@ -2301,7 +2323,7 @@ mod tests {
             let resumed = GaussianMicrostructureTrainSession::resume_from(&dir, &cfg);
             assert!(
                 !resumed.started_fresh,
-                "unset reset must load latest.safetensors"
+                "unset reset must load best/latest safetensors"
             );
             assert!(
                 (mu_of(&resumed) - trained_mu).abs() < 1e-5,
@@ -2318,6 +2340,16 @@ mod tests {
             assert!(
                 (mu_of(&fresh) - trained_mu).abs() > 1e-6,
                 "fresh session must not reuse the locked checkpoint mu ({trained_mu})"
+            );
+            crate::gaussian_reset::consume_gaussian_reset_slice(&dir);
+            let resumed = GaussianMicrostructureTrainSession::resume_from(&dir, &cfg);
+            assert!(
+                !resumed.started_fresh,
+                "after the host counter hits 0, resume must load the checkpoint"
+            );
+            assert!(
+                (mu_of(&resumed) - trained_mu).abs() < 1e-5,
+                "consumed reset counter must restore trained mu"
             );
         }
         let _ = std::fs::remove_dir_all(&dir);

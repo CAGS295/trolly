@@ -3653,7 +3653,7 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
 - run: `--once` timer on pop-os (`origin/trainer/metrics` `20261229T085605Z`, SIM `P3-a5` HL-Gauss fresh init @ `9d9f713`; do **not** treat `20261228T105532Z`/`115532Z`/`125531Z` as this evaluation — those were `STALE_BINARY`)
 - device: `cuda:0` AMD Radeon Graphics `gfx1102` (ROCm/HIP)
 - duration_secs: 3300 (8554 updates, 10019 ticks / 340 replay slices)
-- checkpoint: `best.safetensors` stayed first ckpt @ update 671 (`evolve=-632.2`); later flattening `|q|~0.05` still ~-664; cosine completed (last lr `1.76e-5`). Next slice is a one-shot **scalar-critic** reset (`TROLLY_RESET_GAUSSIAN_CHECKPOINT=1`) after WP-258 reverted `use_hl_gauss`
+- checkpoint: `best.safetensors` stayed first ckpt @ update 671 (`evolve=-632.2`); later flattening `|q|~0.05` still ~-664; cosine completed (last lr `1.76e-5`). Next slice is a one-shot **scalar-critic** reset (`TROLLY_RESET_GAUSSIAN_SLICES=1`) after WP-258 reverted `use_hl_gauss`; the host counter then resumes `best.safetensors`
 - sim_memory: `docs/training-sim.json` (incumbent best: `db0f9a5` `20261219T021328Z` `bench_score = +342.7`; `P3-a5` backfilled `regressed`; `P3-a6` / WP-258 `pending`)
 - metrics: (live `origin/trainer/metrics` `20261229T085605Z` `--once` @ `9d9f713`)
   - `bench_summary[gaussian_liquid]`: `evolve_bench_score = -632.2`, `holdout_bench_score = -814.4`, `bench_score = -852.1`
@@ -3663,7 +3663,7 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
   - `bench-normal-baseline-SYNTHUSDT`: `excess = -17.3`, `mean_|q| = 0.871`
   - `diagnostics[gaussian_liquid]`: `ONE-SIDED_SIGN_LOCK` (always-short `mean_q≈-0.89`); `CALM_MARKET_CHURN`; `NEGATIVE_BENCH_SCORE` (-852.1); `BELOW_SIM_INCUMBENT`. Critic `vloss` 2.05→0.09 so HL-Gauss trained; BEST never left first checkpoint.
 - vs_broad_goal: `P3-a5` compiled and trained but locked always-short (evolve -632.2 vs P3-a3 186.7). Selector reverted liquid critic to scalar `smooth_l1` (`use_hl_gauss=false`) and kept one-shot reset because `[H,51]` weights cannot load into `[H,1]`. Do not stack WP-241 until `P3-a6` backfills.
-- stop_training_until: none — wait for pop-os to evaluate `P3-a6` (fresh scalar critic). Success = evolve > 50, holdout >= -10, no `ONE-SIDED_SIGN_LOCK` on published latest, calm `normal >= -10` / `mean_|q| <= 0.30`, shock `mean_|q|` 0.35..0.95. Clear `TROLLY_RESET_GAUSSIAN_CHECKPOINT=0` after the first successful P3-a6 slice writes `latest.safetensors`.
+- stop_training_until: none — wait for pop-os to evaluate `P3-a6` (fresh scalar critic). Success = evolve > 50, holdout >= -10, no `ONE-SIDED_SIGN_LOCK` on published latest, calm `normal >= -10` / `mean_|q| <= 0.30`, shock `mean_|q|` 0.35..0.95. Leave `TROLLY_RESET_GAUSSIAN_SLICES=1`; the host decrements `reset_remaining.json` after the first successful slice.
 - recommended_ready_work:
   1. Wait for pop-os to evaluate `P3-a6` (WP-258 scalar-critic revert, reset=1, LR_DECAY=9000).
   2. If still `ONE-SIDED_SIGN_LOCK` after ≥3600 updates on the fresh scalar critic → the reset/fresh-init (not HL-Gauss) is the remaining P1 driver; next ML WP is `WP-241` rank-prioritized replay, not another critic trick.

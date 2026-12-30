@@ -902,6 +902,8 @@ fn train_microstructure(
         }
         session.save_checkpoint(&out_dir, false);
         session.finalize_checkpoints(&out_dir);
+        let remaining = trolly_gym::consume_gaussian_reset_slice(&out_dir);
+        println!("gaussian reset remaining after slice={remaining}");
         let eval = session.evaluate_mean_action(&[1000, 1001, 1002]);
         last_eval = format!("{:.3}/{:.3}", eval.mean_action_reward, eval.hold_reward);
         let best_bench_note = if best_bench_score.is_finite() {
