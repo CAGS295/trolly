@@ -19,6 +19,7 @@ pub mod replay;
 pub mod safetensors_policy;
 pub mod sim;
 pub mod ticks;
+pub mod trainer_state;
 
 #[cfg(feature = "torch")]
 pub mod device;
@@ -88,6 +89,10 @@ pub use ticks::{
     require_clickhouse_reachable, ClickHouseTicks, ReplaySlice, TickRow, TickTape,
     DEFAULT_CLICKHOUSE_URL, DEFAULT_SLICES_TABLE, TAG_BENCHMARK, TAG_BENCHMARK_EVOLVE,
     TAG_BENCHMARK_HOLDOUT, TAG_BLACK_SWAN, TAG_CALM, TAG_LIVE, TAG_RECENT, TAG_SIM, TAG_VOLATILE,
+};
+pub use trainer_state::{
+    clear_trainer_state, load_trainer_state, persist_best_checkpoint, persist_update_count,
+    save_trainer_state, trainer_state_path, TrainerState, TRAINER_STATE_FILE,
 };
 
 /// Whether the crate was built with libtorch support.

@@ -954,6 +954,91 @@ fn parse_date_fields(raw: &str) -> Option<(IsoWeekday, Minutes)> {
     Some((weekday, hour * 60 + minute))
 }
 
+/// Tracks the evolve-selected peak across one training slice.
+///
+/// A resumed slice must seed this from the loaded `best.safetensors` eval.
+/// Otherwise the first checkpoint window writes a worse score over the peak.
+#[derive(Debug, Clone)]
+pub struct BestCheckpointTracker {
+    pub has_best: bool,
+    pub best_bench_score: f64,
+    pub best_updates: usize,
+    pub best_loss: f64,
+}
+
+impl BestCheckpointTracker {
+    pub fn fresh() -> Self {
+        Self {
+            has_best: false,
+            best_bench_score: f64::NEG_INFINITY,
+            best_updates: 0,
+            best_loss: f64::INFINITY,
+        }
+    }
+
+    /// Seed from a resumed checkpoint. `best_file_exists` keeps the on-disk
+    /// peak even when the evolve eval is unavailable.
+    pub fn resume(best_file_exists: bool, seeded_score: Option<f64>, best_updates: usize) -> Self {
+        let mut tracker = Self::fresh();
+        if best_file_exists || seeded_score.is_some() {
+            tracker.has_best = true;
+            tracker.best_updates = best_updates;
+        }
+        if let Some(score) = seeded_score.filter(|s| s.is_finite()) {
+            tracker.best_bench_score = score;
+        }
+        tracker
+    }
+
+    /// Return true when `score` should replace `best.safetensors`.
+    pub fn consider_bench(&mut self, score: f64, updates: usize) -> bool {
+        if !score.is_finite() {
+            return false;
+        }
+        if !self.has_best {
+            self.has_best = true;
+            self.best_bench_score = score;
+            self.best_updates = updates;
+            return true;
+        }
+        if self.best_bench_score.is_finite() && score > self.best_bench_score {
+            self.best_bench_score = score;
+            self.best_updates = updates;
+            return true;
+        }
+        false
+    }
+
+    /// Loss fallback used only when no evolve benches are available.
+    pub fn consider_loss_fallback(&mut self, loss_improved: bool, updates: usize) -> bool {
+        if !self.has_best || loss_improved {
+            self.has_best = true;
+            self.best_updates = updates;
+            return true;
+        }
+        false
+    }
+
+    pub fn note_loss(&mut self, mean_loss: f64, min_delta: f64) -> bool {
+        let improved = mean_loss + min_delta < self.best_loss;
+        if improved {
+            self.best_loss = mean_loss;
+        }
+        improved
+    }
+
+    pub fn final_beats_best(&self, end_score: Option<f64>) -> bool {
+        match end_score {
+            Some(score) if score.is_finite() => {
+                !self.has_best
+                    || (self.best_bench_score.is_finite() && score >= self.best_bench_score)
+            }
+            Some(_) => false,
+            None => !self.has_best,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1192,5 +1277,25 @@ mod tests {
         assert!(slices[0].has_tag("live"));
         assert_eq!(slices[0].tape.rows[0].ts_ms, 100);
         assert_eq!(slices[0].tape.rows[1].ts_ms, 200);
+    }
+
+    #[test]
+    fn resumed_best_tracker_keeps_prior_peak_against_worse_first_window() {
+        let mut tracker = BestCheckpointTracker::resume(true, Some(-214.6), 4563);
+        assert!(tracker.has_best);
+        assert!(!tracker.consider_bench(-1136.7, 1160));
+        assert_eq!(tracker.best_bench_score, -214.6);
+        assert_eq!(tracker.best_updates, 4563);
+        assert!(tracker.consider_bench(-200.0, 2000));
+        assert_eq!(tracker.best_bench_score, -200.0);
+        assert!(!tracker.final_beats_best(Some(-700.7)));
+        assert!(tracker.final_beats_best(Some(-200.0)));
+    }
+
+    #[test]
+    fn fresh_best_tracker_accepts_first_window() {
+        let mut tracker = BestCheckpointTracker::fresh();
+        assert!(tracker.consider_bench(-1136.7, 1160));
+        assert_eq!(tracker.best_bench_score, -1136.7);
     }
 }

@@ -1390,6 +1390,7 @@ impl GaussianMicrostructureTrainSession {
                 "TROLLY_RESET_GAUSSIAN_SLICES: starting fresh gaussian weights (skipping checkpoints under {})",
                 checkpoint_dir.display()
             );
+            crate::trainer_state::clear_trainer_state(checkpoint_dir);
             return session;
         }
         if let Some(path) = resolve_inference_checkpoint(checkpoint_dir) {
@@ -1398,6 +1399,15 @@ impl GaussianMicrostructureTrainSession {
                     Ok(()) => {
                         println!("resumed gaussian weights from {}", path.display());
                         session.started_fresh = false;
+                        if let Some(state) =
+                            crate::trainer_state::load_trainer_state(checkpoint_dir)
+                        {
+                            session.update_count = state.update_count;
+                            println!(
+                                "resumed gaussian update_count={} best_updates={}",
+                                state.update_count, state.best_updates
+                            );
+                        }
                     }
                     Err(err) => {
                         eprintln!(
@@ -1568,6 +1578,7 @@ impl GaussianMicrostructureTrainSession {
             &self.config_fingerprint,
         )
         .expect("save latest gaussian checkpoint + fingerprint");
+        crate::trainer_state::persist_update_count(checkpoint_dir, self.update_count);
     }
 
     /// Save the current weights as `best.safetensors` (+ fingerprint sidecar).
@@ -1584,6 +1595,7 @@ impl GaussianMicrostructureTrainSession {
             &self.config_fingerprint,
         )
         .expect("save best gaussian checkpoint + fingerprint");
+        crate::trainer_state::persist_update_count(checkpoint_dir, self.update_count);
     }
 
     /// Restore `best.safetensors` into the active model weights if present.
@@ -2348,6 +2360,10 @@ mod tests {
             assert!(
                 (mu_of(&resumed) - trained_mu).abs() < 1e-5,
                 "resume without reset must restore trained mu"
+            );
+            assert_eq!(
+                resumed.update_count, trained.update_count,
+                "resume must restore persisted update_count for the LR schedule"
             );
         }
         {

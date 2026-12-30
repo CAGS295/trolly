@@ -42,8 +42,8 @@ use trolly_gym::games::{
 use trolly_gym::orchestrator::{
     checkpoint_interval_from_env, local_weekday_and_minutes, prepare_local_training,
     prepare_replay_training, select_train_jobs, sync_local_git_upstream, write_progress_log,
-    CheckpointClock, DeviceSpec, ReplayLoadConfig, TrainDataMode, TrainGap, WorkingHours,
-    BROAD_GOAL, CONTINUE_TRAINING_LOCALLY,
+    BestCheckpointTracker, CheckpointClock, DeviceSpec, ReplayLoadConfig, TrainDataMode, TrainGap,
+    WorkingHours, BROAD_GOAL, CONTINUE_TRAINING_LOCALLY,
 };
 use trolly_gym::ppo::{ActorCriticArchitecture, PpoConfig, WolfPpoConfig};
 use trolly_gym::replay::{
@@ -54,13 +54,14 @@ use trolly_gym::ticks::{
     clickhouse_unreachable_error, ensure_local_clickhouse, require_clickhouse_reachable,
     ClickHouseTicks, TAG_SIM,
 };
-use trolly_gym::train::checkpoint::LATEST_CHECKPOINT;
+use trolly_gym::train::checkpoint::{BEST_CHECKPOINT, LATEST_CHECKPOINT};
 use trolly_gym::train::{
     gaussian_wolf_config_for, GaussianArchitecture, GaussianMicrostructureTrainConfig,
     GaussianMicrostructureTrainSession, GaussianTrainDriverConfig, DEFAULT_EPISODES_PER_UPDATE,
     DEFAULT_INVENTORY_RISK_AVERSION, DEFAULT_LIQUID_LR_DECAY_UPDATES, GAUSSIAN_LIQUID_ARCH,
     GAUSSIAN_MLP_ARCH, RETIRED_UNIT_LOT_MICROSTRUCTURE,
 };
+use trolly_gym::trainer_state::{load_trainer_state, persist_best_checkpoint};
 
 fn main() {
     let (mode, data_mode) = parse_args();
@@ -758,10 +759,30 @@ fn train_microstructure(
         let mut win_loss_sum = 0.0_f64;
         let mut win_vloss_sum = 0.0_f64;
         let mut win_updates = 0usize;
-        let mut best_loss = f64::INFINITY;
-        let mut best_bench_score = f64::NEG_INFINITY;
-        let mut best_updates = 0usize;
-        let mut has_best_checkpoint = false;
+        let persisted = load_trainer_state(&out_dir);
+        let mut tracker = if session.started_fresh {
+            BestCheckpointTracker::fresh()
+        } else {
+            let best_exists = out_dir.join(BEST_CHECKPOINT).exists();
+            let seeded = {
+                let benches = session.evaluate_evolve_benchmarks();
+                benchmark_validation_score(&benches)
+                    .map(|(score, _, _)| score)
+                    .or_else(|| persisted.as_ref().and_then(|s| s.best_bench_score))
+            };
+            let best_updates = persisted
+                .as_ref()
+                .map(|s| s.best_updates)
+                .unwrap_or(session.update_count);
+            let tracker = BestCheckpointTracker::resume(best_exists, seeded, best_updates);
+            if let Some(score) = seeded {
+                println!(
+                    "  resumed best_bench={score:.1} updates={} best_updates={best_updates}",
+                    session.update_count
+                );
+            }
+            tracker
+        };
         let mut stale_windows = 0usize;
         while start.elapsed() < per {
             let (metrics, _stats) = session.train_step();
@@ -789,31 +810,41 @@ fn train_microstructure(
                 let ckpt_benchmarks = session.evaluate_evolve_benchmarks();
                 let bench_summary = benchmark_validation_score(&ckpt_benchmarks);
 
-                let loss_improved = mean_loss + plateau.min_delta < best_loss;
-                if loss_improved {
-                    best_loss = mean_loss;
-                }
+                let loss_improved = tracker.note_loss(mean_loss, plateau.min_delta);
                 let mut bench_improved = false;
                 let mut saved_best = false;
                 if let Some((score, _mean_ex, _min_ex)) = bench_summary {
-                    if !has_best_checkpoint || score > best_bench_score {
-                        bench_improved = !has_best_checkpoint || score > best_bench_score + 1.0;
-                        best_bench_score = score;
-                        best_updates = session.update_count;
+                    let had_best = tracker.has_best;
+                    let prev_best = tracker.best_bench_score;
+                    if tracker.consider_bench(score, session.update_count) {
+                        bench_improved = !had_best || score > prev_best + 1.0;
                         session.save_best_checkpoint(&out_dir);
-                        has_best_checkpoint = true;
+                        persist_best_checkpoint(
+                            &out_dir,
+                            session.update_count,
+                            tracker.best_updates,
+                            Some(tracker.best_bench_score),
+                        );
                         saved_best = true;
                     }
-                } else if !has_best_checkpoint || loss_improved {
-                    best_updates = session.update_count;
+                } else if tracker.consider_loss_fallback(loss_improved, session.update_count) {
                     session.save_best_checkpoint(&out_dir);
-                    has_best_checkpoint = true;
+                    persist_best_checkpoint(
+                        &out_dir,
+                        session.update_count,
+                        tracker.best_updates,
+                        tracker
+                            .best_bench_score
+                            .is_finite()
+                            .then_some(tracker.best_bench_score),
+                    );
                     saved_best = true;
                 }
 
                 let bench_tag = match bench_summary {
                     Some((score, mean_ex, min_ex)) => format!(
-                        " bench_score={score:.1} best_bench={best_bench_score:.1} bench_mean={mean_ex:.1} bench_min={min_ex:.1}{}",
+                        " bench_score={score:.1} best_bench={:.1} bench_mean={mean_ex:.1} bench_min={min_ex:.1}{}",
+                        tracker.best_bench_score,
                         if saved_best { " [BEST]" } else { "" }
                     ),
                     None => if saved_best { " [BEST]".into() } else { String::new() },
@@ -832,7 +863,7 @@ fn train_microstructure(
                         session.last_approx_kl(),
                         mean_loss,
                         mean_vloss,
-                        best_loss,
+                        tracker.best_loss,
                         stale_windows,
                         plateau.patience,
                         eval.mean_action_reward,
@@ -846,8 +877,8 @@ fn train_microstructure(
                         println!(
                             "  plateau reached arch={arch_name} updates={} best_loss={:.4} best_bench={:.1} window_loss={:.4} window_vloss={:.4} stale={}/{} elapsed={:.1}s",
                             session.update_count,
-                            best_loss,
-                            best_bench_score,
+                            tracker.best_loss,
+                            tracker.best_bench_score,
                             mean_loss,
                             mean_vloss,
                             stale_windows,
@@ -877,21 +908,29 @@ fn train_microstructure(
         // Check if the final weights beat our saved best checkpoint on evolve; otherwise restore best.safetensors.
         let end_benchmarks = session.evaluate_evolve_benchmarks();
         let end_score = benchmark_validation_score(&end_benchmarks);
-        let final_is_new_best = match end_score {
-            Some((score, _, _)) => !has_best_checkpoint || score >= best_bench_score,
-            None => !has_best_checkpoint,
-        };
+        let final_is_new_best = tracker.final_beats_best(end_score.map(|(score, _, _)| score));
         if final_is_new_best {
             if let Some((score, _, _)) = end_score {
-                best_bench_score = score;
+                tracker.best_bench_score = score;
             }
-            best_updates = session.update_count;
+            tracker.best_updates = session.update_count;
+            tracker.has_best = true;
             session.save_best_checkpoint(&out_dir);
-        } else if has_best_checkpoint {
+            persist_best_checkpoint(
+                &out_dir,
+                session.update_count,
+                tracker.best_updates,
+                tracker
+                    .best_bench_score
+                    .is_finite()
+                    .then_some(tracker.best_bench_score),
+            );
+        } else if tracker.has_best {
             match session.load_best_checkpoint(&out_dir) {
                 Ok(true) => {
                     println!(
-                        "  restored best.safetensors arch={arch_name} from updates={best_updates} best_bench={best_bench_score:.1} best_loss={best_loss:.4}"
+                        "  restored best.safetensors arch={arch_name} from updates={} best_bench={:.1} best_loss={:.4}",
+                        tracker.best_updates, tracker.best_bench_score, tracker.best_loss
                     );
                 }
                 Ok(false) => {}
@@ -901,20 +940,29 @@ fn train_microstructure(
             }
         }
         session.save_checkpoint(&out_dir, false);
+        persist_best_checkpoint(
+            &out_dir,
+            session.update_count,
+            tracker.best_updates,
+            tracker
+                .best_bench_score
+                .is_finite()
+                .then_some(tracker.best_bench_score),
+        );
         session.finalize_checkpoints(&out_dir);
         let remaining = trolly_gym::consume_gaussian_reset_slice(&out_dir);
         println!("gaussian reset remaining after slice={remaining}");
         let eval = session.evaluate_mean_action(&[1000, 1001, 1002]);
         last_eval = format!("{:.3}/{:.3}", eval.mean_action_reward, eval.hold_reward);
-        let best_bench_note = if best_bench_score.is_finite() {
-            format!(" best_bench={best_bench_score:.1}")
+        let best_bench_note = if tracker.best_bench_score.is_finite() {
+            format!(" best_bench={:.1}", tracker.best_bench_score)
         } else {
             String::new()
         };
         println!(
             "  done {arch_name} updates={} best_updates={}{} mean_action={:.3} vs hold={:.3} mean_|q|={:.3} mean_q={:.3} elapsed={:.1}s",
             session.update_count,
-            best_updates,
+            tracker.best_updates,
             best_bench_note,
             eval.mean_action_reward,
             eval.hold_reward,
