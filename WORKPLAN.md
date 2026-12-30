@@ -3304,7 +3304,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 
 ### WP-241 — Rank-prioritized regret / learnability ClickHouse slice replay (`SIM P1/P5`)
 
-- status: todo
+- status: in_progress
 - repos: trolly
 - depends_on: [WP-240]
 - scope: crates/trolly-gym/src/replay.rs, crates/trolly-gym/src/bin/gpu_train_orchestrator.rs, docs/training-sim.json
@@ -3512,7 +3512,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 
 ### WP-256 — Continuous streaming `paper_trader` daemon (`tokio::select!`) over WS + local paper-fill fallback
 
-- status: todo
+- status: in_progress
 - repos: trolly
 - depends_on: [WP-249, WP-252, WP-253, WP-254, WP-255]
 - scope: src/bin/paper_trader.rs, src/paper_trader/, src/lib.rs, Cargo.toml, tests/paper_trader.rs
