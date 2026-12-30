@@ -174,7 +174,7 @@
         {
           "attempt_id": "P1-a4",
           "date": "2026-12-30",
-          "git_head": "pending",
+          "git_head": "0d14767",
           "run_stamp": "pending",
           "what": "WP-241 rank-prioritized ClickHouse slice replay: per-train-slice EMA of positive value-loss / TD-error, rank transform p_rank ∝ 1/rank^alpha (alpha=0.5), mixed with existing tag×symbol exploration floor d=0.25. Strict exclusion of benchmark-evolve / benchmark-holdout from priority updates and train draws. Fingerprint includes rank_alpha/rank_d/rank_tau so host reset_remaining.json reloads remaining=1 (requested_slices stays 1). TROLLY_RESET_GAUSSIAN_SLICES=1, TROLLY_RESET_GAUSSIAN_CHECKPOINT=0. Do not re-enable use_hl_gauss. SPO / target_kl / risk_aversion / hold_cost / LayerNorm / LR schedule unchanged.",
           "rationale": "P3-a6 (20261230T085544Z @ e15c1a0) falsified the remaining critic/reset hypothesis: fresh scalar critic still ONE-SIDED_SIGN_LOCK after 8628 updates (evolve -637.2, BEST @ 2352). Tag weights starve lagging shock regimes (live 52481 vs ~5500 per shock). Rank mix shifts compute onto high-error freeze/crash/hard-live slices without outlier domination or forgetting.",
