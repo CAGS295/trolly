@@ -13,7 +13,9 @@ use crate::ppo::{
     GaussianActorCritic, PpoConfig, RolloutBatch, RungLiquidGaussian, TemporalLiquidState,
     WolfPpoConfig,
 };
-use crate::replay::{slice_bench_score, SliceBenchmarkResult, TickSliceReplayBuffer};
+use crate::replay::{
+    slice_bench_score, SliceBenchmarkResult, SliceSamplingPolicy, TickSliceReplayBuffer,
+};
 use crate::sim::{
     clamp_inventory_target, run_episode_with_targets, run_tape_episode_with_targets,
     run_tape_episode_with_targets_and_dt, MicrostructureConfig, MicrostructureSim,
@@ -1335,17 +1337,27 @@ impl GaussianMicrostructureTrainSession {
             risk_aversion,
             lr_decay_updates: config.lr_decay_updates,
             data_window: config.data_window.clone(),
-            config_fingerprint: format!(
-                "gaussian {:?} hidden={:?} seed={} lambda={} ep={} risk={:.3} lr_decay={} hl_gauss={}",
-                config.driver.architecture,
-                config.wolf.ppo.hidden_sizes,
-                config.sim.seed,
-                config.sim.lambda,
-                episodes_per_update,
-                risk_aversion,
-                config.lr_decay_updates,
-                config.wolf.ppo.use_hl_gauss
-            ),
+            config_fingerprint: {
+                let rank_policy = config
+                    .replay_buffer
+                    .as_ref()
+                    .map(|buf| buf.policy().clone())
+                    .unwrap_or_else(SliceSamplingPolicy::default);
+                format!(
+                    "gaussian {:?} hidden={:?} seed={} lambda={} ep={} risk={:.3} lr_decay={} hl_gauss={} rank_alpha={:.2} rank_d={:.2} rank_tau={:.2}",
+                    config.driver.architecture,
+                    config.wolf.ppo.hidden_sizes,
+                    config.sim.seed,
+                    config.sim.lambda,
+                    episodes_per_update,
+                    risk_aversion,
+                    config.lr_decay_updates,
+                    config.wolf.ppo.use_hl_gauss,
+                    rank_policy.rank_alpha,
+                    rank_policy.priority_mix_d,
+                    rank_policy.priority_ema_tau
+                )
+            },
             replay_buffer: config.replay_buffer.clone(),
             rng_state: config.sim.seed.wrapping_add(0x517C_C1B7_2722_0A95),
             tag_sample_counts: BTreeMap::new(),
@@ -1431,12 +1443,14 @@ impl GaussianMicrostructureTrainSession {
         let symbol_sample_counts = &mut self.symbol_sample_counts;
         let tag_sample_counts = &mut self.tag_sample_counts;
         let mut last_stats = MicrostructureStats::default();
+        let mut sampled_slice_ids: Vec<String> = Vec::with_capacity(episodes);
 
         let metrics = self.driver.train_episodes(episodes, |ac, collector| {
             let mut sim = if let Some(buf) = replay_buffer {
                 if let Some((slice, window_tape)) =
                     buf.sample_train_window(sim_config.episode_steps + 1, rng_state)
                 {
+                    sampled_slice_ids.push(slice.slice_id.clone());
                     *symbol_sample_counts
                         .entry(slice.symbol.clone())
                         .or_insert(0) += 1;
@@ -1480,6 +1494,12 @@ impl GaussianMicrostructureTrainSession {
                 )
             });
         });
+
+        if let Some(buf) = &self.replay_buffer {
+            for slice_id in &sampled_slice_ids {
+                buf.update_priority(slice_id, metrics.value_loss);
+            }
+        }
 
         self.update_count += 1;
         (metrics, last_stats)

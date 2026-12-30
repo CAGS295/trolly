@@ -170,6 +170,37 @@
             "Still trapped in always-short saddle: (1) --continue resumed the locked e773e4e checkpoint, (2) global GAUSSIAN_MU_SMOOTH_COEF=2e-3 gives ZERO penalty to constant mu=-2.5 while penalizing fast 0->+/-2 shock transitions, (3) immediate cosine decay from update 0 cut LR during the 0..8,000 saddle-escape window."
           ],
           "verdict": "regressed"
+        },
+        {
+          "attempt_id": "P1-a4",
+          "date": "2026-12-30",
+          "git_head": "pending",
+          "run_stamp": "pending",
+          "what": "WP-241 rank-prioritized ClickHouse slice replay: per-train-slice EMA of positive value-loss / TD-error, rank transform p_rank ∝ 1/rank^alpha (alpha=0.5), mixed with existing tag×symbol exploration floor d=0.25. Strict exclusion of benchmark-evolve / benchmark-holdout from priority updates and train draws. Fingerprint includes rank_alpha/rank_d/rank_tau so host reset_remaining.json reloads remaining=1 (requested_slices stays 1). TROLLY_RESET_GAUSSIAN_SLICES=1, TROLLY_RESET_GAUSSIAN_CHECKPOINT=0. Do not re-enable use_hl_gauss. SPO / target_kl / risk_aversion / hold_cost / LayerNorm / LR schedule unchanged.",
+          "rationale": "P3-a6 (20261230T085544Z @ e15c1a0) falsified the remaining critic/reset hypothesis: fresh scalar critic still ONE-SIDED_SIGN_LOCK after 8628 updates (evolve -637.2, BEST @ 2352). Tag weights starve lagging shock regimes (live 52481 vs ~5500 per shock). Rank mix shifts compute onto high-error freeze/crash/hard-live slices without outlier domination or forgetting.",
+          "files": [
+            "crates/trolly-gym/src/replay.rs",
+            "crates/trolly-gym/src/train/gaussian.rs",
+            "crates/trolly-gym/src/orchestrator.rs",
+            "crates/trolly-gym/train.env",
+            "docs/training-sim.json"
+          ],
+          "provenance": {
+            "arch": "gaussian_liquid",
+            "data_mode": "replay",
+            "resumed_checkpoint": false,
+            "reset_checkpoint": true
+          },
+          "predicted": {
+            "evolve_bench_score": "> 50 (target toward P3-a3 186.7)",
+            "holdout_bench_score": ">= -10.0",
+            "one_sided_sign_lock": "absent on published latest",
+            "normal_excess": ">= -10 bps, mean_|q| <= 0.30",
+            "shock_mean_abs_q": "0.35..0.95",
+            "falsification_condition": "If still ONE-SIDED_SIGN_LOCK after >=3600 updates with rank-prioritized replay on a fresh init, do not stack more sampling tricks this cycle; inspect replay melt-up vs crash tag balance / hold_cost next, not another critic head."
+          },
+          "observed": null,
+          "verdict": "pending"
         }
       ]
     },
@@ -491,8 +522,8 @@
         {
           "attempt_id": "P3-a6",
           "date": "2026-12-29",
-          "git_head": "6b9cd1e",
-          "run_stamp": "pending",
+          "git_head": "e15c1a0",
+          "run_stamp": "20261230T085544Z",
           "what": "Revert gaussian_liquid critic from HL-Gauss 51-bin CE to scalar smooth_l1 (use_hl_gauss=false). Keep hl_gauss.rs and the optional head. Fresh init (TROLLY_RESET_GAUSSIAN_SLICES=1) because cfc_value [H,51]->[H,1] cannot resume locked P3-a5 weights. Host decrements reset_remaining.json after the successful slice so later hours resume best.safetensors. SPO, target_kl, risk_aversion, hold_cost, TROLLY_LR_DECAY_UPDATES=9000 unchanged.",
           "rationale": "Selector Keep-or-Revert. P3-a5 critic learned but actor stayed in the always-short saddle (evolve -632.2, BEST=first ckpt). Incumbent/P3-a3 used scalar critic. P3-a5 falsification forbade stacking more critic tricks.",
           "files": [
@@ -514,8 +545,31 @@
             "shock_mean_abs_q": "0.35..0.95",
             "falsification_condition": "If still ONE-SIDED_SIGN_LOCK after >=3600 updates on a fresh scalar critic, the reset/fresh-init (not HL-Gauss) is the remaining P1 driver: next cycle WP-241 rank-prioritized replay, not another critic change."
           },
-          "observed": null,
-          "verdict": "pending"
+          "observed": {
+            "mode": "--once (timer), 3300s, replay, 8628 updates",
+            "TROLLY_RESET_GAUSSIAN_SLICES": 1,
+            "TROLLY_LR_DECAY_UPDATES": 9000,
+            "evolve_bench_score": -637.2,
+            "holdout_bench_score": -843.6,
+            "normal_excess": -16.4,
+            "normal_mean_abs_q": 0.870,
+            "signed_mean_q": "approx -0.96 all SYNTHUSDT evolve+holdout shocks (always-short)",
+            "peak_update": 2352,
+            "peak_bench_score": -637.2,
+            "later_flattening": "|q|~0.02 still ~-651",
+            "replay_sample_counts": "live 52481 vs melt-up-squeeze 5530 / flash-crash 5514 / liquidity-freeze 5499; PEPEUSDT 11389 vs other symbols ~2700",
+            "note": "Do not treat 20261229T105533Z @ b3cf8c1 (evolve=-20.5 / holdout=+82.5 under sticky RESET_CHECKPOINT) as this evaluation; later same-HEAD slices returned to ~-630. P3-a6 evaluation is only 20261230T085544Z."
+          },
+          "fixed": [
+            "Scalar critic compiled and trained on a fresh init (TROLLY_RESET_GAUSSIAN_SLICES=1); not a STALE_BINARY row"
+          ],
+          "missed": [
+            "evolve -637.2 missed > 50 (target toward P3-a3 186.7); holdout -843.6 missed >= -10",
+            "ONE-SIDED_SIGN_LOCK + CALM_MARKET_CHURN: always-short mean_q~-0.96 on all SYNTHUSDT evolve+holdout shocks; normal -16.4 / mean_|q|=0.870",
+            "Never escaped the initial saddle: BEST stayed -637.2 @ 2352; 8628 updates; later flattening |q|~0.02 still ~-651",
+            "Tag weights black-swan:3.0,live:1.5 plus symbol-balance still starve lagging shock regimes (live 52481 vs ~5500 per shock tag)"
+          ],
+          "verdict": "regressed"
         }
       ]
     },

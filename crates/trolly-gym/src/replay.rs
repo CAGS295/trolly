@@ -8,6 +8,7 @@
 //!   Reverb-style sequence items). Keep recent episodes, evict by age, flatten
 //!   for the existing GAE / PPO update. Do not sample isolated transitions.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -516,7 +517,27 @@ pub struct SliceSamplingPolicy {
     /// training slices sharing the same `symbol` so high-session pairs cannot drown
     /// out quieter pairs while still honoring tag multipliers.
     pub balance_by_symbol: bool,
+    /// Rank-transform exponent for TD-error priorities (`p_rank ∝ 1 / rank^alpha`).
+    /// Default `0.5` (TRACED / PLR). Rank mix is applied on top of tag/symbol weights.
+    pub rank_alpha: f64,
+    /// Exploration-floor mix `p = (1-d)*p_rank + d*p_explore`. Default `0.25`
+    /// (arXiv:2611.08787) so every train slice keeps probability > 0.
+    pub priority_mix_d: f64,
+    /// EMA coefficient for per-slice positive TD-error / value-loss (`0.1..0.3`).
+    pub priority_ema_tau: f64,
+    /// Small positive prior used for never-updated train slices so they are not
+    /// starved before the first `update_priority` call.
+    pub priority_prior: f64,
 }
+
+/// Default rank-transform exponent (`p ∝ 1 / rank^alpha`).
+pub const DEFAULT_RANK_ALPHA: f64 = 0.5;
+/// Default mix of rank vs tag/symbol exploration (`d` in `(1-d)*p_rank + d*p_explore`).
+pub const DEFAULT_PRIORITY_MIX_D: f64 = 0.25;
+/// Default EMA tau for per-slice positive TD-error.
+pub const DEFAULT_PRIORITY_EMA_TAU: f64 = 0.2;
+/// Small positive EMA prior for unseen train slices.
+pub const DEFAULT_PRIORITY_PRIOR: f64 = 1.0e-3;
 
 impl Default for SliceSamplingPolicy {
     fn default() -> Self {
@@ -526,6 +547,10 @@ impl Default for SliceSamplingPolicy {
             benchmark_tags: vec![TAG_BENCHMARK.into()],
             train_on_benchmarks: false,
             balance_by_symbol: true,
+            rank_alpha: DEFAULT_RANK_ALPHA,
+            priority_mix_d: DEFAULT_PRIORITY_MIX_D,
+            priority_ema_tau: DEFAULT_PRIORITY_EMA_TAU,
+            priority_prior: DEFAULT_PRIORITY_PRIOR,
         }
     }
 }
@@ -615,10 +640,25 @@ pub const DEFAULT_LIVE_BENCH_VOLATILE: usize = 2;
 /// Supports oversampling rare tail regimes (e.g. `black-swan`, `flash-crash`)
 /// during GPU training while keeping `benchmark` slices cleanly separated for
 /// repeatable held-out evaluation.
-#[derive(Debug, Clone, Default)]
+///
+/// Sampling mix (WP-241 / PLR): when per-slice EMA TD-error is heterogeneous,
+/// `p_i = (1-d) * p_rank_i + d * p_explore_i` with `p_rank ∝ 1/rank^alpha`
+/// (highest error = rank 1) and `p_explore` the existing tag × symbol-balance
+/// weights. Tied / unseen priorities fall back to `p_explore` so tag tests stay
+/// intact until the first informative `update_priority`.
+#[derive(Debug, Clone)]
 pub struct TickSliceReplayBuffer {
     policy: SliceSamplingPolicy,
     slices: Vec<TaggedTickSlice>,
+    /// Stored EMA of `max(td_error, 0)` keyed by train `slice_id`. Benchmark /
+    /// evolve / holdout ids are never inserted.
+    priorities: RefCell<BTreeMap<String, f64>>,
+}
+
+impl Default for TickSliceReplayBuffer {
+    fn default() -> Self {
+        Self::new(SliceSamplingPolicy::default())
+    }
 }
 
 impl TickSliceReplayBuffer {
@@ -626,6 +666,7 @@ impl TickSliceReplayBuffer {
         Self {
             policy,
             slices: Vec::new(),
+            priorities: RefCell::new(BTreeMap::new()),
         }
     }
 
@@ -737,51 +778,70 @@ impl TickSliceReplayBuffer {
         base * tag_mult
     }
 
-    /// Sample one training slice proportional to [`Self::effective_weight`]
-    /// (optionally balanced across symbols when `policy.balance_by_symbol` is true).
+    /// Stored EMA for `slice_id`, or `None` if `update_priority` never recorded it.
+    ///
+    /// Benchmark / evolve / holdout ids are never stored.
+    pub fn stored_priority(&self, slice_id: &str) -> Option<f64> {
+        self.priorities.borrow().get(slice_id).copied()
+    }
+
+    /// EMA used for ranking: stored value, else the small positive prior.
+    pub fn priority_ema(&self, slice_id: &str) -> f64 {
+        self.stored_priority(slice_id)
+            .unwrap_or(self.clamped_priority_prior())
+    }
+
+    /// Record a positive TD-error / value-loss into the per-slice EMA.
+    ///
+    /// No-ops (and never inserts) when `slice_id` is missing or is a held-out
+    /// benchmark / evolve / holdout slice (`train_on_benchmarks=false`).
+    pub fn update_priority(&self, slice_id: &str, td_error: f64) {
+        let Some(slice) = self.slices.iter().find(|s| s.slice_id == slice_id) else {
+            return;
+        };
+        if !self.policy.train_on_benchmarks && self.is_benchmark_slice(slice) {
+            return;
+        }
+        if !td_error.is_finite() {
+            return;
+        }
+        let td = td_error.max(0.0);
+        let tau = self.clamped_priority_ema_tau();
+        let prior = self.clamped_priority_prior();
+        let mut map = self.priorities.borrow_mut();
+        let ema = map.get(slice_id).copied().unwrap_or(prior);
+        let next = (1.0 - tau) * ema + tau * td;
+        if next.is_finite() {
+            map.insert(slice_id.to_string(), next);
+        }
+    }
+
+    /// Sample one training slice mixed from rank(TD-error) and tag/symbol weights.
+    ///
+    /// `p_explore` is [`Self::effective_weight`] with optional `balance_by_symbol`.
+    /// When stored EMAs are tied (including all-unseen), rank is uninformative and
+    /// sampling falls back to `p_explore` so tag/symbol tests keep their ratios.
     pub fn sample_train(&self, rng_state: &mut u64) -> Option<&TaggedTickSlice> {
         let pool = self.train_slices();
         if pool.is_empty() {
             return None;
         }
-        let symbol_counts: BTreeMap<&str, usize> = if self.policy.balance_by_symbol {
-            let mut counts = BTreeMap::new();
-            for s in &pool {
-                *counts.entry(s.symbol.as_str()).or_insert(0) += 1;
-            }
-            counts
+        let explore = self.explore_weights(&pool);
+        let mix_d = self.effective_mix_d(&pool);
+        let weights = if mix_d >= 1.0 - 1e-15 {
+            explore
         } else {
-            BTreeMap::new()
+            let rank = self.rank_weights(&pool);
+            let p_explore = normalize_weights(&explore);
+            let p_rank = normalize_weights(&rank);
+            let d = mix_d.clamp(0.0, 1.0);
+            p_explore
+                .iter()
+                .zip(p_rank.iter())
+                .map(|(e, r)| (1.0 - d) * r + d * e)
+                .collect()
         };
-        let weights: Vec<f64> = pool
-            .iter()
-            .map(|s| {
-                let w = self.effective_weight(s);
-                if self.policy.balance_by_symbol {
-                    let denom = symbol_counts
-                        .get(s.symbol.as_str())
-                        .copied()
-                        .unwrap_or(1)
-                        .max(1) as f64;
-                    w / denom
-                } else {
-                    w
-                }
-            })
-            .collect();
-        let total: f64 = weights.iter().sum();
-        if total <= 0.0 || !total.is_finite() {
-            return Some(pool[0]);
-        }
-        let pick = next_unit_f64(rng_state) * total;
-        let mut acc = 0.0;
-        for (slice, w) in pool.iter().zip(weights.iter()) {
-            acc += *w;
-            if acc >= pick {
-                return Some(*slice);
-            }
-        }
-        pool.last().copied()
+        weighted_pick(&pool, &weights, rng_state)
     }
 
     /// Sample a training slice and carve a contiguous sub-window of `window_len`
@@ -855,6 +915,147 @@ impl TickSliceReplayBuffer {
             benchmark_ids,
         }
     }
+
+    fn clamped_rank_alpha(&self) -> f64 {
+        let a = self.policy.rank_alpha;
+        if a.is_finite() && a > 0.0 {
+            a
+        } else {
+            DEFAULT_RANK_ALPHA
+        }
+    }
+
+    fn clamped_priority_mix_d(&self) -> f64 {
+        let d = self.policy.priority_mix_d;
+        if d.is_finite() {
+            d.clamp(0.0, 1.0)
+        } else {
+            DEFAULT_PRIORITY_MIX_D
+        }
+    }
+
+    fn clamped_priority_ema_tau(&self) -> f64 {
+        let tau = self.policy.priority_ema_tau;
+        if tau.is_finite() {
+            tau.clamp(0.0, 1.0)
+        } else {
+            DEFAULT_PRIORITY_EMA_TAU
+        }
+    }
+
+    fn clamped_priority_prior(&self) -> f64 {
+        let p = self.policy.priority_prior;
+        if p.is_finite() && p > 0.0 {
+            p
+        } else {
+            DEFAULT_PRIORITY_PRIOR
+        }
+    }
+
+    fn priorities_heterogeneous(&self, pool: &[&TaggedTickSlice]) -> bool {
+        if pool.len() < 2 {
+            return false;
+        }
+        let first = self.priority_ema(&pool[0].slice_id);
+        pool.iter()
+            .any(|s| (self.priority_ema(&s.slice_id) - first).abs() > 1e-12)
+    }
+
+    fn effective_mix_d(&self, pool: &[&TaggedTickSlice]) -> f64 {
+        if self.priorities_heterogeneous(pool) {
+            self.clamped_priority_mix_d()
+        } else {
+            1.0
+        }
+    }
+
+    /// Tag × optional symbol-balance weights (`p_explore` before normalization).
+    fn explore_weights(&self, pool: &[&TaggedTickSlice]) -> Vec<f64> {
+        let symbol_counts: BTreeMap<&str, usize> = if self.policy.balance_by_symbol {
+            let mut counts = BTreeMap::new();
+            for s in pool {
+                *counts.entry(s.symbol.as_str()).or_insert(0) += 1;
+            }
+            counts
+        } else {
+            BTreeMap::new()
+        };
+        pool.iter()
+            .map(|s| {
+                let w = self.effective_weight(s);
+                if self.policy.balance_by_symbol {
+                    let denom = symbol_counts
+                        .get(s.symbol.as_str())
+                        .copied()
+                        .unwrap_or(1)
+                        .max(1) as f64;
+                    w / denom
+                } else {
+                    w
+                }
+            })
+            .collect()
+    }
+
+    /// Rank-transformed weights `1 / rank^alpha` (highest EMA = rank 1).
+    ///
+    /// Dense ranks for ties so a 1000× raw-TD outlier still shares the
+    /// rank-1 bucket with any equal EMA and cannot monopolize the draw.
+    fn rank_weights(&self, pool: &[&TaggedTickSlice]) -> Vec<f64> {
+        let alpha = self.clamped_rank_alpha();
+        let emas: Vec<f64> = pool
+            .iter()
+            .map(|s| self.priority_ema(&s.slice_id))
+            .collect();
+        let mut order: Vec<usize> = (0..pool.len()).collect();
+        order.sort_by(|&i, &j| {
+            emas[j]
+                .partial_cmp(&emas[i])
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| pool[i].slice_id.cmp(&pool[j].slice_id))
+        });
+        let mut ranks = vec![1.0_f64; pool.len()];
+        let mut dense_rank = 1usize;
+        for (k, &idx) in order.iter().enumerate() {
+            if k > 0 {
+                let prev = order[k - 1];
+                if (emas[idx] - emas[prev]).abs() > 1e-12 {
+                    dense_rank += 1;
+                }
+            }
+            ranks[idx] = dense_rank as f64;
+        }
+        ranks.iter().map(|r| 1.0 / r.powf(alpha)).collect()
+    }
+}
+
+fn normalize_weights(weights: &[f64]) -> Vec<f64> {
+    let total: f64 = weights.iter().copied().sum();
+    if total <= 0.0 || !total.is_finite() {
+        let n = weights.len().max(1) as f64;
+        return vec![1.0 / n; weights.len()];
+    }
+    weights.iter().map(|w| w / total).collect()
+}
+
+fn weighted_pick<'a>(
+    pool: &[&'a TaggedTickSlice],
+    weights: &[f64],
+    rng_state: &mut u64,
+) -> Option<&'a TaggedTickSlice> {
+    let total: f64 = weights.iter().copied().sum();
+    if total <= 0.0 || !total.is_finite() {
+        return pool.first().copied();
+    }
+    let pick = next_unit_f64(rng_state) * total;
+    let mut acc = 0.0;
+    for (slice, w) in pool.iter().zip(weights.iter()) {
+        acc += *w;
+        if acc >= pick {
+            return Some(*slice);
+        }
+    }
+    pool.last().copied()
 }
 
 /// Build a ClickHouse [`ReplaySlice`] from an in-memory tagged tape (for upserts).
@@ -1079,9 +1280,10 @@ pub fn promote_live_held_out_benchmarks(
 
 fn assign_benchmark_partition(slice: &mut TaggedTickSlice, holdout: bool) {
     slice.is_benchmark = true;
-    slice
-        .tags
-        .retain(|t| !t.eq_ignore_ascii_case(TAG_BENCHMARK_EVOLVE) && !t.eq_ignore_ascii_case(TAG_BENCHMARK_HOLDOUT));
+    slice.tags.retain(|t| {
+        !t.eq_ignore_ascii_case(TAG_BENCHMARK_EVOLVE)
+            && !t.eq_ignore_ascii_case(TAG_BENCHMARK_HOLDOUT)
+    });
     slice.tags.push(TAG_BENCHMARK.into());
     slice.tags.push(if holdout {
         TAG_BENCHMARK_HOLDOUT.into()
@@ -1361,6 +1563,7 @@ mod tests {
             benchmark_tags: vec!["benchmark".into()],
             train_on_benchmarks: false,
             balance_by_symbol: true,
+            ..Default::default()
         };
         let mut buf = TickSliceReplayBuffer::new(policy);
         buf.push(
@@ -1633,16 +1836,29 @@ mod tests {
 
         // Training live slice (must stay out of both evolve and holdout).
         buf.push(
-            TaggedTickSlice::new("train-sol", "SOLUSDT", make_dummy_tape("train-sol", 16, 150.0))
-                .with_tags(["live"]),
+            TaggedTickSlice::new(
+                "train-sol",
+                "SOLUSDT",
+                make_dummy_tape("train-sol", 16, 150.0),
+            )
+            .with_tags(["live"]),
         );
         // 4 canonical synthetic benchmarks + 1 extra synthetic shock benchmark.
         for (id, tag) in [
-            ("bench-black-swan-melt-up-squeeze-SYNTHUSDT", "melt-up-squeeze"),
+            (
+                "bench-black-swan-melt-up-squeeze-SYNTHUSDT",
+                "melt-up-squeeze",
+            ),
             ("bench-black-swan-flash-crash-SYNTHUSDT", "flash-crash"),
-            ("bench-black-swan-liquidity-freeze-SYNTHUSDT", "liquidity-freeze"),
+            (
+                "bench-black-swan-liquidity-freeze-SYNTHUSDT",
+                "liquidity-freeze",
+            ),
             ("bench-normal-baseline-SYNTHUSDT", "normal"),
-            ("bench-black-swan-flash-crash-extra-SYNTHUSDT", "flash-crash"),
+            (
+                "bench-black-swan-flash-crash-extra-SYNTHUSDT",
+                "flash-crash",
+            ),
         ] {
             buf.push(
                 TaggedTickSlice::new(id, "SYNTHUSDT", make_dummy_tape(id, 16, 100.0))
@@ -1669,17 +1885,37 @@ mod tests {
         assert_eq!(evolve1, evolve2, "partitioning must be idempotent");
         assert_eq!(holdout1, holdout2, "partitioning must be idempotent");
 
-        let train_set: std::collections::BTreeSet<_> =
-            buf.train_slices().iter().map(|s| s.slice_id.clone()).collect();
+        let train_set: std::collections::BTreeSet<_> = buf
+            .train_slices()
+            .iter()
+            .map(|s| s.slice_id.clone())
+            .collect();
         let evolve_set: std::collections::BTreeSet<_> = evolve1.iter().cloned().collect();
         let holdout_set: std::collections::BTreeSet<_> = holdout1.iter().cloned().collect();
 
-        assert!(train_set.is_disjoint(&evolve_set), "train and evolve must not overlap");
-        assert!(train_set.is_disjoint(&holdout_set), "train and holdout must not overlap");
-        assert!(evolve_set.is_disjoint(&holdout_set), "evolve and holdout must not overlap");
+        assert!(
+            train_set.is_disjoint(&evolve_set),
+            "train and evolve must not overlap"
+        );
+        assert!(
+            train_set.is_disjoint(&holdout_set),
+            "train and holdout must not overlap"
+        );
+        assert!(
+            evolve_set.is_disjoint(&holdout_set),
+            "evolve and holdout must not overlap"
+        );
         assert_eq!(train_set.len(), 1);
-        assert_eq!(evolve_set.len(), 6, "4 canonical sim + 1 calm live + 1 volatile live");
-        assert_eq!(holdout_set.len(), 3, "1 extra sim + 1 calm live + 1 volatile live");
+        assert_eq!(
+            evolve_set.len(),
+            6,
+            "4 canonical sim + 1 calm live + 1 volatile live"
+        );
+        assert_eq!(
+            holdout_set.len(),
+            3,
+            "1 extra sim + 1 calm live + 1 volatile live"
+        );
         assert!(evolve_set.contains("bench-black-swan-melt-up-squeeze-SYNTHUSDT"));
         assert!(holdout_set.contains("bench-black-swan-flash-crash-extra-SYNTHUSDT"));
     }
@@ -1712,8 +1948,14 @@ mod tests {
         for (id, tag) in [
             ("bench-normal-baseline-SYNTHUSDT", "normal"),
             ("bench-black-swan-flash-crash-SYNTHUSDT", "flash-crash"),
-            ("bench-black-swan-liquidity-freeze-SYNTHUSDT", "liquidity-freeze"),
-            ("bench-black-swan-melt-up-squeeze-SYNTHUSDT", "melt-up-squeeze"),
+            (
+                "bench-black-swan-liquidity-freeze-SYNTHUSDT",
+                "liquidity-freeze",
+            ),
+            (
+                "bench-black-swan-melt-up-squeeze-SYNTHUSDT",
+                "melt-up-squeeze",
+            ),
         ] {
             buf.push(
                 TaggedTickSlice::new(id, "SYNTHUSDT", make_dummy_tape(id, 16, 100.0))
@@ -1767,14 +2009,26 @@ mod tests {
         }
 
         let (evolve_ids, holdout_ids) = partition_benchmarks_evolve_holdout(&mut buf);
-        let train_set: std::collections::BTreeSet<_> =
-            buf.train_slices().iter().map(|s| s.slice_id.clone()).collect();
+        let train_set: std::collections::BTreeSet<_> = buf
+            .train_slices()
+            .iter()
+            .map(|s| s.slice_id.clone())
+            .collect();
         let evolve_set: std::collections::BTreeSet<_> = evolve_ids.iter().cloned().collect();
         let holdout_set: std::collections::BTreeSet<_> = holdout_ids.iter().cloned().collect();
 
-        assert!(train_set.is_disjoint(&evolve_set), "train and evolve must not overlap");
-        assert!(train_set.is_disjoint(&holdout_set), "train and holdout must not overlap");
-        assert!(evolve_set.is_disjoint(&holdout_set), "evolve and holdout must not overlap");
+        assert!(
+            train_set.is_disjoint(&evolve_set),
+            "train and evolve must not overlap"
+        );
+        assert!(
+            train_set.is_disjoint(&holdout_set),
+            "train and holdout must not overlap"
+        );
+        assert!(
+            evolve_set.is_disjoint(&holdout_set),
+            "evolve and holdout must not overlap"
+        );
 
         for id in holdout_synth_ids {
             assert!(
@@ -1824,5 +2078,160 @@ mod tests {
             !holdout_covers_synth_regimes([&eth, &pepe]),
             "live-only holdout must not count as covering synth shock regimes"
         );
+    }
+
+    fn rank_priority_policy() -> SliceSamplingPolicy {
+        SliceSamplingPolicy {
+            tag_weights: BTreeMap::new(),
+            required_tags: Vec::new(),
+            benchmark_tags: vec![TAG_BENCHMARK.into()],
+            train_on_benchmarks: false,
+            balance_by_symbol: false,
+            rank_alpha: DEFAULT_RANK_ALPHA,
+            priority_mix_d: DEFAULT_PRIORITY_MIX_D,
+            priority_ema_tau: 1.0,
+            priority_prior: DEFAULT_PRIORITY_PRIOR,
+        }
+    }
+
+    #[test]
+    fn rank_priority_oversamples_high_td_error_slices() {
+        let mut buf = TickSliceReplayBuffer::new(rank_priority_policy());
+        buf.push(
+            TaggedTickSlice::new("high-td", "SYNTHUSDT", make_dummy_tape("hi", 16, 100.0))
+                .with_tags(["live"])
+                .with_weight(1.0),
+        );
+        buf.push(
+            TaggedTickSlice::new("low-td", "SYNTHUSDT", make_dummy_tape("lo", 16, 101.0))
+                .with_tags(["live"])
+                .with_weight(1.0),
+        );
+        buf.update_priority("high-td", 10.0);
+        buf.update_priority("low-td", 0.1);
+        assert!(buf.stored_priority("high-td").unwrap() > buf.stored_priority("low-td").unwrap());
+
+        let mut rng = 1u64;
+        let mut high_picks = 0usize;
+        for _ in 0..200 {
+            let s = buf.sample_train(&mut rng).unwrap();
+            if s.slice_id == "high-td" {
+                high_picks += 1;
+            }
+        }
+        assert!(
+            high_picks > 200 - high_picks,
+            "expected high-TD slice sampled more often than low-TD, got {high_picks}/200"
+        );
+    }
+
+    #[test]
+    fn rank_transform_caps_thousand_x_td_outlier() {
+        let mut buf = TickSliceReplayBuffer::new(rank_priority_policy());
+        buf.push(
+            TaggedTickSlice::new("outlier", "SYNTHUSDT", make_dummy_tape("out", 16, 100.0))
+                .with_tags(["live"])
+                .with_weight(1.0),
+        );
+        buf.push(
+            TaggedTickSlice::new("normal", "SYNTHUSDT", make_dummy_tape("nrm", 16, 101.0))
+                .with_tags(["live"])
+                .with_weight(1.0),
+        );
+        buf.update_priority("outlier", 1000.0);
+        buf.update_priority("normal", 1.0);
+
+        let mut rng = 13u64;
+        let mut outlier_picks = 0usize;
+        for _ in 0..300 {
+            let s = buf.sample_train(&mut rng).unwrap();
+            if s.slice_id == "outlier" {
+                outlier_picks += 1;
+            }
+        }
+        let freq = outlier_picks as f64 / 300.0;
+        assert!(
+            freq < 0.6,
+            "rank transform must cap a 1000× outlier below ~0.6, got {freq:.3} ({outlier_picks}/300)"
+        );
+        assert!(
+            freq > 0.35,
+            "outlier should still be preferred vs the normal slice, got {freq:.3}"
+        );
+    }
+
+    #[test]
+    fn uniform_floor_keeps_never_updated_train_slice_in_the_mix() {
+        let mut buf = TickSliceReplayBuffer::new(rank_priority_policy());
+        buf.push(
+            TaggedTickSlice::new("updated", "SYNTHUSDT", make_dummy_tape("up", 16, 100.0))
+                .with_tags(["live"])
+                .with_weight(1.0),
+        );
+        buf.push(
+            TaggedTickSlice::new("unseen", "SYNTHUSDT", make_dummy_tape("un", 16, 101.0))
+                .with_tags(["live"])
+                .with_weight(1.0),
+        );
+        buf.update_priority("updated", 8.0);
+        assert!(buf.stored_priority("unseen").is_none());
+
+        let mut rng = 99u64;
+        let mut unseen_picks = 0usize;
+        for _ in 0..400 {
+            let s = buf.sample_train(&mut rng).unwrap();
+            if s.slice_id == "unseen" {
+                unseen_picks += 1;
+            }
+        }
+        assert!(
+            unseen_picks >= 1,
+            "d=0.25 floor must sample the never-updated train slice at least once in 400 draws"
+        );
+    }
+
+    #[test]
+    fn update_priority_ignores_benchmarks_and_sample_train_never_returns_them() {
+        let mut buf = TickSliceReplayBuffer::new(rank_priority_policy());
+        buf.push(
+            TaggedTickSlice::new("train-a", "SYNTHUSDT", make_dummy_tape("tr", 16, 100.0))
+                .with_tags(["live"])
+                .with_weight(1.0),
+        );
+        buf.push(
+            TaggedTickSlice::new("bench-evolve", "SYNTHUSDT", make_dummy_tape("be", 16, 90.0))
+                .with_tags([TAG_BENCHMARK, TAG_BENCHMARK_EVOLVE, "sim"])
+                .with_benchmark(true),
+        );
+        buf.push(
+            TaggedTickSlice::new(
+                "bench-holdout",
+                "SYNTHUSDT",
+                make_dummy_tape("bh", 16, 80.0),
+            )
+            .with_tags([TAG_BENCHMARK, TAG_BENCHMARK_HOLDOUT, "sim"])
+            .with_benchmark(true),
+        );
+
+        buf.update_priority("bench-evolve", 999.0);
+        buf.update_priority("bench-holdout", 999.0);
+        buf.update_priority("train-a", 1.0);
+        assert!(
+            buf.stored_priority("bench-evolve").is_none(),
+            "evolve benchmark must not enter the priority map"
+        );
+        assert!(
+            buf.stored_priority("bench-holdout").is_none(),
+            "holdout benchmark must not enter the priority map"
+        );
+        assert!(buf.stored_priority("train-a").is_some());
+
+        let mut rng = 3u64;
+        for _ in 0..200 {
+            let s = buf.sample_train(&mut rng).unwrap();
+            assert_ne!(s.slice_id, "bench-evolve");
+            assert_ne!(s.slice_id, "bench-holdout");
+            assert_eq!(s.slice_id, "train-a");
+        }
     }
 }
