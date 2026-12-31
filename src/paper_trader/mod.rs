@@ -18,6 +18,7 @@ use crate::paper_ledger::PaperLedger;
 pub mod backend;
 pub mod book;
 pub mod feed;
+pub mod probe;
 
 pub use backend::{
     require_demo_execution, select_execution_kind, select_execution_kind_with_env, AnyBackend,
@@ -25,6 +26,7 @@ pub use backend::{
     PaperExecutionBackend, PaperFill, UnsupportedTransport,
 };
 pub use book::LocalBook;
+pub use probe::{probe_checkpoint, ProbeReport};
 
 /// Env var that must be `1` before the live Binance demo backend is constructed.
 pub const DEMO_ORDER_GUARD_VAR: &str = "RUN_BINANCE_DEMO_ORDERS";

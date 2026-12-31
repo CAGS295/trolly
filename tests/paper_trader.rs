@@ -1,7 +1,7 @@
 //! Offline paper_trader loop tests (WP-256). No network.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -12,8 +12,8 @@ use trolly::paper_trader::backend::{
     UnsupportedTransport,
 };
 use trolly::paper_trader::{
-    depth_tick, require_demo_execution, run_events, HotReloadPolicy, PaperEvent, PaperTraderConfig,
-    PaperTraderSession, StubPolicy, DEMO_ORDER_GUARD_VAR,
+    depth_tick, probe_checkpoint, require_demo_execution, run_events, HotReloadPolicy, PaperEvent,
+    PaperTraderConfig, PaperTraderSession, StubPolicy, DEMO_ORDER_GUARD_VAR,
 };
 use trolly_gym::{write_zero_weight_gaussian_safetensors, BEST_SAFETENSORS};
 
@@ -265,4 +265,66 @@ fn demo_backend_guard_refuses_when_env_unset() {
         Some(value) => std::env::set_var(DEMO_ORDER_GUARD_VAR, value),
         None => std::env::remove_var(DEMO_ORDER_GUARD_VAR),
     }
+}
+
+fn write_liquid_best(dir: &Path) {
+    let liquid = dir.join("gaussian_liquid");
+    fs::create_dir_all(&liquid).unwrap();
+    write_zero_weight_gaussian_safetensors(liquid.join(BEST_SAFETENSORS), true, 4, 40, 2.0)
+        .unwrap();
+}
+
+#[test]
+fn probe_checkpoint_loads_best_safetensors_and_returns_finite_a_t() {
+    let ckpt = TempDir::new("probe-best");
+    write_liquid_best(&ckpt.0);
+    let liquid = ckpt.0.join("gaussian_liquid");
+
+    let report = probe_checkpoint(&liquid).expect("probe should load best.safetensors");
+    assert!(report.a_t.is_finite(), "a_t={}", report.a_t);
+    assert!(
+        report.checkpoint_path.ends_with(BEST_SAFETENSORS),
+        "expected path ending in {BEST_SAFETENSORS}, got {}",
+        report.checkpoint_path.display()
+    );
+}
+
+#[test]
+fn probe_checkpoint_errors_on_missing_or_empty_dir() {
+    let missing = unique_path("probe-missing", "d");
+    assert!(
+        probe_checkpoint(&missing).is_err(),
+        "missing dir must fail the probe"
+    );
+
+    let empty = TempDir::new("probe-empty");
+    assert!(
+        probe_checkpoint(&empty.0).is_err(),
+        "empty dir must fail the probe"
+    );
+}
+
+#[test]
+fn probe_checkpoint_does_not_require_demo_order_guard() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let prev = std::env::var_os(DEMO_ORDER_GUARD_VAR);
+    std::env::remove_var(DEMO_ORDER_GUARD_VAR);
+
+    let ckpt = TempDir::new("probe-no-guard");
+    write_liquid_best(&ckpt.0);
+    let liquid = ckpt.0.join("gaussian_liquid");
+    let unset_report = probe_checkpoint(&liquid);
+
+    std::env::set_var(DEMO_ORDER_GUARD_VAR, "0");
+    let zero_report = probe_checkpoint(&liquid);
+
+    match prev {
+        Some(value) => std::env::set_var(DEMO_ORDER_GUARD_VAR, value),
+        None => std::env::remove_var(DEMO_ORDER_GUARD_VAR),
+    }
+
+    let unset_report = unset_report.expect("probe must not require RUN_BINANCE_DEMO_ORDERS");
+    assert!(unset_report.a_t.is_finite(), "a_t={}", unset_report.a_t);
+    let zero_report = zero_report.expect("probe must succeed when RUN_BINANCE_DEMO_ORDERS=0");
+    assert!(zero_report.a_t.is_finite(), "a_t={}", zero_report.a_t);
 }

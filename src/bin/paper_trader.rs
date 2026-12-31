@@ -47,6 +47,9 @@ struct Args {
     /// Fall back to demo REST if WS `order.place` fails.
     #[clap(long)]
     rest_fallback: bool,
+    /// Load the checkpoint, print one finite a_t, and exit (no network / ledger / loop).
+    #[clap(long, default_value_t = false)]
+    probe: bool,
 }
 
 #[tokio::main]
@@ -66,6 +69,18 @@ async fn main() {
 }
 
 async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
+    if args.probe {
+        // Health check only: never open a ledger, WS backend, or event loop,
+        // even when `--execute-demo-orders` is also set.
+        let report = trolly::paper_trader::probe_checkpoint(&args.checkpoint_dir)?;
+        println!(
+            "probe ok checkpoint={} a_t={}",
+            report.checkpoint_path.display(),
+            report.a_t
+        );
+        return Ok(());
+    }
+
     let kind = select_execution_kind(args.execute_demo_orders)?;
     let mut config = PaperTraderConfig::new(args.symbol.clone());
     config.checkpoint_dir = args.checkpoint_dir;
