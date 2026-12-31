@@ -5,8 +5,8 @@ Project journal for shipped work. Active backlog lives in [`WORKPLAN.md`](WORKPL
 ## WIP
 
 - Live demo place + user-stream reconcile of a Gaussian-quantized policy on Binance demo (keys / `RUN_BINANCE_DEMO_ORDERS=1`). Offline load-and-dispatch through gym-free CfC, WS `order.place`/`order.cancel`, `InventoryDeltaSizer`, `RiskGuard`, `PaperLedger`, and streaming `paper_trader` (WP-256, local L1 match by default). Next: WP-257 systemd user service + paper-trading runbook.
-- Policy quality: `P3-a6` (`20261230T085544Z` @ `e15c1a0`) fresh scalar critic still `ONE-SIDED_SIGN_LOCK` (evolve -637.2 / holdout -843.6; BEST -637.2 @ 2352). WP-241 rank-prioritized replay (`P1-a4`) trained locally on 2026-12-30 (`20261230T100035Z` fresh evolve -292.1; later continue peaked -214.6 then the per-slice best overwrite published -700.7). SIM `P1-a4` is still `pending` until maintainer backfill. Do not land WP-242 until `P1-a4` backfills.
-- Harness: persist Gaussian `update_count` / best evolve score in `trainer_state.json`, seed the resumed best tracker from the loaded checkpoint eval, and refuse a worse first-window overwrite of `best.safetensors`.
+- Policy quality: `P1-a4` (`20261230T105542Z` @ `d23991a`) improved vs always-short (melt-up +522.6 / normal -2.2 bps) but missed evolve > 50 (`-292.1`); freeze `-471.8` shares `mean_q≈+0.59` with melt-up. Do not stack more sampling tricks. `P3-a7` / WP-259 (`8328f09` persist `trainer_state.json`) is pending today's pop-os `--once`. Do not land WP-242 until `P3-a7` backfills.
+- Execution: WP-257 systemd user service + paper-trading runbook; WP-261 `paper_trader --probe` checkpoint health check.
 - Keep local GPU training checkpoint metrics improving via ClickHouse `trolly.ticks`, trajectory FIFO replay, daily `--once`/`--continue` slices, and checkpoint fingerprints.
 - Add more exchange providers beyond Binance spot + USDM (stub scaffold landed; full venues remain).
 

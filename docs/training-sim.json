@@ -174,8 +174,8 @@
         {
           "attempt_id": "P1-a4",
           "date": "2026-12-30",
-          "git_head": "0d14767",
-          "run_stamp": "pending",
+          "git_head": "0d14767 (evaluated @ d23991a)",
+          "run_stamp": "20261230T105542Z",
           "what": "WP-241 rank-prioritized ClickHouse slice replay: per-train-slice EMA of positive value-loss / TD-error, rank transform p_rank ∝ 1/rank^alpha (alpha=0.5), mixed with existing tag×symbol exploration floor d=0.25. Strict exclusion of benchmark-evolve / benchmark-holdout from priority updates and train draws. Fingerprint includes rank_alpha/rank_d/rank_tau so host reset_remaining.json reloads remaining=1 (requested_slices stays 1). TROLLY_RESET_GAUSSIAN_SLICES=1, TROLLY_RESET_GAUSSIAN_CHECKPOINT=0. Do not re-enable use_hl_gauss. SPO / target_kl / risk_aversion / hold_cost / LayerNorm / LR schedule unchanged.",
           "rationale": "P3-a6 (20261230T085544Z @ e15c1a0) falsified the remaining critic/reset hypothesis: fresh scalar critic still ONE-SIDED_SIGN_LOCK after 8628 updates (evolve -637.2, BEST @ 2352). Tag weights starve lagging shock regimes (live 52481 vs ~5500 per shock). Rank mix shifts compute onto high-error freeze/crash/hard-live slices without outlier domination or forgetting.",
           "files": [
@@ -199,8 +199,37 @@
             "shock_mean_abs_q": "0.35..0.95",
             "falsification_condition": "If still ONE-SIDED_SIGN_LOCK after >=3600 updates with rank-prioritized replay on a fresh init, do not stack more sampling tricks this cycle; inspect replay melt-up vs crash tag balance / hold_cost next, not another critic head."
           },
-          "observed": null,
-          "verdict": "pending"
+          "observed": {
+            "mode": "--once (timer), 3300s, replay, 12238 updates",
+            "TROLLY_RESET_GAUSSIAN_SLICES": 1,
+            "TROLLY_LR_DECAY_UPDATES": 9000,
+            "evolve_bench_score": -292.1,
+            "holdout_bench_score": -229.7,
+            "melt_up_excess": 522.6,
+            "flash_crash_excess": -374.3,
+            "freeze_excess": -471.8,
+            "normal_excess": -2.2,
+            "normal_mean_abs_q": 0.088,
+            "melt_up_mean_q": 0.587,
+            "freeze_mean_q": 0.588,
+            "flash_mean_q": -0.392,
+            "peak_update": 4391,
+            "peak_bench_score": -292.1,
+            "replay_sample_counts": "live 88748 vs melt-up-squeeze 3089 / flash-crash 2800 / liquidity-freeze 3267; PEPEUSDT 13626 vs other symbols ~3-5k",
+            "continue_20261230T115540Z": "Peaked evolve -214.6 @ upd 4563 (melt-up +946.4 mean_q=+0.992, freeze +187.5 mean_q=+0.993, flash -603.7). Always-long on melt-up AND freeze.",
+            "overwrite_20261230T125540Z": "NOT this evaluation: first-window [BEST] -1136.7 overwrote the -214.6 peak; published evolve -700.7. Fixed by P3-a7 / WP-259 @ 8328f09."
+          },
+          "fixed": [
+            "Broke P3-a6 always-short on melt-up (excess -1024.0 → +522.6, mean_q +0.587 vs -0.96)",
+            "Calm gate: normal -2.2 bps / mean_|q|=0.088 (P3-a6 was -16.4 / 0.870)"
+          ],
+          "missed": [
+            "evolve -292.1 missed > 50; holdout -229.7 missed >= -10",
+            "ONE-SIDED_SIGN_LOCK flag still fires from freeze -471.8 vs melt-up +522.6, but this is not always-short: melt-up AND freeze share mean_q≈+0.59 (long-on-freeze is the min_excess driver)",
+            "Rank mix did not shift compute onto lagging shocks (live 88748 vs ~3000 per shock tag, same starvation P3-a6 reported)",
+            "POST_PEAK_COLLAPSE after 4391 (later ckpts ~-680) plus per-slice update_count=0 LR re-heat (P3-a7)"
+          ],
+          "verdict": "improved"
         }
       ]
     },
@@ -570,6 +599,36 @@
             "Tag weights black-swan:3.0,live:1.5 plus symbol-balance still starve lagging shock regimes (live 52481 vs ~5500 per shock tag)"
           ],
           "verdict": "regressed"
+        },
+        {
+          "attempt_id": "P3-a7",
+          "date": "2026-12-30",
+          "git_head": "8328f09",
+          "run_stamp": "pending",
+          "what": "WP-259: persist trainer_state.json (update_count, best_updates, best_bench_score) beside Gaussian checkpoints. Restore update_count on --continue so delayed cosine does not re-heat to full LR. Seed BestCheckpointTracker from the loaded-checkpoint evolve eval and refuse a worse first checkpoint window. Clear the sidecar on TROLLY_RESET_GAUSSIAN_* fresh init. No actor/critic/reward/sampling change.",
+          "rationale": "P3-a3 falsification: persist update_count across --continue rather than another critic. Overnight P1-a4 continues restarted update_count=0 and wrote first-window [BEST] -1136.7 over the -214.6 peak (published 20261230T125540Z evolve -700.7). This is the remaining P3 mechanism; P1-a4 falsification forbade stacking more sampling tricks.",
+          "files": [
+            "crates/trolly-gym/src/trainer_state.rs",
+            "crates/trolly-gym/src/orchestrator.rs",
+            "crates/trolly-gym/src/train/gaussian.rs",
+            "crates/trolly-gym/src/bin/gpu_train_orchestrator.rs",
+            "docs/training-sim.json"
+          ],
+          "provenance": {
+            "arch": "gaussian_liquid",
+            "data_mode": "replay",
+            "resumed_checkpoint": true,
+            "reset_checkpoint": false
+          },
+          "predicted": {
+            "resume_log": "continue slice prints 'resumed gaussian update_count=' with update_count > 1000 after a prior 3300s slice",
+            "first_window_not_best": "first checkpoint of a continue slice is not [BEST] when its evolve score is worse than the seeded peak",
+            "published_evolve": ">= -214.6 (the 20261230T115540Z peak) or at least not a first-window overwrite collapse to ~-700",
+            "end_of_slice_lr": "not re-heated to 2.50e-4 at update ~1100 if the prior slice already passed the 3600-update hold",
+            "falsification_condition": "If the next --once at 8328f09 still restarts update_count at 0 (no resume log) or still writes a worse first-window [BEST] over a seeded peak, the persist path is not wired into the host checkpoint dir — fix the sidecar path, do not land WP-242 or another sampling mix."
+          },
+          "observed": null,
+          "verdict": "pending"
         }
       ]
     },

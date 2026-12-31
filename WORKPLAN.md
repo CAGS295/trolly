@@ -23,7 +23,7 @@ Shipped so far (not the destination): global book CLI; stream-native spot/USDM b
 ## Meta
 
 - owner: Daily workplan orchestrator
-- last_run: 2026-12-30
+- last_run: 2026-12-31
 - max_parallel: 3
 - ship_branch: integrate/orchestrator-branches
 
@@ -3313,7 +3313,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - preserve symbol-balancing support and strict exclusion of `benchmark-evolve` / `benchmark-holdout` slices
   - offline unit tests prove: (1) higher-error slices sample more frequently and rank transform resists a 1000× single-slice outlier; (2) uniform floor keeps every train slice's probability > 0; (3) benchmark slices never enter priority updates or training draws
   - pre-register a `verdict: "pending"` attempt in `docs/training-sim.json`; `cargo test -p trolly-gym` passes
-- notes: `docs/rl-research-backlog.md` #3. Landed after `P3-a6` (`20261230T085544Z` @ `e15c1a0`) stayed `ONE-SIDED_SIGN_LOCK` on a fresh scalar critic. Do **not** land `WP-242` until `P1-a4` backfills.
+- notes: `docs/rl-research-backlog.md` #3. Landed after `P3-a6` (`20261230T085544Z` @ `e15c1a0`) stayed `ONE-SIDED_SIGN_LOCK` on a fresh scalar critic. `P1-a4` backfilled `improved` (`20261230T105542Z` evolve -292.1, melt-up +522.6, freeze -471.8 same-sign long). Do **not** land `WP-242` until `P3-a7` backfills.
 - worker/orchestrator (2026-12-30): per-train-slice EMA of positive vloss/TD-error; rank mix `(1-d)*p_rank + d*p_explore` (`d=0.25`, `alpha=0.5`) on top of tag×symbol weights; benchmarks excluded from `update_priority` and `sample_train`. Fingerprint includes `rank_alpha/rank_d/rank_tau` so host `reset_remaining.json` reloads remaining=1 (`TROLLY_RESET_GAUSSIAN_SLICES` stays 1). Backfilled `P3-a6` `regressed`; pre-registered `P1-a4` pending. Acceptance: gym lib rank tests 4 pass; worker `--lib` 139 pass; torch check with `CXX=g++` passed.
 
 ### WP-242 — Weight-space continual plasticity regularization: Parseval + L2-Init (`SIM P3`)
@@ -3326,7 +3326,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - add weight-space Parseval orthogonality penalty (`lambda_p * ||W W^T - s I||_F^2`, arXiv:2412.07224) on hidden dense/recurrent matrices and `L2-Init` (`lambda_0 * ||theta - theta_0||_2^2`, arXiv:2605.01131) — strictly WITHOUT reintroducing activation `LayerNorm`
   - offline unit tests prove: (1) Parseval loss is ~0 for scaled orthogonal matrices and positive for rank-deficient matrices; (2) L2-Init loss is 0 at init and positive after parameter steps; (3) calm vs shock observation amplitude is preserved (no LayerNorm erasure)
   - pre-register a `verdict: "pending"` `P3` attempt in `docs/training-sim.json`; `cargo test -p trolly-gym` (and `--features torch` when libtorch present) passes
-- notes: `docs/rl-research-backlog.md` #4. Protects multi-day `--continue` runs from plasticity loss and recurrent gradient explosion. Wait for `WP-241` / `P1-a4` evaluation before landing.
+- notes: `docs/rl-research-backlog.md` #4. Protects multi-day `--continue` runs from plasticity loss and recurrent gradient explosion. Wait for `WP-259` / `P3-a7` evaluation before landing. Do not stack on the P1-a4 freeze-tail (tag balance / hold_cost is next after P3-a7, not Parseval).
 
 ### WP-243 — Pontryagin co-state auxiliary loss & fuel-optimal deadzone readout (`SIM P2/P3`)
 
@@ -3527,7 +3527,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 
 ### WP-257 — `systemd` user service & runbook for `paper_trader`
 
-- status: todo
+- status: in_progress
 - repos: trolly
 - depends_on: [WP-256]
 - scope: crates/trolly-gym/systemd/trolly-paper-trader.service, crates/trolly-gym/scripts/install-systemd-timers.sh, docs/paper-trading.md
@@ -3553,6 +3553,47 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - `cargo +stable test -p trolly-gym --lib --locked` passes; torch-gated files typecheck with `LIBTORCH_USE_PYTORCH=1 LIBTORCH_BYPASS_VERSION_CHECK=1 cargo +stable check -p trolly-gym --features torch --bin gpu_train_orchestrator` when CPU PyTorch is available
 - notes: SIM Selector Keep-or-Revert. `P3-a5` ran ≥3600 updates (cosine completed, last lr `1.76e-5`) and never found a positive basin. Falsification said do not stack more critic tricks. Do **not** land `WP-241` until `P3-a6` backfills.
 - worker/orchestrator (2026-12-29): `gaussian_liquid_wolf_config().ppo.use_hl_gauss = false`; `hl_gauss.rs` kept; `TROLLY_RESET_GAUSSIAN_CHECKPOINT=1`; backfilled `P3-a5` `regressed`; pre-registered `P3-a6` pending. Acceptance: `cargo +stable test -p trolly-gym --lib` 130 pass; torch check with `CXX=g++` succeeded on worker.
+
+### WP-259 — Persist Gaussian `update_count` / evolve peak across `--once` slices (`SIM P3-a7`)
+
+- status: done
+- repos: trolly
+- depends_on: [WP-246]
+- scope: crates/trolly-gym/src/trainer_state.rs, crates/trolly-gym/src/orchestrator.rs, crates/trolly-gym/src/train/gaussian.rs, crates/trolly-gym/src/bin/gpu_train_orchestrator.rs
+- acceptance:
+  - persist `trainer_state.json` (`update_count`, `best_updates`, `best_bench_score`) beside Gaussian checkpoints; restore `update_count` on resume so delayed cosine does not re-heat to full LR; clear the sidecar on `TROLLY_RESET_GAUSSIAN_*` fresh init
+  - seed `BestCheckpointTracker` from the loaded-checkpoint evolve eval and refuse a worse first checkpoint window (overnight `20261230T125540Z` wrote `-1136.7` over the `-214.6` peak)
+  - offline tests: resume restores `update_count`; `consider_bench(-1136.7)` does not replace a seeded `-214.6` peak
+  - pre-register `P3-a7` `verdict: "pending"` in `docs/training-sim.json`
+- notes: P3-a3 falsification branch (persist `update_count` rather than another critic). Landed @ `8328f09` on 2026-12-30. Do **not** land `WP-242` until `P3-a7` backfills. Not a sampling-trick WP (P1-a4 falsification).
+- worker/orchestrator (2026-12-30/31): `trainer_state.json` + `BestCheckpointTracker::resume`. Acceptance already on ship: gym lib tests for persist/resume. SIM `P3-a7` pending today's pop-os `--once`.
+
+### WP-260 — Flag freeze-tail / same-sign regime mismatch in trainer-metrics diagnostics (`SIM P1` eval)
+
+- status: in_progress
+- repos: trolly
+- depends_on: [WP-251]
+- scope: scripts/read_train_metrics_diagnostics.py, scripts/test_read_train_metrics_diagnostics.py, scripts/testdata/
+- acceptance:
+  - emit `FREEZE_TAIL_DOMINATES` when a `liquidity-freeze` slice is the min-excess driver and freeze `excess < -200`
+  - emit `REGIME_SIGN_MISMATCH` when melt-up and liquidity-freeze share the same signed `mean_q` (both `> +0.2` or both `< -0.2`) but opposite excess signs (the `20261230T105542Z` P1-a4 pattern: long on freeze, not always-short)
+  - keep existing flags (`ONE-SIDED_SIGN_LOCK`, `POST_PEAK_COLLAPSE`, …) unchanged
+  - offline fixture shaped like `20261230T105542Z` proves both new flags; a counterfactual with opposite-sign `mean_q` on freeze vs melt-up does not fire `REGIME_SIGN_MISMATCH`
+  - `python3 scripts/test_read_train_metrics_diagnostics.py` passes
+- notes: Non-ML eval telemetry. P1-a4 (`20261230T105542Z`) broke always-short (melt-up `+522.6`) but freeze `-471.8` with the same `mean_q≈+0.59` is the remaining min-excess driver. Do not change `train.env` tag weights this cycle (`P3-a7` pending).
+
+### WP-261 — `paper_trader --probe` checkpoint health check
+
+- status: in_progress
+- repos: trolly
+- depends_on: [WP-256]
+- scope: src/bin/paper_trader.rs, src/paper_trader/, tests/paper_trader.rs
+- acceptance:
+  - add `--probe` that loads gym-free `SafetensorsGaussianPolicy` from `--checkpoint-dir` (prefer `best.safetensors`), prints the resolved path and one finite `a_t` on a zero observation, then exits 0 — no network, no ledger, no event loop, never constructs a demo WS backend even if `--execute-demo-orders` is set
+  - extract the probe helper so `tests/paper_trader.rs` can call it without spawning the binary
+  - offline tests: (1) `write_zero_weight_gaussian_safetensors` dir probe returns finite `a_t` and the `best.safetensors` path; (2) missing dir errors; (3) `--probe` does not require `RUN_BINANCE_DEMO_ORDERS`
+  - `cargo +stable test --test paper_trader --locked` and `cargo +stable check --bin paper_trader --locked` pass
+- notes: Non-ML execution-loop WP. Disjoint from WP-257 systemd files. `ExecStartPre` can call `--probe` later; this WP does not edit systemd units.
 
 ## Integration test reference
 
@@ -3651,25 +3692,25 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
 - [x] **RPI overlay:** `binance-usd-m:RPI:SYMBOL` routing end-to-end, TUI Δ tab, isolation from canonical merge.
 
 ## Trainer guidance
-- generated_at: 2026-12-30T09:00:00Z (orchestrator Orient from `origin/trainer/metrics`; training-script-maintainer should refresh after the next pop-os slice)
-- run: `--once` timer on pop-os (`origin/trainer/metrics` `20261230T085544Z`, SIM `P3-a6` scalar-critic fresh init @ `e15c1a0`; do **not** treat `20261229T105533Z` @ `b3cf8c1` evolve=-20.5 as this evaluation)
+- generated_at: 2026-12-31T09:00:00Z (orchestrator Orient from `origin/trainer/metrics`)
+- run: `--once` timer on pop-os (`origin/trainer/metrics` `20261230T105542Z` is the P1-a4 fresh-init evaluation @ `d23991a`; do **not** treat published latest `20261230T125540Z` evolve=-700.7 as the P1-a4 score — that row is the per-slice `best.safetensors` overwrite, fixed by WP-259 / `P3-a7` @ `8328f09`)
 - device: `cuda:0` AMD Radeon Graphics `gfx1102` (ROCm/HIP)
-- duration_secs: 3300 (8628 updates, 10045 ticks / 305 replay slices)
-- checkpoint: `best.safetensors` stayed `-637.2` @ update 2352; later flattening `|q|~0.02` still ~-651. Rank-priority fingerprint change (WP-241) reloads host `reset_remaining.json` remaining=1 (`TROLLY_RESET_GAUSSIAN_SLICES` stays 1).
-- sim_memory: `docs/training-sim.json` (incumbent best: `db0f9a5` `20261219T021328Z` `bench_score = +342.7`; `P3-a5`/`P3-a6` `regressed`; `P1-a4` / WP-241 `pending`)
-- metrics: (live `origin/trainer/metrics` `20261230T085544Z` `--once` @ `e15c1a0`)
-  - `bench_summary[gaussian_liquid]`: `evolve_bench_score = -637.2`, `holdout_bench_score = -843.6`, `bench_score = -879.8`
-  - `bench-black-swan-melt-up-squeeze-SYNTHUSDT`: `excess = -1024.0`, `mean_|q| = 0.962`, `mean_q = -0.962` (holdout -1581.3)
-  - `bench-black-swan-liquidity-freeze-SYNTHUSDT`: `excess = -289.3`, `mean_|q| = 0.962` (holdout -87.1)
-  - `bench-black-swan-flash-crash-SYNTHUSDT`: `excess = +551.4`, `mean_|q| = 0.962`, `mean_q = -0.962` (holdout +1374.7)
-  - `bench-normal-baseline-SYNTHUSDT`: `excess = -16.4`, `mean_|q| = 0.870`
-  - `diagnostics[gaussian_liquid]`: `ONE-SIDED_SIGN_LOCK` (always-short `mean_q≈-0.96`); `CALM_MARKET_CHURN`; `NEGATIVE_BENCH_SCORE` (-879.8); `BELOW_SIM_INCUMBENT`.
-- vs_broad_goal: `P3-a6` fresh scalar critic still locked always-short (evolve -637.2 vs P3-a3 186.7). Falsification: reset/fresh-init (not HL-Gauss) is the remaining P1 driver. Landed WP-241 rank-prioritized replay as `P1-a4`. Do not re-enable `use_hl_gauss`. Execution: WP-256 `paper_trader` shipped; WP-257 systemd is unblocked.
-- stop_training_until: none — wait for pop-os to evaluate `P1-a4` (WP-241 rank mix, fingerprint-reload remaining=1, LR_DECAY=9000). Success = evolve > 50, holdout >= -10, no `ONE-SIDED_SIGN_LOCK` on published latest, calm `normal >= -10` / `mean_|q| <= 0.30`, shock `mean_|q|` 0.35..0.95.
+- duration_secs: 3300 (`20261230T105542Z`: 12238 updates, 10084 ticks / 343 replay slices)
+- checkpoint: P1-a4 fresh BEST `-292.1` @ update 4391; continue `20261230T115540Z` peaked `-214.6` @ 4563 then `20261230T125540Z` first window `-1136.7` overwrote `best.safetensors` (published `-700.7`). WP-259 persist `trainer_state.json` is on HEAD (`8328f09`) and has not been evaluated yet.
+- sim_memory: `docs/training-sim.json` (incumbent best: `db0f9a5` `20261219T021328Z` `bench_score = +342.7`; `P3-a5`/`P3-a6` `regressed`; `P1-a4` `improved`; `P3-a7` / WP-259 `pending`)
+- metrics: (P1-a4 eval `origin/trainer/metrics` `20261230T105542Z` `--once` @ `d23991a`)
+  - `bench_summary[gaussian_liquid]`: `evolve_bench_score = -292.1`, `holdout_bench_score = -229.7`
+  - `bench-black-swan-melt-up-squeeze-SYNTHUSDT`: `excess = +522.6`, `mean_|q| = 0.587`, `mean_q = +0.587` (holdout +879.2)
+  - `bench-black-swan-liquidity-freeze-SYNTHUSDT`: `excess = -471.8`, `mean_|q| = 0.588`, `mean_q = +0.588` (holdout -580.7)
+  - `bench-black-swan-flash-crash-SYNTHUSDT`: `excess = -374.3`, `mean_|q| = 0.736`, `mean_q = -0.392` (holdout +74.1)
+  - `bench-normal-baseline-SYNTHUSDT`: `excess = -2.2`, `mean_|q| = 0.088`
+  - `diagnostics[gaussian_liquid]`: `ONE-SIDED_SIGN_LOCK` flag still fires from freeze vs melt-up tails, but this is **not** P3-a6 always-short (`mean_q≈-0.96`); freeze and melt-up share `mean_q≈+0.59`. `NEGATIVE_BENCH_SCORE`; `BELOW_SIM_INCUMBENT`. Rank mix did not shift compute (live 88748 vs freeze 3267 / flash 2800 / melt-up 3089).
+- vs_broad_goal: `P1-a4` broke always-short on melt-up (`-1024 → +522.6`) and cleared calm (`-2.2` / `|q|=0.088`) but missed evolve > 50 (`-292.1`). Remaining driver is long-on-freeze (same sign as melt-up). Do not stack more sampling tricks; do not land `WP-242` until `P3-a7` backfills. Do not re-enable `use_hl_gauss`. Execution: WP-257 systemd + WP-261 `--probe` this wave.
+- stop_training_until: none — wait for pop-os to evaluate `P3-a7` (WP-259 `trainer_state.json` persist @ `8328f09`). Success = continue slice logs `resumed gaussian update_count=` with `update_count > 1000`, first window is not `[BEST]` when worse than the seeded peak, published evolve does not collapse from a first-window overwrite.
 - recommended_ready_work:
-  1. Wait for pop-os to evaluate `P1-a4` (WP-241 rank-prioritized replay on a fresh scalar critic).
-  2. If still `ONE-SIDED_SIGN_LOCK` after ≥3600 updates → do not stack more sampling tricks; inspect melt-up vs crash tag balance / hold_cost next, not another critic head. Do **not** land `WP-242` until `P1-a4` backfills.
-  3. Execution: WP-257 `systemd` user service + paper-trading runbook (depends on WP-256, now done).
-- do_not_schedule: numbered `N`-th-continued-tape WPs on `src/policy_demo.rs`; cloud-hosted GPU training; matrix-only NES work ahead of microstructure policy quality; stacking compensating penalties on a regressed HEAD without checking `docs/training-sim.json`; `WP-242` while `P1-a4` is `pending`; treating `BUILD_FAILED` / `STALE_BINARY` rows as SIM evaluations; re-enabling `use_hl_gauss`.
+  1. Wait for pop-os to evaluate `P3-a7` (persist `update_count` / refuse worse first-window overwrite).
+  2. After `P3-a7` backfills: inspect freeze vs melt-up tag balance / hold_cost (P1-a4 falsification) — not another critic head, not another sampling mix, not `WP-242` until freeze-tail is attributed.
+  3. Execution this wave: WP-257 systemd user service + WP-261 `paper_trader --probe` (WP-256 done).
+- do_not_schedule: numbered `N`-th-continued-tape WPs on `src/policy_demo.rs`; cloud-hosted GPU training; matrix-only NES work ahead of microstructure policy quality; stacking compensating penalties on a regressed HEAD without checking `docs/training-sim.json`; `WP-242` while `P3-a7` is `pending`; treating `BUILD_FAILED` / `STALE_BINARY` rows as SIM evaluations; re-enabling `use_hl_gauss`; another rank/tag sampling WP this cycle.
 - trainer_notes: `origin/trainer/metrics` (`scripts/read-train-metrics.sh`) + `docs/training-sim.json` are the primary live telemetry and memory sources; `training-script-maintainer` backfills `docs/training-sim.json` and updates this section after each run.
-- orchestrator_last_read: 2026-12-30 (`P3-a6` `20261230T085544Z` @ `e15c1a0` evolve -637.2 always-short, verdict `regressed`; shipped WP-241 rank replay as `P1-a4`; WP-256 `paper_trader`. Did not land WP-242.)
+- orchestrator_last_read: 2026-12-31 (`P1-a4` `20261230T105542Z` @ `d23991a` evolve -292.1 melt-up +522.6 / freeze -471.8 same-sign long, verdict `improved`; `P3-a7` pending @ `8328f09`. Did not land WP-242.)
