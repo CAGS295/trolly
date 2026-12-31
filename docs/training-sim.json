@@ -627,7 +627,26 @@
             "end_of_slice_lr": "not re-heated to 2.50e-4 at update ~1100 if the prior slice already passed the 3600-update hold",
             "falsification_condition": "If the next --once at 8328f09 still restarts update_count at 0 (no resume log) or still writes a worse first-window [BEST] over a seeded peak, the persist path is not wired into the host checkpoint dir — fix the sidecar path, do not land WP-242 or another sampling mix."
           },
-          "observed": null,
+          "observed": {
+            "note": "20261231T090403Z @ 8328f09 is NOT the continue-slice test: host reset_remaining was still 1 (fingerprint from WP-241), so this row is a fresh init. Persist/resume predictions remain unevaluated until the next --once (remaining after slice=0).",
+            "fresh_init_20261231T090403Z": {
+              "mode": "--once (timer), 3300s, replay, 11914 updates, reset=true",
+              "evolve_bench_score": 7.3,
+              "holdout_bench_score": 196.8,
+              "composite_bench_score": 38.9,
+              "melt_up_excess": 1165.9,
+              "flash_crash_excess": -270.2,
+              "freeze_excess": -30.1,
+              "normal_excess": -0.9,
+              "normal_mean_abs_q": 0.067,
+              "peak_update": 8613,
+              "peak_bench_score": -9.0,
+              "published_end_evolve": 7.3,
+              "first_checkpoint": "-599.0 @ 1060 [BEST] (expected on fresh init)",
+              "late_lift": "-25.4 @ 7547 then -9.0 @ 8613; end evolve 7.3 restored into latest",
+              "resume_log": "absent (fresh reset, not a continue)"
+            }
+          },
           "verdict": "pending"
         }
       ]

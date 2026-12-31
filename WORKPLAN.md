@@ -3695,25 +3695,25 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
 - [x] **RPI overlay:** `binance-usd-m:RPI:SYMBOL` routing end-to-end, TUI Δ tab, isolation from canonical merge.
 
 ## Trainer guidance
-- generated_at: 2026-12-31T09:00:00Z (orchestrator Orient from `origin/trainer/metrics`)
-- run: `--once` timer on pop-os (`origin/trainer/metrics` `20261230T105542Z` is the P1-a4 fresh-init evaluation @ `d23991a`; do **not** treat published latest `20261230T125540Z` evolve=-700.7 as the P1-a4 score — that row is the per-slice `best.safetensors` overwrite, fixed by WP-259 / `P3-a7` @ `8328f09`)
+- generated_at: 2026-12-31T09:20:00Z (orchestrator Orient + post-wave `origin/trainer/metrics`)
+- run: `--once` timer on pop-os (`origin/trainer/metrics` `20261231T090403Z` @ `8328f09`, **fresh init** because `reset_remaining` was still 1 — this is **not** the P3-a7 continue-slice test)
 - device: `cuda:0` AMD Radeon Graphics `gfx1102` (ROCm/HIP)
-- duration_secs: 3300 (`20261230T105542Z`: 12238 updates, 10084 ticks / 343 replay slices)
-- checkpoint: P1-a4 fresh BEST `-292.1` @ update 4391; continue `20261230T115540Z` peaked `-214.6` @ 4563 then `20261230T125540Z` first window `-1136.7` overwrote `best.safetensors` (published `-700.7`). WP-259 persist `trainer_state.json` is on HEAD (`8328f09`) and has not been evaluated yet.
-- sim_memory: `docs/training-sim.json` (incumbent best: `db0f9a5` `20261219T021328Z` `bench_score = +342.7`; `P3-a5`/`P3-a6` `regressed`; `P1-a4` `improved`; `P3-a7` / WP-259 `pending`)
-- metrics: (P1-a4 eval `origin/trainer/metrics` `20261230T105542Z` `--once` @ `d23991a`)
-  - `bench_summary[gaussian_liquid]`: `evolve_bench_score = -292.1`, `holdout_bench_score = -229.7`
-  - `bench-black-swan-melt-up-squeeze-SYNTHUSDT`: `excess = +522.6`, `mean_|q| = 0.587`, `mean_q = +0.587` (holdout +879.2)
-  - `bench-black-swan-liquidity-freeze-SYNTHUSDT`: `excess = -471.8`, `mean_|q| = 0.588`, `mean_q = +0.588` (holdout -580.7)
-  - `bench-black-swan-flash-crash-SYNTHUSDT`: `excess = -374.3`, `mean_|q| = 0.736`, `mean_q = -0.392` (holdout +74.1)
-  - `bench-normal-baseline-SYNTHUSDT`: `excess = -2.2`, `mean_|q| = 0.088`
-  - `diagnostics[gaussian_liquid]`: `ONE-SIDED_SIGN_LOCK` flag still fires from freeze vs melt-up tails, but this is **not** P3-a6 always-short (`mean_q≈-0.96`); freeze and melt-up share `mean_q≈+0.59`. `NEGATIVE_BENCH_SCORE`; `BELOW_SIM_INCUMBENT`. Rank mix did not shift compute (live 88748 vs freeze 3267 / flash 2800 / melt-up 3089).
-- vs_broad_goal: `P1-a4` broke always-short on melt-up (`-1024 → +522.6`) and cleared calm (`-2.2` / `|q|=0.088`) but missed evolve > 50 (`-292.1`). Remaining driver is long-on-freeze (same sign as melt-up). Do not stack more sampling tricks; do not land `WP-242` until `P3-a7` backfills. Do not re-enable `use_hl_gauss`. Execution: WP-257 systemd + WP-261 `--probe` this wave.
-- stop_training_until: none — wait for pop-os to evaluate `P3-a7` (WP-259 `trainer_state.json` persist @ `8328f09`). Success = continue slice logs `resumed gaussian update_count=` with `update_count > 1000`, first window is not `[BEST]` when worse than the seeded peak, published evolve does not collapse from a first-window overwrite.
+- duration_secs: 3300 (`20261231T090403Z`: 11914 updates, 10128 ticks / 305 replay slices); `gaussian reset remaining after slice=0`
+- checkpoint: fresh BEST trajectory `-599` @ 1060 → `-9.0` @ 8613 → published evolve `+7.3` (end restored). Persist/resume still untested until the next continue `--once`.
+- sim_memory: `docs/training-sim.json` (incumbent best: `db0f9a5` `20261219T021328Z` `bench_score = +342.7`; `P1-a4` `improved`; `P3-a7` / WP-259 still `pending` for a continue slice)
+- metrics: (live `origin/trainer/metrics` `20261231T090403Z` `--once` @ `8328f09` fresh init)
+  - `bench_summary[gaussian_liquid]`: `score = 38.9`, `evolve_bench_score = 7.3`, `holdout_bench_score = 196.8`
+  - `bench-black-swan-melt-up-squeeze-SYNTHUSDT`: `excess = +1165.9`, `mean_|q| = 0.917`, `mean_q = +0.321` (holdout +1060.0)
+  - `bench-black-swan-liquidity-freeze-SYNTHUSDT`: `excess = -30.1`, `mean_|q| = 0.968`, `mean_q = +0.968` (holdout +18.4)
+  - `bench-black-swan-flash-crash-SYNTHUSDT`: `excess = -270.2`, `mean_|q| = 0.947`, `mean_q = -0.432` (holdout +174.7) — min_excess
+  - `bench-normal-baseline-SYNTHUSDT`: `excess = -0.9`, `mean_|q| = 0.067`
+  - `diagnostics[gaussian_liquid]`: `REGIME_SIGN_MISMATCH` (melt-up +0.321 / +1165.9 vs freeze +0.968 / -30.1); `ONE-SIDED_SIGN_LOCK` tails still fire; freeze is no longer the <-200 min-excess driver (`FREEZE_TAIL_DOMINATES` silent). `BELOW_SIM_INCUMBENT` (38.9 < 342.7).
+- vs_broad_goal: Fresh `8328f09` slice is the first positive evolve (`+7.3`) and strong holdout (`+196.8`) since P3-a3. Calm cleared. Remaining min_excess is flash-crash `-270.2` (not freeze). Do not treat this row as a persist/resume proof. Do not land `WP-242`. Do not re-enable `use_hl_gauss`.
+- stop_training_until: none — wait for the **next** pop-os `--once` (reset remaining=0) to evaluate `P3-a7` persist: must log `resumed gaussian update_count=` with `update_count > 1000` and must not write a worse first-window `[BEST]`.
 - recommended_ready_work:
-  1. Wait for pop-os to evaluate `P3-a7` (persist `update_count` / refuse worse first-window overwrite).
-  2. After `P3-a7` backfills: inspect freeze vs melt-up tag balance / hold_cost (P1-a4 falsification) — not another critic head, not another sampling mix, not `WP-242` until freeze-tail is attributed.
-  3. Execution loop: WP-257 systemd + WP-261 `--probe` shipped. Next after `P3-a7`: freeze vs melt-up tag balance / hold_cost (not WP-242).
-- do_not_schedule: numbered `N`-th-continued-tape WPs on `src/policy_demo.rs`; cloud-hosted GPU training; matrix-only NES work ahead of microstructure policy quality; stacking compensating penalties on a regressed HEAD without checking `docs/training-sim.json`; `WP-242` while `P3-a7` is `pending`; treating `BUILD_FAILED` / `STALE_BINARY` rows as SIM evaluations; re-enabling `use_hl_gauss`; another rank/tag sampling WP this cycle.
+  1. Wait for the next continue slice to evaluate `P3-a7` (`trainer_state.json` persist).
+  2. After that backfill: flash-crash min_excess / freeze same-sign long (P1-a4 falsification: tag balance / hold_cost) — not another critic, not another sampling mix, not `WP-242` yet.
+  3. Execution loop: WP-257 systemd + WP-261 `--probe` shipped.
+- do_not_schedule: numbered `N`-th-continued-tape WPs on `src/policy_demo.rs`; cloud-hosted GPU training; matrix-only NES work ahead of microstructure policy quality; stacking compensating penalties on a regressed HEAD without checking `docs/training-sim.json`; `WP-242` while `P3-a7` is `pending`; treating `BUILD_FAILED` / `STALE_BINARY` rows as SIM evaluations; re-enabling `use_hl_gauss`; another rank/tag sampling WP this cycle; treating `20261231T090403Z` as a continue-slice persist test (it was `reset=true`).
 - trainer_notes: `origin/trainer/metrics` (`scripts/read-train-metrics.sh`) + `docs/training-sim.json` are the primary live telemetry and memory sources; `training-script-maintainer` backfills `docs/training-sim.json` and updates this section after each run.
-- orchestrator_last_read: 2026-12-31 (`P1-a4` `20261230T105542Z` @ `d23991a` evolve -292.1 melt-up +522.6 / freeze -471.8 same-sign long, verdict `improved`; `P3-a7` pending @ `8328f09`. Did not land WP-242.)
+- orchestrator_last_read: 2026-12-31 (`P1-a4` improved; `20261231T090403Z` @ `8328f09` fresh evolve +7.3 / holdout +196.8; `P3-a7` still pending continue. Did not land WP-242.)

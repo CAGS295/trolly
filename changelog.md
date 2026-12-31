@@ -5,7 +5,7 @@ Project journal for shipped work. Active backlog lives in [`WORKPLAN.md`](WORKPL
 ## WIP
 
 - Live demo place + user-stream reconcile of a Gaussian-quantized policy on Binance demo (keys / `RUN_BINANCE_DEMO_ORDERS=1`). Offline load-and-dispatch through gym-free CfC, WS `order.place`/`order.cancel`, `InventoryDeltaSizer`, `RiskGuard`, `PaperLedger`, and streaming `paper_trader` (WP-256 local L1; WP-257 opt-in systemd; WP-261 `--probe`).
-- Policy quality: `P1-a4` (`20261230T105542Z` @ `d23991a`) improved vs always-short (melt-up +522.6 / normal -2.2 bps) but missed evolve > 50 (`-292.1`); freeze `-471.8` shares `mean_q≈+0.59` with melt-up. Do not stack more sampling tricks. `P3-a7` / WP-259 (`8328f09` persist `trainer_state.json`) is pending today's pop-os `--once`. Do not land WP-242 until `P3-a7` backfills.
+- Policy quality: `20261231T090403Z` @ `8328f09` fresh init evolve `+7.3` / holdout `+196.8` (reset remaining was 1 — **not** the P3-a7 continue test). Next `--once` (remaining=0) evaluates persist. Flash-crash `-270.2` is min_excess; freeze only `-30.1`. Do not land WP-242.
 - Keep local GPU training checkpoint metrics improving via ClickHouse `trolly.ticks`, trajectory FIFO replay, daily `--once`/`--continue` slices, and checkpoint fingerprints.
 - Add more exchange providers beyond Binance spot + USDM (stub scaffold landed; full venues remain).
 
