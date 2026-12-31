@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline proof for WP-251 trainer-metrics diagnostics. No extra deps, no git fetch."""
+"""Offline proof for WP-251/WP-260 trainer-metrics diagnostics. No extra deps, no git fetch."""
 
 from __future__ import annotations
 
@@ -239,6 +239,63 @@ class HoldoutFallbackAndHelpers(unittest.TestCase):
         )
         ckpts = parse_arch_ckpts(log)
         self.assertEqual(ckpts["gaussian_liquid"][0], (1, 1.0, "1e-4"))
+
+    def test_missing_mean_inventory_skips_regime_sign_mismatch(self) -> None:
+        valid = [
+            {
+                "slice_id": "bench-black-swan-melt-up-squeeze-SYNTHUSDT",
+                "tags": ["melt-up-squeeze"],
+                "excess_reward": 522.6,
+                "mean_abs_inventory": 0.587,
+            },
+            {
+                "slice_id": "bench-black-swan-liquidity-freeze-SYNTHUSDT",
+                "tags": ["liquidity-freeze"],
+                "excess_reward": -471.8,
+                "mean_abs_inventory": 0.588,
+            },
+        ]
+        flags = collect_arch_flags(
+            "gaussian_liquid",
+            valid,
+            score=-300.0,
+            min_ex=-471.8,
+            max_ex=522.6,
+            ckpts=[],
+            holdout_rows=valid,
+            sim=None,
+        )
+        joined = "; ".join(flags)
+        self.assertIn("FREEZE_TAIL_DOMINATES", joined)
+        self.assertNotIn("REGIME_SIGN_MISMATCH", joined)
+
+
+class FixtureP1A4SameSignFreeze(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.fix = _load_fixture("wp260_fixture_p1a4_same_sign_freeze.json")
+        cls.diag = _diag_line(cls.fix)
+
+    def test_freeze_tail_and_regime_sign_mismatch_fire(self) -> None:
+        self.assertIn("FREEZE_TAIL_DOMINATES", self.diag)
+        self.assertIn("liquidity-freeze excess=-471.8 is min_excess", self.diag)
+        self.assertIn("REGIME_SIGN_MISMATCH", self.diag)
+        self.assertIn("mean_q=+0.587", self.diag)
+        self.assertIn("mean_q=+0.588", self.diag)
+        self.assertIn("excess=+522.6", self.diag)
+        self.assertIn("excess=-471.8", self.diag)
+
+
+class FixtureP1A4OppositeSignFreeze(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.fix = _load_fixture("wp260_fixture_p1a4_opposite_sign_freeze.json")
+        cls.diag = _diag_line(cls.fix)
+
+    def test_freeze_tail_without_regime_sign_mismatch(self) -> None:
+        self.assertIn("FREEZE_TAIL_DOMINATES", self.diag)
+        self.assertIn("liquidity-freeze excess=-471.8 is min_excess", self.diag)
+        self.assertNotIn("REGIME_SIGN_MISMATCH", self.diag)
 
 
 if __name__ == "__main__":

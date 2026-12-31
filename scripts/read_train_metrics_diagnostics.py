@@ -2,6 +2,10 @@
 
 WP-251: flag missing synthetic-shock holdouts and cosine completeness on
 POST_PEAK_COLLAPSE. Keep existing pathology flags unchanged.
+
+WP-260: FREEZE_TAIL_DOMINATES + REGIME_SIGN_MISMATCH after ONE-SIDED_SIGN_LOCK
+so long-on-freeze (same-sign melt-up vs freeze, freeze is min excess) is not
+misread as always-short.
 """
 
 from __future__ import annotations
@@ -95,6 +99,65 @@ def row_matches_regime(row: Mapping[str, Any], regime: str) -> bool:
     if regime == "melt-up-squeeze" and "melt-up" in sid:
         return True
     return False
+
+
+def _row_excess(row: Mapping[str, Any]) -> float:
+    return float(row.get("excess_reward", 0.0))
+
+
+def _signed_mean_q(row: Mapping[str, Any]) -> Optional[float]:
+    """Signed mean_inventory, or None when the field is missing/unparseable."""
+    sq = row.get("mean_inventory")
+    if sq is None:
+        return None
+    try:
+        return float(sq)
+    except (TypeError, ValueError):
+        return None
+
+
+def freeze_tail_dominates_flag(
+    valid: Sequence[Mapping[str, Any]], min_ex: float
+) -> Optional[str]:
+    """Flag when a liquidity-freeze slice is the min-excess driver below -200."""
+    for row in valid:
+        if not row_matches_regime(row, "liquidity-freeze"):
+            continue
+        ex = _row_excess(row)
+        if ex < -200.0 and ex == min_ex:
+            return (
+                f"FREEZE_TAIL_DOMINATES (liquidity-freeze excess={ex:.1f} is min_excess)"
+            )
+    return None
+
+
+def regime_sign_mismatch_flag(valid: Sequence[Mapping[str, Any]]) -> Optional[str]:
+    """Same-sign mean_q on melt-up vs freeze with opposite excess signs.
+
+    Skip rows that lack mean_inventory (do not crash).
+    """
+    melt_rows = [r for r in valid if row_matches_regime(r, "melt-up-squeeze")]
+    freeze_rows = [r for r in valid if row_matches_regime(r, "liquidity-freeze")]
+    for melt in melt_rows:
+        mq = _signed_mean_q(melt)
+        if mq is None:
+            continue
+        melt_ex = _row_excess(melt)
+        for freeze in freeze_rows:
+            fq = _signed_mean_q(freeze)
+            if fq is None:
+                continue
+            same_side = (mq > 0.2 and fq > 0.2) or (mq < -0.2 and fq < -0.2)
+            freeze_ex = _row_excess(freeze)
+            opposite = (melt_ex > 0.0 and freeze_ex < 0.0) or (
+                melt_ex < 0.0 and freeze_ex > 0.0
+            )
+            if same_side and opposite:
+                return (
+                    f"REGIME_SIGN_MISMATCH (melt-up mean_q={mq:+.3f} excess={melt_ex:+.1f} "
+                    f"vs freeze mean_q={fq:+.3f} excess={freeze_ex:+.1f})"
+                )
+    return None
 
 
 def covered_synth_regimes(rows: Iterable[Mapping[str, Any]]) -> set[str]:
@@ -209,6 +272,12 @@ def collect_arch_flags(
     high_q = [float(r.get("mean_abs_inventory", 0.0)) > 0.85 for r in valid]
     if any(high_q) and max_ex > 200.0 and min_ex < -200.0:
         flags.append("ONE-SIDED_SIGN_LOCK (high |q| + opposite tails >+200 / <-200)")
+    freeze_flag = freeze_tail_dominates_flag(valid, min_ex)
+    if freeze_flag:
+        flags.append(freeze_flag)
+    mismatch_flag = regime_sign_mismatch_flag(valid)
+    if mismatch_flag:
+        flags.append(mismatch_flag)
     shock_rows = [
         r
         for r in valid
