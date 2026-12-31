@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
-# Install/update both host systemd user timers on pop-os:
+# Install/update systemd user units on pop-os:
 #   1. trolly-tick-feeder.{service,timer}  (Job 1: ticker feeder + slice tagger)
 #   2. trolly-gpu-train.{service,timer}    (Job 2: GPU replay-buffer trainer)
+#   3. trolly-paper-trader.service         (optional paper_trader daemon; opt-in only)
 #
 # Usage:
-#   crates/trolly-gym/scripts/install-systemd-timers.sh [--sanity-check]
+#   crates/trolly-gym/scripts/install-systemd-timers.sh [--sanity-check] [--with-paper-trader]
+#
+# Default (no flags): training-only. Installs/enables tick-feeder + gpu-train
+# timers. Does NOT install, enable, or start paper_trader.
+#
+# With --with-paper-trader:
+#   - Also install trolly-paper-trader.service into the user unit dir
+#   - systemctl --user enable --now trolly-paper-trader.service
 #
 # With --sanity-check:
 #   - Triggers trolly-tick-feeder.service via systemd to verify the unit end-to-end
@@ -19,15 +27,17 @@ UNIT_SRC="$ROOT/crates/trolly-gym/systemd"
 UNIT_DST="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 
 SANITY_CHECK=0
+WITH_PAPER_TRADER=0
 for arg in "$@"; do
   case "$arg" in
     --sanity-check) SANITY_CHECK=1 ;;
+    --with-paper-trader) WITH_PAPER_TRADER=1 ;;
     -h|--help)
-      sed -n '2,14p' "$0"
+      sed -n '2,/^set -euo pipefail$/p' "$0" | sed '$d'
       exit 0
       ;;
     *)
-      echo "unknown argument: $arg (expected --sanity-check)" >&2
+      echo "unknown argument: $arg (expected --sanity-check, --with-paper-trader, or -h|--help)" >&2
       exit 2
       ;;
   esac
@@ -43,8 +53,16 @@ for unit in \
   echo "installed $UNIT_DST/$unit"
 done
 
+if [[ "$WITH_PAPER_TRADER" == "1" ]]; then
+  install -m 0644 "$UNIT_SRC/trolly-paper-trader.service" "$UNIT_DST/trolly-paper-trader.service"
+  echo "installed $UNIT_DST/trolly-paper-trader.service"
+fi
+
 systemctl --user daemon-reload
 systemctl --user enable --now trolly-tick-feeder.timer trolly-gpu-train.timer
+if [[ "$WITH_PAPER_TRADER" == "1" ]]; then
+  systemctl --user enable --now trolly-paper-trader.service
+fi
 systemctl --user list-timers --all 'trolly-*' --no-pager
 
 if [[ "$SANITY_CHECK" == "1" ]]; then
