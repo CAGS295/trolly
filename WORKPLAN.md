@@ -3527,7 +3527,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 
 ### WP-257 — `systemd` user service & runbook for `paper_trader`
 
-- status: in_progress
+- status: done
 - repos: trolly
 - depends_on: [WP-256]
 - scope: crates/trolly-gym/systemd/trolly-paper-trader.service, crates/trolly-gym/scripts/install-systemd-timers.sh, docs/paper-trading.md
@@ -3537,6 +3537,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - add concise `docs/paper-trading.md` documenting local-sim vs Binance Demo WS mode, required env vars, ledger inspection via `scripts/read-paper-metrics.sh`, and kill-switch recovery
   - `bash -n crates/trolly-gym/scripts/install-systemd-timers.sh` passes
 - notes: Non-ML execution-loop WP. Completes daemonized hands-off paper trading on `pop-os`.
+- worker/orchestrator (2026-12-31): Type=simple unit, `RUN_BINANCE_DEMO_ORDERS=0`, ledger `checkpoints/paper_trader/ledger.jsonl`. Default install still training-only; `--with-paper-trader` enable --now. Acceptance: `bash -n` pass; unknown args exit 2.
 
 ### WP-258 — Revert HL-Gauss critic on `gaussian_liquid` (SIM Selector after `P3-a5`)
 
@@ -3570,7 +3571,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
 
 ### WP-260 — Flag freeze-tail / same-sign regime mismatch in trainer-metrics diagnostics (`SIM P1` eval)
 
-- status: in_progress
+- status: done
 - repos: trolly
 - depends_on: [WP-251]
 - scope: scripts/read_train_metrics_diagnostics.py, scripts/test_read_train_metrics_diagnostics.py, scripts/testdata/
@@ -3581,10 +3582,11 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - offline fixture shaped like `20261230T105542Z` proves both new flags; a counterfactual with opposite-sign `mean_q` on freeze vs melt-up does not fire `REGIME_SIGN_MISMATCH`
   - `python3 scripts/test_read_train_metrics_diagnostics.py` passes
 - notes: Non-ML eval telemetry. P1-a4 (`20261230T105542Z`) broke always-short (melt-up `+522.6`) but freeze `-471.8` with the same `mean_q≈+0.59` is the remaining min-excess driver. Do not change `train.env` tag weights this cycle (`P3-a7` pending).
+- worker/orchestrator (2026-12-31): flags appended after `ONE-SIDED_SIGN_LOCK`. Acceptance: `python3 scripts/test_read_train_metrics_diagnostics.py` 15 pass (P1-a4 same-sign fixture + opposite-sign counterfactual + missing `mean_inventory` skip).
 
 ### WP-261 — `paper_trader --probe` checkpoint health check
 
-- status: in_progress
+- status: done
 - repos: trolly
 - depends_on: [WP-256]
 - scope: src/bin/paper_trader.rs, src/paper_trader/, tests/paper_trader.rs
@@ -3594,6 +3596,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - offline tests: (1) `write_zero_weight_gaussian_safetensors` dir probe returns finite `a_t` and the `best.safetensors` path; (2) missing dir errors; (3) `--probe` does not require `RUN_BINANCE_DEMO_ORDERS`
   - `cargo +stable test --test paper_trader --locked` and `cargo +stable check --bin paper_trader --locked` pass
 - notes: Non-ML execution-loop WP. Disjoint from WP-257 systemd files. `ExecStartPre` can call `--probe` later; this WP does not edit systemd units.
+- worker/orchestrator (2026-12-31): `trolly::paper_trader::probe_checkpoint` + CLI `--probe` returns before ledger/WS. Acceptance: `cargo +stable test --test paper_trader` 7 pass; `cargo +stable check --bin paper_trader` ok.
 
 ## Integration test reference
 
@@ -3710,7 +3713,7 @@ This subscribes to both the standard and RPI depth streams. The TUI shows:
 - recommended_ready_work:
   1. Wait for pop-os to evaluate `P3-a7` (persist `update_count` / refuse worse first-window overwrite).
   2. After `P3-a7` backfills: inspect freeze vs melt-up tag balance / hold_cost (P1-a4 falsification) — not another critic head, not another sampling mix, not `WP-242` until freeze-tail is attributed.
-  3. Execution this wave: WP-257 systemd user service + WP-261 `paper_trader --probe` (WP-256 done).
+  3. Execution loop: WP-257 systemd + WP-261 `--probe` shipped. Next after `P3-a7`: freeze vs melt-up tag balance / hold_cost (not WP-242).
 - do_not_schedule: numbered `N`-th-continued-tape WPs on `src/policy_demo.rs`; cloud-hosted GPU training; matrix-only NES work ahead of microstructure policy quality; stacking compensating penalties on a regressed HEAD without checking `docs/training-sim.json`; `WP-242` while `P3-a7` is `pending`; treating `BUILD_FAILED` / `STALE_BINARY` rows as SIM evaluations; re-enabling `use_hl_gauss`; another rank/tag sampling WP this cycle.
 - trainer_notes: `origin/trainer/metrics` (`scripts/read-train-metrics.sh`) + `docs/training-sim.json` are the primary live telemetry and memory sources; `training-script-maintainer` backfills `docs/training-sim.json` and updates this section after each run.
 - orchestrator_last_read: 2026-12-31 (`P1-a4` `20261230T105542Z` @ `d23991a` evolve -292.1 melt-up +522.6 / freeze -471.8 same-sign long, verdict `improved`; `P3-a7` pending @ `8328f09`. Did not land WP-242.)

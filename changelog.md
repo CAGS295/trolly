@@ -4,13 +4,13 @@ Project journal for shipped work. Active backlog lives in [`WORKPLAN.md`](WORKPL
 
 ## WIP
 
-- Live demo place + user-stream reconcile of a Gaussian-quantized policy on Binance demo (keys / `RUN_BINANCE_DEMO_ORDERS=1`). Offline load-and-dispatch through gym-free CfC, WS `order.place`/`order.cancel`, `InventoryDeltaSizer`, `RiskGuard`, `PaperLedger`, and streaming `paper_trader` (WP-256, local L1 match by default). Next: WP-257 systemd user service + paper-trading runbook.
+- Live demo place + user-stream reconcile of a Gaussian-quantized policy on Binance demo (keys / `RUN_BINANCE_DEMO_ORDERS=1`). Offline load-and-dispatch through gym-free CfC, WS `order.place`/`order.cancel`, `InventoryDeltaSizer`, `RiskGuard`, `PaperLedger`, and streaming `paper_trader` (WP-256 local L1; WP-257 opt-in systemd; WP-261 `--probe`).
 - Policy quality: `P1-a4` (`20261230T105542Z` @ `d23991a`) improved vs always-short (melt-up +522.6 / normal -2.2 bps) but missed evolve > 50 (`-292.1`); freeze `-471.8` shares `mean_q≈+0.59` with melt-up. Do not stack more sampling tricks. `P3-a7` / WP-259 (`8328f09` persist `trainer_state.json`) is pending today's pop-os `--once`. Do not land WP-242 until `P3-a7` backfills.
-- Execution: WP-257 systemd user service + paper-trading runbook; WP-261 `paper_trader --probe` checkpoint health check.
 - Keep local GPU training checkpoint metrics improving via ClickHouse `trolly.ticks`, trajectory FIFO replay, daily `--once`/`--continue` slices, and checkpoint fingerprints.
 - Add more exchange providers beyond Binance spot + USDM (stub scaffold landed; full venues remain).
 
 ## change log
++ paper / metrics: opt-in `trolly-paper-trader.service` + `docs/paper-trading.md` (WP-257); `paper_trader --probe` gym-free checkpoint health check (WP-261); `FREEZE_TAIL_DOMINATES` / `REGIME_SIGN_MISMATCH` diagnostics after P1-a4 long-on-freeze (WP-260). Backfilled SIM `P1-a4` `improved` (`20261230T105542Z` evolve -292.1, melt-up +522.6); `P3-a7` persist `trainer_state.json` pending. Do not land WP-242 until `P3-a7` backfills.
 + `trolly-gym`: persist Gaussian `update_count` and evolve best score in host-local `trainer_state.json`; seed resumed `best.safetensors` from the loaded-checkpoint evolve eval and refuse a worse first checkpoint window. Overnight 2026-12-30 slices restarted `update_count=0` (full LR re-heat) and wrote `[BEST]` on the first window even when it scored worse than the resumed peak (`-214.6` → first window `-1136.7` → published `-700.7`).
 + `trolly-gym` / paper: rank-prioritized ClickHouse slice replay after `P3-a6` (`20261230T085544Z` @ `e15c1a0`) stayed always-short (evolve -637.2); mix rank(TD-error) with tag/uniform floor `d=0.25` (WP-241 / SIM `P1-a4` pending). Streaming `paper_trader` daemon: gym-free CfC → `InventoryDeltaSizer` → `RiskGuard` → local L1 match or gated Binance demo WS (WP-256). Do not land WP-242 until pop-os evaluates `P1-a4`.
 + `trolly-gym`: replace the sticky Gaussian reset toggle with `TROLLY_RESET_GAUSSIAN_SLICES` plus a host-local decreasing `reset_remaining.json` counter; resume training from `best.safetensors` so overnight hourly slices cannot wipe a fresh-init basin.

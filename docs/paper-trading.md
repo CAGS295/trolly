@@ -87,3 +87,13 @@ systemctl --user disable trolly-paper-trader.service
 ```
 
 Stopping does not uninstall the unit file. Training timers are independent and keep running.
+
+## Checkpoint probe (no network)
+
+Load `best.safetensors` (then `latest` / `final`) and print one finite `a_t` without opening a ledger or constructing a demo backend:
+
+```bash
+target/release/paper_trader --probe --checkpoint-dir checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid
+```
+
+Does not require `RUN_BINANCE_DEMO_ORDERS`. Useful as a pre-start check after a training slice writes a new `best.safetensors`.
