@@ -604,7 +604,7 @@
           "attempt_id": "P3-a7",
           "date": "2026-12-30",
           "git_head": "8328f09",
-          "run_stamp": "pending",
+          "run_stamp": "20261231T125507Z",
           "what": "WP-259: persist trainer_state.json (update_count, best_updates, best_bench_score) beside Gaussian checkpoints. Restore update_count on --continue so delayed cosine does not re-heat to full LR. Seed BestCheckpointTracker from the loaded-checkpoint evolve eval and refuse a worse first checkpoint window. Clear the sidecar on TROLLY_RESET_GAUSSIAN_* fresh init. No actor/critic/reward/sampling change.",
           "rationale": "P3-a3 falsification: persist update_count across --continue rather than another critic. Overnight P1-a4 continues restarted update_count=0 and wrote first-window [BEST] -1136.7 over the -214.6 peak (published 20261230T125540Z evolve -700.7). This is the remaining P3 mechanism; P1-a4 falsification forbade stacking more sampling tricks.",
           "files": [
@@ -628,26 +628,45 @@
             "falsification_condition": "If the next --once at 8328f09 still restarts update_count at 0 (no resume log) or still writes a worse first-window [BEST] over a seeded peak, the persist path is not wired into the host checkpoint dir — fix the sidecar path, do not land WP-242 or another sampling mix."
           },
           "observed": {
-            "note": "20261231T090403Z @ 8328f09 is NOT the continue-slice test: host reset_remaining was still 1 (fingerprint from WP-241), so this row is a fresh init. Persist/resume predictions remain unevaluated until the next --once (remaining after slice=0).",
+            "mode": "--once (timer) continue, 3300s, replay, remaining=0 reset=false",
+            "resume_log": "resumed gaussian update_count=49415 best_updates=47107 (from best.safetensors)",
+            "seeded_best_bench": 82.0,
+            "first_checkpoint_bench_score": -588.3,
+            "first_checkpoint_lr": 9.37e-6,
+            "first_window_wrote_best": false,
+            "published_evolve": 82.0,
+            "holdout_bench_score": 193.0,
+            "composite_bench_score": 87.9,
+            "melt_up_excess": 1222.8,
+            "flash_crash_excess": -208.1,
+            "freeze_excess": 112.6,
+            "normal_excess": -1.0,
+            "normal_mean_abs_q": 0.048,
+            "holdout_melt_up_excess": 838.6,
+            "holdout_flash_crash_excess": 312.6,
+            "holdout_freeze_excess": 46.2,
+            "in_slice_checkpoints": "-588.3 .. -695.8 then 68.3 @ last; restored best.safetensors 82.0 @ updates=47107",
+            "end_of_slice_lr": "9.37e-6 or 3.75e-5 (never re-heated to 2.50e-4)",
             "fresh_init_20261231T090403Z": {
-              "mode": "--once (timer), 3300s, replay, 11914 updates, reset=true",
+              "note": "NOT the continue-slice test: host reset_remaining was still 1. Evolve +7.3 / holdout +196.8. remaining after slice=0.",
               "evolve_bench_score": 7.3,
-              "holdout_bench_score": 196.8,
-              "composite_bench_score": 38.9,
-              "melt_up_excess": 1165.9,
-              "flash_crash_excess": -270.2,
-              "freeze_excess": -30.1,
-              "normal_excess": -0.9,
-              "normal_mean_abs_q": 0.067,
-              "peak_update": 8613,
-              "peak_bench_score": -9.0,
-              "published_end_evolve": 7.3,
-              "first_checkpoint": "-599.0 @ 1060 [BEST] (expected on fresh init)",
-              "late_lift": "-25.4 @ 7547 then -9.0 @ 8613; end evolve 7.3 restored into latest",
-              "resume_log": "absent (fresh reset, not a continue)"
-            }
+              "holdout_bench_score": 196.8
+            },
+            "continue_trajectory_8328f09": "090403Z fresh +7.3 -> 095910Z +53.3 -> 105507Z +74.2 -> 115507Z +82.0 -> 125507Z +82.0 (best held)"
           },
-          "verdict": "pending"
+          "fixed": [
+            "Continue slice logged resumed gaussian update_count=49415 (>1000)",
+            "Worse first window -588.3 did not overwrite seeded best 82.0 (overnight 20261230T125540Z overwrite is gone)",
+            "LR not re-heated: first checkpoint lr=9.37e-6 not 2.50e-4",
+            "Published evolve 82.0 / holdout 193.0 (vs predicted >= -214.6 and not a ~-700 overwrite collapse)"
+          ],
+          "missed": [
+            "In-slice continue still wanders (-588 to -695) then restores best; POST_PEAK_COLLAPSE flag silent because last recovered to 68.3",
+            "best_bench did not improve past 82.0 on the 125507Z slice",
+            "Flash-crash evolve -208.1 is the remaining min_excess (holdout flash-crash +312.6); freeze now +112.6",
+            "Still below incumbent_best +342.7"
+          ],
+          "verdict": "improved"
         }
       ]
     },

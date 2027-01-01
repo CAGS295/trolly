@@ -3313,7 +3313,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - preserve symbol-balancing support and strict exclusion of `benchmark-evolve` / `benchmark-holdout` slices
   - offline unit tests prove: (1) higher-error slices sample more frequently and rank transform resists a 1000× single-slice outlier; (2) uniform floor keeps every train slice's probability > 0; (3) benchmark slices never enter priority updates or training draws
   - pre-register a `verdict: "pending"` attempt in `docs/training-sim.json`; `cargo test -p trolly-gym` passes
-- notes: `docs/rl-research-backlog.md` #3. Landed after `P3-a6` (`20261230T085544Z` @ `e15c1a0`) stayed `ONE-SIDED_SIGN_LOCK` on a fresh scalar critic. `P1-a4` backfilled `improved` (`20261230T105542Z` evolve -292.1, melt-up +522.6, freeze -471.8 same-sign long). Do **not** land `WP-242` until `P3-a7` backfills.
+- notes: `docs/rl-research-backlog.md` #3. Landed after `P3-a6` (`20261230T085544Z` @ `e15c1a0`) stayed `ONE-SIDED_SIGN_LOCK` on a fresh scalar critic. `P1-a4` backfilled `improved` (`20261230T105542Z` evolve -292.1, melt-up +522.6, freeze -471.8 same-sign long). `P3-a7` backfilled `improved`; next is `WP-262` tag balance, not `WP-242`.
 - worker/orchestrator (2026-12-30): per-train-slice EMA of positive vloss/TD-error; rank mix `(1-d)*p_rank + d*p_explore` (`d=0.25`, `alpha=0.5`) on top of tag×symbol weights; benchmarks excluded from `update_priority` and `sample_train`. Fingerprint includes `rank_alpha/rank_d/rank_tau` so host `reset_remaining.json` reloads remaining=1 (`TROLLY_RESET_GAUSSIAN_SLICES` stays 1). Backfilled `P3-a6` `regressed`; pre-registered `P1-a4` pending. Acceptance: gym lib rank tests 4 pass; worker `--lib` 139 pass; torch check with `CXX=g++` passed.
 
 ### WP-242 — Weight-space continual plasticity regularization: Parseval + L2-Init (`SIM P3`)
@@ -3326,7 +3326,7 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - add weight-space Parseval orthogonality penalty (`lambda_p * ||W W^T - s I||_F^2`, arXiv:2412.07224) on hidden dense/recurrent matrices and `L2-Init` (`lambda_0 * ||theta - theta_0||_2^2`, arXiv:2605.01131) — strictly WITHOUT reintroducing activation `LayerNorm`
   - offline unit tests prove: (1) Parseval loss is ~0 for scaled orthogonal matrices and positive for rank-deficient matrices; (2) L2-Init loss is 0 at init and positive after parameter steps; (3) calm vs shock observation amplitude is preserved (no LayerNorm erasure)
   - pre-register a `verdict: "pending"` `P3` attempt in `docs/training-sim.json`; `cargo test -p trolly-gym` (and `--features torch` when libtorch present) passes
-- notes: `docs/rl-research-backlog.md` #4. Protects multi-day `--continue` runs from plasticity loss and recurrent gradient explosion. Wait for `WP-259` / `P3-a7` evaluation before landing. Do not stack on the P1-a4 freeze-tail (tag balance / hold_cost is next after P3-a7, not Parseval).
+- notes: `docs/rl-research-backlog.md` #4. Protects multi-day `--continue` runs from plasticity loss and recurrent gradient explosion. `P3-a7` backfilled `improved` (`20261231T125507Z` persist held). Do **not** land this yet: P1-a4 falsification still says tag balance / hold_cost next (`WP-262`), not Parseval. Freeze is now +112.6; remaining hole is flash-crash evolve -208.1.
 
 ### WP-243 — Pontryagin co-state auxiliary loss & fuel-optimal deadzone readout (`SIM P2/P3`)
 
@@ -3566,8 +3566,9 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - seed `BestCheckpointTracker` from the loaded-checkpoint evolve eval and refuse a worse first checkpoint window (overnight `20261230T125540Z` wrote `-1136.7` over the `-214.6` peak)
   - offline tests: resume restores `update_count`; `consider_bench(-1136.7)` does not replace a seeded `-214.6` peak
   - pre-register `P3-a7` `verdict: "pending"` in `docs/training-sim.json`
-- notes: P3-a3 falsification branch (persist `update_count` rather than another critic). Landed @ `8328f09` on 2026-12-30. Do **not** land `WP-242` until `P3-a7` backfills. Not a sampling-trick WP (P1-a4 falsification).
-- worker/orchestrator (2026-12-30/31): `trainer_state.json` + `BestCheckpointTracker::resume`. Acceptance already on ship: gym lib tests for persist/resume. SIM `P3-a7` pending today's pop-os `--once`.
+- notes: P3-a3 falsification branch (persist `update_count` rather than another critic). Landed @ `8328f09` on 2026-12-30. Not a sampling-trick WP (P1-a4 falsification).
+- worker/orchestrator (2026-12-30/31): `trainer_state.json` + `BestCheckpointTracker::resume`. Acceptance already on ship: gym lib tests for persist/resume.
+- orchestrator (2027-01-01): `P3-a7` backfilled `improved` from `origin/trainer/metrics` `20261231T125507Z` continue @ `8328f09` (`resumed gaussian update_count=49415`, first window -588.3 did not overwrite seeded best 82.0, lr=9.37e-6 not re-heated, published evolve 82.0 / holdout 193.0). Next ML WP is tag balance (`WP-262`), not `WP-242`.
 
 ### WP-260 — Flag freeze-tail / same-sign regime mismatch in trainer-metrics diagnostics (`SIM P1` eval)
 
@@ -3597,6 +3598,46 @@ Standalone workspace crates for compile-time isolation and spatial locality. Hea
   - `cargo +stable test --test paper_trader --locked` and `cargo +stable check --bin paper_trader --locked` pass
 - notes: Non-ML execution-loop WP. Disjoint from WP-257 systemd files. `ExecStartPre` can call `--probe` later; this WP does not edit systemd units.
 - worker/orchestrator (2026-12-31): `trolly::paper_trader::probe_checkpoint` + CLI `--probe` returns before ledger/WS. Acceptance: `cargo +stable test --test paper_trader` 7 pass; `cargo +stable check --bin paper_trader` ok.
+
+### WP-262 — Flash-crash tag oversample after `P3-a7` persist (`SIM P1-a5`)
+
+- status: in_progress
+- repos: trolly
+- depends_on: [WP-241, WP-259]
+- scope: crates/trolly-gym/train.env, crates/trolly-gym/src/replay.rs, crates/trolly-gym/src/orchestrator.rs, docs/training-sim.json
+- acceptance:
+  - set `TROLLY_REPLAY_TAG_WEIGHTS=black-swan:3.0,live:1.5,flash-crash:12.0` in `train.env` and the matching `ReplayLoadConfig` default so `effective_weight` uses `max` (flash-crash slices already tagged `black-swan` keep 12.0, other black-swan stay 3.0, live stay 1.5)
+  - do **not** change rank mix / critic / LR / hold_cost / `TROLLY_RESET_GAUSSIAN_*`; do **not** add `tag_weights` to `config_fingerprint` (must continue the `8328f09` basin, remaining=0)
+  - offline tests: nested `flash-crash`+`black-swan` slice weight is 12.0; black-swan-only is 3.0; live-only is 1.5; benchmarks still excluded from train draws
+  - pre-register `P1-a5` `verdict: "pending"` in `docs/training-sim.json` (do not edit the backfilled `P3-a7` record)
+  - `cargo +stable test -p trolly-gym --lib --locked` passes
+- notes: P1-a4 falsification (inspect tag balance / hold_cost next, not another critic or rank mix). Latest `20261231T125507Z` replay_samples flash-crash 2264 vs live 91133 vs melt-up 3398; freeze is now +112.6; evolve flash-crash -208.1 is min_excess while holdout flash-crash is +312.6. Do not land `WP-242`.
+
+### WP-263 — `paper_trader` systemd `ExecStartPre --probe`
+
+- status: in_progress
+- repos: trolly
+- depends_on: [WP-257, WP-261]
+- scope: crates/trolly-gym/systemd/trolly-paper-trader.service, docs/paper-trading.md
+- acceptance:
+  - add `ExecStartPre=` that runs the same release `paper_trader` binary with `--probe` and `--checkpoint-dir checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid` (WorkingDirectory is already `%h/trolly`) so a missing/corrupt `best.safetensors` fails the unit before the event loop starts
+  - do **not** prefix `ExecStartPre` with `-` (hard gate); do **not** pass `--execute-demo-orders`; default install without `--with-paper-trader` still must not enable the unit
+  - document the pre-start probe in `docs/paper-trading.md` (failure means build/release binary + weekday liquid checkpoint; restart after a training slice writes `best.safetensors`)
+  - `bash -n crates/trolly-gym/scripts/install-systemd-timers.sh` still passes; unit file contains `ExecStartPre=` and `--probe`
+- notes: Non-ML execution-loop WP. WP-261 shipped `--probe` and explicitly deferred the systemd hook.
+
+### WP-264 — Seed paper_trader sizer and ladder `q` from ledger inventory
+
+- status: in_progress
+- repos: trolly
+- depends_on: [WP-256]
+- scope: src/paper_trader/mod.rs, crates/trolly-gym/src/env.rs, tests/paper_trader.rs
+- acceptance:
+  - `PaperTraderSession::new` calls `sizer.sync_live_position(ledger.position())` and `risk.observe_pnl(ledger.equity())` so a restarted daemon with a replayed JSONL does not treat live inventory as 0
+  - add `Env::set_observed_inventory(q: f32)` (clamp to `[-1, 1]`) that overrides discrete `i8` position **for ladder observations only**; paper_trader must re-apply `q = ledger.position() / max_position_qty` after every `ingest_event` and after every fill so CfC sees continuous inventory (today `on_depth` never `apply_fill`s the Env, so obs `q` stays 0)
+  - offline tests: (1) open a ledger with a non-zero position, construct a session, and prove `sizer.size(matching_a_t, mid)` is `None` (no duplicate entry); (2) after a fill, ladder observation inventory slot tracks `position / max_position_qty` within 1e-5; (3) `set_observed_inventory` does not change `Env::position()` discrete i8
+  - `cargo +stable test --test paper_trader --locked` and `cargo +stable test -p trolly-gym --lib --locked` pass
+- notes: Non-ML execution-loop gap. Sizer already syncs on fill; restart and observation `q` do not. Disjoint from WP-262 (`replay.rs` / `train.env`) and WP-263 (systemd unit).
 
 ## Integration test reference
 
