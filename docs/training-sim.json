@@ -234,7 +234,7 @@
         {
           "attempt_id": "P1-a5",
           "date": "2027-01-01",
-          "git_head": "orchestrator/wp-262-flash-crash-tags",
+          "git_head": "b12d3f1",
           "run_stamp": "pending",
           "what": "WP-262 raise flash-crash tag multiplier to 12.0 via max() (black-swan:3.0,live:1.5 unchanged). No rank/critic/LR/hold_cost/reset/fingerprint change. Continue 8328f09 basin.",
           "rationale": "P3-a7 persist held (evolve 82.0). P1-a4 rank mix did not shift live 91k vs flash-crash 2264. Evolve flash-crash -208.1 is min_excess while holdout flash-crash +312.6. Max tag multiplier on the specific `flash-crash` tag is the prescribed tag-balance lever.",
