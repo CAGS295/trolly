@@ -328,3 +328,73 @@ fn probe_checkpoint_does_not_require_demo_order_guard() {
     let zero_report = zero_report.expect("probe must succeed when RUN_BINANCE_DEMO_ORDERS=0");
     assert!(zero_report.a_t.is_finite(), "a_t={}", zero_report.a_t);
 }
+
+#[test]
+fn restart_seeds_sizer_from_replayed_ledger_and_does_not_duplicate() {
+    let tmp = TempJsonl::new();
+    let mut seed = trolly::paper_ledger::PaperLedger::create(tmp.path()).unwrap();
+    seed.record_fill(trolly::paper_ledger::Fill {
+        qty: 0.01,
+        fill_px: 50_000.0,
+        decision_mid: 50_000.0,
+        fee: 0.0,
+    })
+    .unwrap();
+    drop(seed);
+
+    let config = test_config("BTCUSDT", tmp.path());
+    let max_q = config.max_position_qty;
+    let ledger = trolly::paper_ledger::PaperLedger::open(tmp.path()).unwrap();
+    let position = ledger.position();
+    assert!(
+        (position - 0.01).abs() < 1e-12,
+        "replayed position={position}"
+    );
+
+    let policy = StubPolicy::new(0.0);
+    let backend = LocalPaperBackend::new(config.fee_bps, 0);
+    let mut session = PaperTraderSession::new(config, policy, backend, ledger);
+
+    let a_t = position / max_q;
+    assert_eq!(
+        session.sizer.size(a_t, 50_000.0),
+        None,
+        "matching a_t must not re-enter after restart (pos={position}, max_q={max_q})"
+    );
+}
+
+#[tokio::test]
+async fn ladder_obs_inventory_tracks_ledger_position_after_fill() {
+    let tmp = TempJsonl::new();
+    let config = test_config("BTCUSDT", tmp.path());
+    let max_q = config.max_position_qty;
+    let policy = StubPolicy::new(0.5);
+    let backend = LocalPaperBackend::new(config.fee_bps, 0);
+    let ledger = trolly::paper_ledger::PaperLedger::create(tmp.path()).unwrap();
+    let mut session = PaperTraderSession::new(config, policy, backend, ledger);
+
+    run_events(
+        &mut session,
+        [
+            PaperEvent::Depth(depth_tick("BTCUSDT", 50_000.0, 50_002.0, 1)),
+            PaperEvent::Depth(depth_tick("BTCUSDT", 50_001.0, 50_003.0, 2)),
+        ],
+        4_000,
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        session.stats.fills >= 1,
+        "expected a local fill so obs q can track inventory"
+    );
+    let expected = (session.ledger.position() / max_q) as f32;
+    let slot = session
+        .ladder_inventory_slot()
+        .expect("ladder observation must expose inventory at index 4");
+    assert!(
+        (slot - expected).abs() < 1e-5,
+        "ladder q slot={slot}, expected position/max_q={expected} (pos={}, max_q={max_q})",
+        session.ledger.position()
+    );
+}

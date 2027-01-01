@@ -333,15 +333,17 @@ impl<P: TargetInventory, B: PaperExecutionBackend> PaperTraderSession<P, B> {
         env_config.use_ladder_observation();
         env_config.window_frames = 1;
         env_config.episode_steps = u64::MAX;
-        let sizer = InventoryDeltaSizer::new(
+        let mut sizer = InventoryDeltaSizer::new(
             config.max_position_qty,
             config.step_size,
             config.min_qty,
             config.min_notional,
         );
-        let risk = RiskGuard::new(config.risk);
+        let mut risk = RiskGuard::new(config.risk);
+        sizer.sync_live_position(ledger.position());
+        risk.observe_pnl(ledger.equity());
         let book = LocalBook::new(config.symbol.clone());
-        Self {
+        let mut session = Self {
             env: Env::new(env_config, RecordingEgress::default()),
             policy,
             sizer,
@@ -354,7 +356,28 @@ impl<P: TargetInventory, B: PaperExecutionBackend> PaperTraderSession<P, B> {
             next_client_id: AtomicU64::new(1),
             last_feed_ms: 0,
             config,
-        }
+        };
+        session.sync_observed_inventory();
+        session
+    }
+
+    /// Re-apply continuous `q = position / max_position_qty` onto the Env ladder.
+    ///
+    /// `ingest_event` rebuilds `last_observation` from discrete Env inventory
+    /// (usually 0) unless this override is set again.
+    fn sync_observed_inventory(&mut self) {
+        let max_q = self.config.max_position_qty;
+        let q = if max_q.is_finite() && max_q.abs() > 0.0 {
+            (self.ledger.position() / max_q) as f32
+        } else {
+            0.0
+        };
+        self.env.set_observed_inventory(q);
+    }
+
+    /// Primary-symbol ladder inventory feature (rung index 0, feature 4 of V×5).
+    pub fn ladder_inventory_slot(&self) -> Option<f32> {
+        self.env.last_observation().get(4).copied()
     }
 
     pub fn mark_equity(&mut self, equity: f64) {
@@ -399,6 +422,7 @@ impl<P: TargetInventory, B: PaperExecutionBackend> PaperTraderSession<P, B> {
         self.ledger.record_fill(paper_fill.fill)?;
         self.sizer.sync_live_position(self.ledger.position());
         self.risk.observe_pnl(self.ledger.equity());
+        self.sync_observed_inventory();
         self.stats.fills += 1;
         Ok(())
     }
@@ -414,6 +438,7 @@ impl<P: TargetInventory, B: PaperExecutionBackend> PaperTraderSession<P, B> {
         self.book.update_from_depth(&depth);
         let event = StreamEvent::Depth(depth);
         let _ = self.env.ingest_event(&event);
+        self.sync_observed_inventory();
         if let Some(mid) = self.book.mid() {
             let _ = self.ledger.mark_to_market(mid);
             self.risk.observe_pnl(self.ledger.equity());

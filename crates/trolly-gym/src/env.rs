@@ -285,6 +285,9 @@ where
     last_observation: Vec<f32>,
     steps: u64,
     reward_state: RewardState,
+    /// Continuous inventory used only when building ladder observations.
+    /// Discrete [`Env::position`] is unchanged when this is set.
+    observed_inventory: Option<f32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -323,6 +326,7 @@ where
             last_observation: Vec::new(),
             steps: 0,
             reward_state: RewardState::default(),
+            observed_inventory: None,
         }
     }
 
@@ -370,6 +374,16 @@ where
 
     pub fn position(&self) -> i8 {
         self.reward_state.position
+    }
+
+    /// Override ladder / ladder-with-context inventory for the primary symbol.
+    ///
+    /// `q` is clamped to `[-1, 1]`. Discrete [`Env::position`] is unchanged.
+    /// Refreshes [`Env::last_observation`] so a live reader sees the new `q`
+    /// without waiting for the next ingest.
+    pub fn set_observed_inventory(&mut self, q: f32) {
+        self.observed_inventory = Some(q.clamp(-1.0, 1.0));
+        self.last_observation = self.policy_observation();
     }
 
     /// Inventory on a tracked pair. Unknown names use the primary book.
@@ -592,6 +606,16 @@ where
         next_position as f32 * return_bps - spread_cost
     }
 
+    /// Ladder inventory for a symbol. When set, [`Env::set_observed_inventory`]
+    /// replaces the discrete `i8` **for the primary symbol only**.
+    fn ladder_inventory_q(&self, discrete: i8, is_primary: bool) -> f32 {
+        if is_primary {
+            self.observed_inventory.unwrap_or(discrete as f32)
+        } else {
+            discrete as f32
+        }
+    }
+
     fn policy_observation(&self) -> Vec<f32> {
         if self.config.is_multi_symbol()
             && !(self.config.uses_ladder_observation() && !self.config.join_ladder_symbols)
@@ -601,14 +625,14 @@ where
         match self.config.observation_layout {
             ObservationLayout::Stream => self.window.flattened(),
             ObservationLayout::Ladder => {
-                let q = self.reward_state.position as f32;
+                let q = self.ladder_inventory_q(self.reward_state.position, true);
                 match &self.reward_state.last_depth {
                     Some(depth) => ladder_features_from_depth(depth, &self.config.ladder, q).0,
                     None => ladder_features(&self.config.ladder, q).0,
                 }
             }
             ObservationLayout::LadderWithContext => {
-                let q = self.reward_state.position as f32;
+                let q = self.ladder_inventory_q(self.reward_state.position, true);
                 match &self.reward_state.last_depth {
                     Some(depth) => ladder_features_from_depth_with_context(
                         depth,
@@ -630,7 +654,8 @@ where
 
     fn joined_policy_observation(&self) -> Vec<f32> {
         let frames = self.symbol_obs.iter().map(|slot| {
-            let q = slot.position as f32;
+            let is_primary = slot.symbol.eq_ignore_ascii_case(&self.config.symbol);
+            let q = self.ladder_inventory_q(slot.position, is_primary);
             match self.config.observation_layout {
                 ObservationLayout::Stream => slot
                     .window
@@ -1151,6 +1176,33 @@ mod tests {
         assert_eq!(inventory.get(), 0.0);
         assert_eq!(result.observation.len(), 20);
         assert_eq!(env.observation_window().flattened().len(), 7);
+    }
+
+    #[test]
+    fn set_observed_inventory_overrides_ladder_q_without_changing_discrete_position() {
+        let mut config = EnvConfig::new("BTCUSDT");
+        config.use_ladder_observation();
+        let mut env = Env::new(config, RecordingEgress::default());
+        assert_eq!(env.position(), 0);
+
+        env.set_observed_inventory(0.5);
+        assert_eq!(env.position(), 0);
+        let obs = env.last_observation();
+        assert!(
+            obs.len() >= 5,
+            "expected V×5 ladder frame, got len={}",
+            obs.len()
+        );
+        assert!((obs[4] - 0.5).abs() < 1e-6, "ladder q slot={}", obs[4]);
+
+        env.set_observed_inventory(2.0);
+        assert_eq!(env.position(), 0);
+        let obs = env.last_observation();
+        assert!(
+            (obs[4] - 1.0).abs() < 1e-6,
+            "clamped ladder q slot={}",
+            obs[4]
+        );
     }
 
     #[test]
