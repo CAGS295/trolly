@@ -13,6 +13,9 @@
 # With --with-paper-trader:
 #   - Also install trolly-paper-trader.service into the user unit dir
 #   - systemctl --user enable --now trolly-paper-trader.service
+#   The unit's ExecStartPre --probe is a hard gate (missing weekday
+#   gaussian_liquid/best.safetensors or release binary fails start).
+#   Default training-only installs still skip this unit.
 #
 # With --sanity-check:
 #   - Triggers trolly-tick-feeder.service via systemd to verify the unit end-to-end

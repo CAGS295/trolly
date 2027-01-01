@@ -71,7 +71,7 @@ That copies `crates/trolly-gym/systemd/trolly-paper-trader.service` into `$XDG_C
 systemctl --user enable --now trolly-paper-trader.service
 ```
 
-Training timers are still installed/enabled on this path. `--with-paper-trader` can be combined with `--sanity-check`.
+The unit runs `paper_trader --probe` as a hard `ExecStartPre` before the daemon; see [Checkpoint probe](#checkpoint-probe-no-network). Training timers are still installed/enabled on this path. `--with-paper-trader` can be combined with `--sanity-check`.
 
 Default training-only install (no paper trader):
 
@@ -96,4 +96,4 @@ Load `best.safetensors` (then `latest` / `final`) and print one finite `a_t` wit
 target/release/paper_trader --probe --checkpoint-dir checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid
 ```
 
-Does not require `RUN_BINANCE_DEMO_ORDERS`. Useful as a pre-start check after a training slice writes a new `best.safetensors`.
+Does not require `RUN_BINANCE_DEMO_ORDERS`. The user unit runs this same `--probe` as a hard `ExecStartPre` (no `-` prefix, no `--execute-demo-orders`) before `ExecStart`. Working directory is `%h/trolly`, so the checkpoint dir is relative. A failed pre-start means the release binary or weekday `gaussian_liquid/best.safetensors` is missing or corrupt: build with `cargo +stable build --release --bin paper_trader`, wait for a training slice to write the checkpoint, then `systemctl --user restart trolly-paper-trader.service`. Default training install without `--with-paper-trader` still does not enable this unit.

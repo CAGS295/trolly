@@ -9,11 +9,15 @@ Restart=on-failure
 RestartSec=10
 WorkingDirectory=%h/trolly
 # Safe default: local top-of-book paper matching. EnvironmentFile overrides this.
-# Demo WS is NOT enabled in this unit. To use Binance Demo, add
-# --execute-demo-orders to ExecStart AND set RUN_BINANCE_DEMO_ORDERS=1
+# Demo WS is NOT enabled in this unit. To use Binance Demo, add the
+# execute-demo-orders CLI flag to ExecStart AND set RUN_BINANCE_DEMO_ORDERS=1
 # (plus DEMO_BINANCE_KEY / DEMO_BINANCE_SECRET) in the env file.
 Environment=RUN_BINANCE_DEMO_ORDERS=0
 EnvironmentFile=-%h/.config/trolly/paper-trader.env
+# Hard gate (no '-' prefix): missing/corrupt weekday gaussian_liquid/best.safetensors
+# or a missing release binary fails the unit before the event loop / ledger / WS.
+# Checkpoint dir is relative to WorkingDirectory (%h/trolly).
+ExecStartPre=%h/trolly/target/release/paper_trader --probe --checkpoint-dir checkpoints/gpu_train_orchestrator/microstructure/gaussian_liquid
 ExecStart=%h/trolly/target/release/paper_trader --ledger-path checkpoints/paper_trader/ledger.jsonl
 Nice=5
 
