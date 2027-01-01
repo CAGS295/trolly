@@ -230,6 +230,39 @@
             "POST_PEAK_COLLAPSE after 4391 (later ckpts ~-680) plus per-slice update_count=0 LR re-heat (P3-a7)"
           ],
           "verdict": "improved"
+        },
+        {
+          "attempt_id": "P1-a5",
+          "date": "2027-01-01",
+          "git_head": "orchestrator/wp-262-flash-crash-tags",
+          "run_stamp": "pending",
+          "what": "WP-262 raise flash-crash tag multiplier to 12.0 via max() (black-swan:3.0,live:1.5 unchanged). No rank/critic/LR/hold_cost/reset/fingerprint change. Continue 8328f09 basin.",
+          "rationale": "P3-a7 persist held (evolve 82.0). P1-a4 rank mix did not shift live 91k vs flash-crash 2264. Evolve flash-crash -208.1 is min_excess while holdout flash-crash +312.6. Max tag multiplier on the specific `flash-crash` tag is the prescribed tag-balance lever.",
+          "files": [
+            "crates/trolly-gym/train.env",
+            "crates/trolly-gym/src/orchestrator.rs",
+            "crates/trolly-gym/src/replay.rs",
+            "docs/training-sim.json"
+          ],
+          "provenance": {
+            "arch": "gaussian_liquid",
+            "data_mode": "replay",
+            "resumed_checkpoint": true,
+            "reset_checkpoint": false
+          },
+          "predicted": {
+            "evolve_bench_score": ">= 82.0",
+            "holdout_bench_score": ">= 100",
+            "flash_crash_excess": "> -100 (target > 0)",
+            "flash_crash_replay_samples": ">= 6000 (vs 2264 at 20261231T125507Z)",
+            "one_sided_always_short": "absent (melt-up excess stays > 200; freeze stays >= 0)",
+            "normal_excess": ">= -5 bps, mean_|q| <= 0.25",
+            "falsification_condition": "If flash-crash train sample share at least doubles but evolve flash-crash excess is still < -150, stop bumping tag weights; next is more unique crash train tapes (feeder seeds), not WP-242 and not another rank mix."
+          },
+          "observed": null,
+          "fixed": [],
+          "missed": [],
+          "verdict": "pending"
         }
       ]
     },

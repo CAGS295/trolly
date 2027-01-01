@@ -142,7 +142,7 @@ impl Default for ReplayLoadConfig {
             recent_ticks: 8192,
             max_ticks_per_slice: 8192,
             policy: SliceSamplingPolicy {
-                tag_weights: parse_tag_weights("black-swan:3.0,live:1.5"),
+                tag_weights: parse_tag_weights("black-swan:3.0,live:1.5,flash-crash:12.0"),
                 required_tags: Vec::new(),
                 benchmark_tags: vec![TAG_BENCHMARK.into()],
                 train_on_benchmarks: false,

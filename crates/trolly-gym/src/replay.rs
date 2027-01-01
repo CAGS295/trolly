@@ -1556,6 +1556,115 @@ mod tests {
     }
 
     #[test]
+    fn flash_crash_tag_weight_uses_max_and_holds_out_benchmarks() {
+        let policy = SliceSamplingPolicy {
+            tag_weights: parse_tag_weights("black-swan:3.0,live:1.5,flash-crash:12.0"),
+            required_tags: Vec::new(),
+            benchmark_tags: vec!["benchmark".into()],
+            train_on_benchmarks: false,
+            balance_by_symbol: true,
+            ..Default::default()
+        };
+        let mut buf = TickSliceReplayBuffer::new(policy);
+        buf.push(
+            TaggedTickSlice::new(
+                "nested-crash",
+                "SYNTHUSDT",
+                make_dummy_tape("nested", 32, 80.0),
+            )
+            .with_tags(["flash-crash", "black-swan"])
+            .with_weight(1.0),
+        );
+        buf.push(
+            TaggedTickSlice::new("bs-only", "SYNTHUSDT", make_dummy_tape("bs", 32, 90.0))
+                .with_tags(["black-swan"])
+                .with_weight(1.0),
+        );
+        buf.push(
+            TaggedTickSlice::new("live-only", "BTCUSDT", make_dummy_tape("live", 32, 100.0))
+                .with_tags(["live"])
+                .with_weight(1.0),
+        );
+        buf.push(
+            TaggedTickSlice::new(
+                "bench-crash",
+                "SYNTHUSDT",
+                make_dummy_tape("bench", 32, 70.0),
+            )
+            .with_tags(["flash-crash", "black-swan", TAG_BENCHMARK])
+            .with_benchmark(true),
+        );
+        buf.push(
+            TaggedTickSlice::new(
+                "holdout-crash",
+                "SYNTHUSDT",
+                make_dummy_tape("holdout", 32, 60.0),
+            )
+            .with_tags([
+                "flash-crash",
+                "black-swan",
+                TAG_BENCHMARK,
+                TAG_BENCHMARK_HOLDOUT,
+            ])
+            .with_benchmark(true),
+        );
+
+        let nested = buf
+            .slices()
+            .iter()
+            .find(|s| s.slice_id == "nested-crash")
+            .unwrap();
+        let bs_only = buf
+            .slices()
+            .iter()
+            .find(|s| s.slice_id == "bs-only")
+            .unwrap();
+        let live_only = buf
+            .slices()
+            .iter()
+            .find(|s| s.slice_id == "live-only")
+            .unwrap();
+        assert!(
+            (buf.effective_weight(nested) - 12.0).abs() < 1e-12,
+            "nested flash-crash+black-swan must take max()=12.0, got {}",
+            buf.effective_weight(nested)
+        );
+        assert!(
+            (buf.effective_weight(bs_only) - 3.0).abs() < 1e-12,
+            "black-swan-only must stay 3.0, got {}",
+            buf.effective_weight(bs_only)
+        );
+        assert!(
+            (buf.effective_weight(live_only) - 1.5).abs() < 1e-12,
+            "live-only must stay 1.5, got {}",
+            buf.effective_weight(live_only)
+        );
+
+        let train_ids: Vec<&str> = buf
+            .train_slices()
+            .iter()
+            .map(|s| s.slice_id.as_str())
+            .collect();
+        assert_eq!(train_ids.len(), 3);
+        assert!(!train_ids.contains(&"bench-crash"));
+        assert!(!train_ids.contains(&"holdout-crash"));
+
+        let mut rng = 42u64;
+        for _ in 0..200 {
+            let (slice, window) = buf.sample_train_window(16, &mut rng).unwrap();
+            assert_ne!(
+                slice.slice_id, "bench-crash",
+                "held-out flash-crash benchmark must not train"
+            );
+            assert_ne!(
+                slice.slice_id, "holdout-crash",
+                "flash-crash benchmark-holdout must not train"
+            );
+            assert_eq!(window.len(), 16);
+        }
+    }
+
+    #[test]
     fn slice_replay_buffer_oversamples_black_swan_and_holds_out_benchmarks() {
         let policy = SliceSamplingPolicy {
             tag_weights: parse_tag_weights("black-swan:4.0"),
